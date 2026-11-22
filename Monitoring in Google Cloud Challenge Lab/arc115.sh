@@ -27,17 +27,50 @@ echo "${BG_MAGENTA}${BOLD}Starting Execution${RESET}"
 
 cat > prepare_disk.sh <<'EOF_END'
 
-curl -sSO https://dl.google.com/cloudagents/add-logging-agent-repo.sh
-sudo bash add-logging-agent-repo.sh --also-install
+curl -sSO https://dl.google.com/cloudagents/add-google-cloud-ops-agent-repo.sh
+sudo bash add-google-cloud-ops-agent-repo.sh --also-install
 
-curl -sSO https://dl.google.com/cloudagents/add-monitoring-agent-repo.sh
-sudo bash add-monitoring-agent-repo.sh --also-install
+if [ ! -f /etc/google-cloud-ops-agent/config.yaml ]; then
+  sudo mkdir -p /etc/google-cloud-ops-agent
+  sudo touch /etc/google-cloud-ops-agent/config.yaml
+fi
 
-(cd /etc/stackdriver/collectd.d/ && sudo curl -O https://raw.githubusercontent.com/Stackdriver/stackdriver-agent-service-configs/master/etc/collectd.d/apache.conf)
+sudo cp /etc/google-cloud-ops-agent/config.yaml /etc/google-cloud-ops-agent/config.yaml.bak
 
-sudo service stackdriver-agent restart
+sudo tee /etc/google-cloud-ops-agent/config.yaml > /dev/null <<'EOF_CONFIG'
+metrics:
+  receivers:
+    apache:
+      type: apache
+    hostmetrics:
+      type: hostmetrics
+      collection_interval: 60s
+  service:
+    pipelines:
+      apache:
+        receivers:
+          - apache
+      default_pipeline:
+        receivers:
+          - hostmetrics
+logging:
+  receivers:
+    apache_access:
+      type: apache_access
+    apache_error:
+      type: apache_error
+  service:
+    pipelines:
+      apache:
+        receivers:
+          - apache_access
+          - apache_error
+EOF_CONFIG
 
-timeout 120 bash -c -- 'while true; do curl localhost; sleep $((RANDOM % 4)) ; done'
+sudo systemctl restart google-cloud-ops-agent
+sudo systemctl status "google-cloud-ops-agent*" --no-pager || true
+
+timeout 120 bash -c -- 'while true; do curl localhost | grep -oP ".*"; sleep .1s;done'
 
 EOF_END
 
@@ -48,6 +81,8 @@ gcloud compute scp prepare_disk.sh apache-vm:/tmp --project=$DEVSHELL_PROJECT_ID
 gcloud compute ssh apache-vm --project=$DEVSHELL_PROJECT_ID --zone=$ZONE --quiet --command="bash /tmp/prepare_disk.sh"
 
 sleep 60
+
+USER_EMAIL=${USER_EMAIL:-$(gcloud config get-value account 2>/dev/null)}
 
 cat > email-channel.json <<EOF_END
 {
@@ -63,8 +98,7 @@ EOF_END
 gcloud beta monitoring channels create --channel-content-from-file="email-channel.json"
 
 # Get the channel ID
-email_channel_info=$(gcloud beta monitoring channels list)
-email_channel_id=$(echo "$email_channel_info" | grep -oP 'name: \K[^ ]+' | head -n 1)
+email_channel_id=$(gcloud beta monitoring channels list --format="value(name)" --limit=1)
 
 # Create an email notification channel
 
@@ -78,7 +112,7 @@ cat > stopped-vm-alert-policy.json <<EOF_END
     {
       "displayName": "VM Instance - Traffic",
       "conditionThreshold": {
-        "filter": "resource.type = \"gce_instance\" AND metric.type = \"agent.googleapis.com/apache/traffic\"",
+        "filter": "resource.type = \"gce_instance\" AND metric.type = \"workload.googleapis.com/apache.traffic\"",
         "aggregations": [
           {
             "alignmentPeriod": "60s",
