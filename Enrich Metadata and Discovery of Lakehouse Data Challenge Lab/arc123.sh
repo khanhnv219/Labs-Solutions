@@ -25,28 +25,34 @@ RESET=`tput sgr0`
 
 echo "${BG_MAGENTA}${BOLD}Starting Execution${RESET}"
 
-gcloud services enable dataplex.googleapis.com
+PROJECT_ID=$DEVSHELL_PROJECT_ID
+
+gcloud services enable dataplex.googleapis.com bigqueryconnection.googleapis.com
 
 bq mk --location=US --dataset ecommerce
 
-gcloud services enable bigqueryconnection.googleapis.com
-
-bq mk --connection --location=US --project_id=$DEVSHELL_PROJECT_ID \
+bq mk --connection --location=US --project_id=$PROJECT_ID \
     --connection_type=CLOUD_RESOURCE customer_data_connection
 
-CLOUD=$(bq show --connection $DEVSHELL_PROJECT_ID.US.customer_data_connection | grep "serviceAccountId" | awk '{gsub(/"/, "", $8); print $8}')
+CLOUD=$(bq show --format=prettyjson --connection $PROJECT_ID.US.customer_data_connection \
+    | python3 -c 'import json,sys; print(json.load(sys.stdin)["cloudResource"]["serviceAccountId"])')
 
-NEWs="${CLOUD%?}"
+if [ -z "$CLOUD" ]; then
+  echo "${RED}${BOLD}Failed to get connection service account${RESET}"
+  exit 1
+fi
 
-gcloud projects add-iam-policy-binding $DEVSHELL_PROJECT_ID \
-    --member="serviceAccount:$NEWs" \
-    --role="roles/storage.objectViewer"
+gcloud projects add-iam-policy-binding $PROJECT_ID \
+    --member="serviceAccount:$CLOUD" \
+    --role="roles/storage.objectViewer" --quiet
+
+sleep 15
 
 bq mkdef --autodetect=true --source_format=CSV \
-    --connection_id=$DEVSHELL_PROJECT_ID.US.customer_data_connection \
-    gs://$DEVSHELL_PROJECT_ID-bucket/customer-online-sessions.csv > table_def.json
+    --connection_id=$PROJECT_ID.US.customer_data_connection \
+    gs://$PROJECT_ID-bucket/customer-online-sessions.csv > table_def.json
 
-bq mk --table --external_table_definition=table_def.json \
+bq mk --location=US --table --external_table_definition=table_def.json \
     ecommerce.customer_online_sessions
 
 cat > aspect_template.json << EOF
@@ -75,39 +81,17 @@ cat > aspect_template.json << EOF
 }
 EOF
 
-ENTRY_NAME=""
-for i in $(seq 1 30); do
-  for LOC in us US; do
-    ENTRY_NAME=$(gcloud dataplex entries lookup \
-      "projects/$DEVSHELL_PROJECT_ID/locations/$LOC/entryGroups/@bigquery/entries/bigquery.googleapis.com/projects/$DEVSHELL_PROJECT_ID/datasets/ecommerce/tables/customer_online_sessions" \
-      --format="value(name)" 2>/dev/null)
-    if [ -n "$ENTRY_NAME" ]; then break; fi
-  done
-  if [ -n "$ENTRY_NAME" ]; then break; fi
-  sleep 10
-done
-
-if [ -z "$ENTRY_NAME" ]; then
-  ENTRY_NAME="projects/$DEVSHELL_PROJECT_ID/locations/us/entryGroups/@bigquery/entries/bigquery.googleapis.com/projects/$DEVSHELL_PROJECT_ID/datasets/ecommerce/tables/customer_online_sessions"
-fi
-
-ASPECT_LOC=$(echo "$ENTRY_NAME" | cut -d'/' -f4)
-[ -z "$ASPECT_LOC" ] && ASPECT_LOC=us
-
-if ! gcloud dataplex aspect-types create sensitive-data-aspect \
-    --location=$ASPECT_LOC \
-    --display-name="Sensitive Data Aspect" \
-    --metadata-template-file-name=aspect_template.json; then
-  ASPECT_LOC=global
+if ! gcloud dataplex aspect-types describe sensitive-data-aspect \
+    --location=us --project=$PROJECT_ID >/dev/null 2>&1; then
   gcloud dataplex aspect-types create sensitive-data-aspect \
-    --location=global \
+    --location=us \
     --display-name="Sensitive Data Aspect" \
     --metadata-template-file-name=aspect_template.json
 fi
 
 cat > aspect_file.json << EOF
 {
-  "$DEVSHELL_PROJECT_ID.$ASPECT_LOC.sensitive-data-aspect": {
+  "$PROJECT_ID.us.sensitive-data-aspect": {
     "data": {
       "has_sensitive_data": true,
       "sensitive_data_type": "Location Info"
@@ -116,7 +100,23 @@ cat > aspect_file.json << EOF
 }
 EOF
 
-gcloud dataplex entries update-aspects "$ENTRY_NAME" --aspects=aspect_file.json
+ENTRY_NAME="projects/$PROJECT_ID/locations/us/entryGroups/@bigquery/entries/bigquery.googleapis.com/projects/$PROJECT_ID/datasets/ecommerce/tables/customer_online_sessions"
+
+APPLIED=false
+for i in $(seq 1 6); do
+  if gcloud dataplex entries update-aspects "$ENTRY_NAME" \
+      --aspects=aspect_file.json --quiet; then
+    APPLIED=true
+    break
+  fi
+  echo "${YELLOW}Entry not ready, retrying ($i/6)...${RESET}"
+  sleep 10
+done
+
+if [ "$APPLIED" != "true" ]; then
+  echo "${RED}${BOLD}Failed to apply aspect to entry${RESET}"
+  exit 1
+fi
 
 echo "${BG_RED}${BOLD}Congratulations For Completing The Lab !!!${RESET}"
 
