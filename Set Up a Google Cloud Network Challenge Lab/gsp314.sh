@@ -54,8 +54,7 @@ gcloud compute firewall-rules create $FWL_1 \
     --priority=1000 \
     --action=ALLOW \
     --rules=tcp:22 \
-    --source-ranges=0.0.0.0/0 \
-    --target-tags=all
+    --source-ranges=0.0.0.0/0
 
 gcloud compute firewall-rules create $FWL_2 \
     --project=$DEVSHELL_PROJECT_ID \
@@ -64,8 +63,7 @@ gcloud compute firewall-rules create $FWL_2 \
     --priority=65535 \
     --action=ALLOW \
     --rules=tcp:3389 \
-    --source-ranges=0.0.0.0/24 \
-    --target-tags=all
+    --source-ranges=0.0.0.0/24
 
 gcloud compute firewall-rules create $FWL_3 \
     --project=$DEVSHELL_PROJECT_ID \
@@ -74,34 +72,35 @@ gcloud compute firewall-rules create $FWL_3 \
     --priority=1000 \
     --action=ALLOW \
     --rules=icmp \
-    --source-ranges=0.0.0.0/24 \
-    --target-tags=all
+    --source-ranges=10.10.10.0/24,10.10.20.0/24
 
 gcloud compute instances create $VM_1 \
     --project=$DEVSHELL_PROJECT_ID \
     --zone=$ZONE_1 \
     --subnet=$SUBNET_A \
+    --machine-type=e2-standard-2 \
     --tags=allow-icmp
 
 gcloud compute instances create $VM_2 \
     --project=$DEVSHELL_PROJECT_ID \
     --zone=$ZONE_2 \
     --subnet=$SUBNET_B \
+    --machine-type=e2-standard-2 \
     --tags=allow-icmp
 
-sleep 10
+sleep 20
 
-export EXTERNAL_IP2=$(gcloud compute instances describe $VM_2 \
+export INTERNAL_IP2=$(gcloud compute instances describe $VM_2 \
     --zone=$ZONE_2 \
-    --format='get(networkInterfaces[0].accessConfigs[0].natIP)')
+    --format='get(networkInterfaces[0].networkIP)')
 
-echo $EXTERNAL_IP2
+echo $INTERNAL_IP2
 
 gcloud compute ssh $VM_1 \
     --zone=$ZONE_1 \
     --project=$DEVSHELL_PROJECT_ID \
     --quiet \
-    --command="ping -c 3 $EXTERNAL_IP2 && ping -c 3 $VM_2.$ZONE_2"
+    --command="ping -c 3 $INTERNAL_IP2 && ping -c 3 $VM_2.$ZONE_2.c.$DEVSHELL_PROJECT_ID.internal"
 
 echo "${BG_RED}${BOLD}Congratulations For Completing The Lab !!!${RESET}"
 
