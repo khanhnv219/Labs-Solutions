@@ -66,30 +66,39 @@ CONF_DIR=/etc/postgresql/$PG_VERSION/main
 echo "PostgreSQL version: $PG_VERSION"
 
 export DEBIAN_FRONTEND=noninteractive
-apt-get update -qq
-apt-get install -y -qq postgresql-${PG_VERSION}-pglogical
+sudo apt-get update -qq
+sudo apt-get install -y -qq postgresql-${PG_VERSION}-pglogical
 
-if ! grep -q "shared_preload_libraries" "$CONF_DIR/postgresql.conf"; then
-cat >> "$CONF_DIR/postgresql.conf" <<EOF_CONF
-shared_preload_libraries = 'pglogical'
-output_plugin_libraries = 'pglogical_output'
-wal_level = logical
-max_worker_processes = 10
-max_replication_slots = 10
-max_wal_senders = 10
-listen_addresses = '*'
-EOF_CONF
+# ALTER_SYSTEM is reliable: main postgresql.conf often has commented
+# "#shared_preload_libraries" which fools a plain grep
+sudo -u postgres psql -v ON_ERROR_STOP=1 <<'SQL_AS'
+ALTER SYSTEM SET shared_preload_libraries = 'pglogical';
+ALTER SYSTEM SET wal_level = logical;
+ALTER SYSTEM SET max_worker_processes = 10;
+ALTER SYSTEM SET max_replication_slots = 10;
+ALTER SYSTEM SET max_wal_senders = 10;
+SQL_AS
+
+if ! grep -qE '^[[:space:]]*listen_addresses' "$CONF_DIR/postgresql.conf"; then
+    echo "listen_addresses = '*'" | sudo tee -a "$CONF_DIR/postgresql.conf" >/dev/null
 fi
 
-grep -q "^host all all 0.0.0.0/0 md5" "$CONF_DIR/pg_hba.conf" || \
-    echo "host all all 0.0.0.0/0 md5" >> "$CONF_DIR/pg_hba.conf"
-grep -q "^host replication all 0.0.0.0/0 md5" "$CONF_DIR/pg_hba.conf" || \
-    echo "host replication all 0.0.0.0/0 md5" >> "$CONF_DIR/pg_hba.conf"
+grep -qE '^host[[:space:]]+all[[:space:]]+all[[:space:]]+0\.0\.0\.0/0' "$CONF_DIR/pg_hba.conf" || \
+    echo "host all all 0.0.0.0/0 md5" | sudo tee -a "$CONF_DIR/pg_hba.conf" >/dev/null
+grep -qE '^host[[:space:]]+replication' "$CONF_DIR/pg_hba.conf" || \
+    echo "host replication all 0.0.0.0/0 md5" | sudo tee -a "$CONF_DIR/pg_hba.conf" >/dev/null
 
-systemctl restart postgresql
+sudo systemctl restart postgresql
 sleep 3
 
-sudo -u postgres psql <<'SQL_USERS'
+PRELOAD=$(sudo -u postgres psql -tAc "SHOW shared_preload_libraries")
+echo "shared_preload_libraries = $PRELOAD"
+if ! echo "$PRELOAD" | grep -q pglogical; then
+    echo "FATAL: pglogical not loaded after restart" >&2
+    exit 1
+fi
+
+sudo -u postgres psql -v ON_ERROR_STOP=1 <<'SQL_USERS'
 DO $$
 BEGIN
   IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'import_admin') THEN
@@ -104,25 +113,33 @@ ALTER ROLE migration_admin WITH REPLICATION;
 SQL_USERS
 
 for DB in $(sudo -u postgres psql -tAc "SELECT datname FROM pg_database WHERE NOT datistemplate"); do
-  sudo -u postgres psql -d "$DB" >/dev/null <<SQL_EXT
+  echo "Configuring database: $DB"
+  sudo -u postgres psql -d "$DB" -v ON_ERROR_STOP=1 <<SQL_EXT
 CREATE EXTENSION IF NOT EXISTS pglogical;
 SQL_EXT
   for U in import_admin migration_admin; do
-    sudo -u postgres psql -d "$DB" >/dev/null <<SQL_GRANT
+    sudo -u postgres psql -d "$DB" <<SQL_GRANT
 GRANT ALL ON SCHEMA public TO $U;
 GRANT SELECT ON ALL TABLES IN SCHEMA public TO $U;
 GRANT ALL ON ALL TABLES IN SCHEMA public TO $U;
-GRANT USAGE ON SCHEMA pglogical TO $U;
-GRANT ALL ON SCHEMA pglogical TO $U;
+DO \$\$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = 'pglogical') THEN
+    EXECUTE 'GRANT USAGE ON SCHEMA pglogical TO $U';
+    EXECUTE 'GRANT ALL ON SCHEMA pglogical TO $U';
+  END IF;
+END \$\$;
 SQL_GRANT
   done
 done
 
-sudo -u postgres psql -d orders >/dev/null <<'SQL_PK'
+# Add PK only on columns that are actually unique; fallback to surrogate key
+sudo -u postgres psql -d orders <<'SQL_PK'
 DO $$
 DECLARE
   r RECORD;
-  col TEXT;
+  c RECORD;
+  ok BOOLEAN;
 BEGIN
   FOR r IN
     SELECT c.relname AS tbl
@@ -135,36 +152,56 @@ BEGIN
         WHERE con.conrelid = c.oid AND con.contype = 'p'
       )
   LOOP
-    SELECT a.attname INTO col
-    FROM pg_attribute a
-    WHERE a.attrelid = format('public.%I', r.tbl)::regclass
-      AND a.attnum > 0 AND NOT a.attisdropped
-      AND a.attname IN (
-        'id','order_id','user_id','product_id',
-        'inventory_item_id','distribution_center_id'
-      )
-    LIMIT 1;
-
-    IF col IS NULL THEN
-      SELECT a.attname INTO col
+    ok := false;
+    FOR c IN
+      SELECT a.attname
       FROM pg_attribute a
       WHERE a.attrelid = format('public.%I', r.tbl)::regclass
         AND a.attnum > 0 AND NOT a.attisdropped
-        AND a.atttypid IN ('int2'::regtype,'int4'::regtype,'int8'::regtype)
-      LIMIT 1;
-    END IF;
+        AND a.atttypid IN (
+          'int2'::regtype,'int4'::regtype,'int8'::regtype,
+          'text'::regtype,'varchar'::regtype,'bpchar'::regtype
+        )
+      ORDER BY (a.attname = 'id') DESC, a.attname
+    LOOP
+      EXECUTE format(
+        'SELECT count(*) = count(DISTINCT %I) FROM public.%I',
+        c.attname, r.tbl
+      ) INTO ok;
+      IF ok THEN
+        BEGIN
+          EXECUTE format(
+            'ALTER TABLE public.%I ADD PRIMARY KEY (%I)',
+            r.tbl, c.attname
+          );
+          RAISE NOTICE 'PK on %.% (%)', r.tbl, c.attname, 'unique column';
+        EXCEPTION WHEN others THEN
+          ok := false;
+        END;
+        EXIT WHEN ok;
+      END IF;
+    END LOOP;
 
-    IF col IS NOT NULL THEN
-      EXECUTE format('ALTER TABLE public.%I ADD PRIMARY KEY (%I)', r.tbl, col);
-      RAISE NOTICE 'Added PK on %.%', r.tbl, col;
-    ELSE
-      RAISE NOTICE 'SKIP %: no candidate PK column', r.tbl;
+    IF NOT ok THEN
+      BEGIN
+        EXECUTE format(
+          'ALTER TABLE public.%I ADD COLUMN IF NOT EXISTS gsp_pk bigint GENERATED ALWAYS AS IDENTITY',
+          r.tbl
+        );
+        EXECUTE format(
+          'ALTER TABLE public.%I ADD PRIMARY KEY (gsp_pk)',
+          r.tbl
+        );
+        RAISE NOTICE 'PK on %.gsp_pk (surrogate)', r.tbl;
+      EXCEPTION WHEN others THEN
+        RAISE NOTICE 'FAILED PK on %: %', r.tbl, SQLERRM;
+      END;
     END IF;
   END LOOP;
 END $$;
 SQL_PK
 
-sudo -u postgres psql -d orders >/dev/null <<'SQL_OWNER'
+sudo -u postgres psql -d orders -v ON_ERROR_STOP=1 <<'SQL_OWNER'
 ALTER DATABASE orders OWNER TO migration_admin;
 ALTER TABLE public.distribution_centers OWNER TO migration_admin;
 ALTER TABLE public.inventory_items OWNER TO migration_admin;
@@ -172,6 +209,21 @@ ALTER TABLE public.order_items OWNER TO migration_admin;
 ALTER TABLE public.products OWNER TO migration_admin;
 ALTER TABLE public.users OWNER TO migration_admin;
 SQL_OWNER
+
+# Verify: every table in orders has a PK
+MISSING=$(sudo -u postgres psql -tAc "
+  SELECT string_agg(c.relname, ', ')
+  FROM pg_class c
+  JOIN pg_namespace n ON n.oid = c.relnamespace
+  WHERE c.relkind='r' AND n.nspname='public'
+    AND NOT EXISTS (
+      SELECT 1 FROM pg_constraint con
+      WHERE con.conrelid=c.oid AND con.contype='p'
+    )")
+if [ -n "$MISSING" ]; then
+  echo "FATAL: tables still without PK: $MISSING" >&2
+  exit 1
+fi
 
 echo "VM preparation done."
 EOF_SETUP
