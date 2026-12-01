@@ -83,9 +83,9 @@ if ! grep -qE '^[[:space:]]*listen_addresses' "$CONF_DIR/postgresql.conf"; then
     echo "listen_addresses = '*'" | sudo tee -a "$CONF_DIR/postgresql.conf" >/dev/null
 fi
 
-grep -qE '^host[[:space:]]+all[[:space:]]+all[[:space:]]+0\.0\.0\.0/0' "$CONF_DIR/pg_hba.conf" || \
+sudo grep -qE '^host[[:space:]]+all[[:space:]]+all[[:space:]]+0\.0\.0\.0/0' "$CONF_DIR/pg_hba.conf" || \
     echo "host all all 0.0.0.0/0 md5" | sudo tee -a "$CONF_DIR/pg_hba.conf" >/dev/null
-grep -qE '^host[[:space:]]+replication' "$CONF_DIR/pg_hba.conf" || \
+sudo grep -qE '^host[[:space:]]+replication' "$CONF_DIR/pg_hba.conf" || \
     echo "host replication all 0.0.0.0/0 md5" | sudo tee -a "$CONF_DIR/pg_hba.conf" >/dev/null
 
 sudo systemctl restart postgresql
@@ -134,47 +134,49 @@ SQL_GRANT
 done
 
 # Add PK only on columns that are actually unique; fallback to surrogate key
+# NOTE: do not name RECORD vars the same as SQL aliases (c, t, ...) — PL/pgSQL
+# substitutes variables into queries and breaks them.
 sudo -u postgres psql -d orders <<'SQL_PK'
 DO $$
 DECLARE
-  r RECORD;
-  c RECORD;
+  tbl_rec RECORD;
+  col_rec RECORD;
   ok BOOLEAN;
 BEGIN
-  FOR r IN
-    SELECT c.relname AS tbl
-    FROM pg_class c
-    JOIN pg_namespace n ON n.oid = c.relnamespace
-    WHERE c.relkind = 'r'
-      AND n.nspname = 'public'
+  FOR tbl_rec IN
+    SELECT pc.relname AS tbl
+    FROM pg_class pc
+    JOIN pg_namespace pn ON pn.oid = pc.relnamespace
+    WHERE pc.relkind = 'r'
+      AND pn.nspname = 'public'
       AND NOT EXISTS (
         SELECT 1 FROM pg_constraint con
-        WHERE con.conrelid = c.oid AND con.contype = 'p'
+        WHERE con.conrelid = pc.oid AND con.contype = 'p'
       )
   LOOP
     ok := false;
-    FOR c IN
-      SELECT a.attname
-      FROM pg_attribute a
-      WHERE a.attrelid = format('public.%I', r.tbl)::regclass
-        AND a.attnum > 0 AND NOT a.attisdropped
-        AND a.atttypid IN (
+    FOR col_rec IN
+      SELECT pa.attname
+      FROM pg_attribute pa
+      WHERE pa.attrelid = format('public.%I', tbl_rec.tbl)::regclass
+        AND pa.attnum > 0 AND NOT pa.attisdropped
+        AND pa.atttypid IN (
           'int2'::regtype,'int4'::regtype,'int8'::regtype,
           'text'::regtype,'varchar'::regtype,'bpchar'::regtype
         )
-      ORDER BY (a.attname = 'id') DESC, a.attname
+      ORDER BY (pa.attname = 'id') DESC, pa.attname
     LOOP
       EXECUTE format(
         'SELECT count(*) = count(DISTINCT %I) FROM public.%I',
-        c.attname, r.tbl
+        col_rec.attname, tbl_rec.tbl
       ) INTO ok;
       IF ok THEN
         BEGIN
           EXECUTE format(
             'ALTER TABLE public.%I ADD PRIMARY KEY (%I)',
-            r.tbl, c.attname
+            tbl_rec.tbl, col_rec.attname
           );
-          RAISE NOTICE 'PK on %.% (%)', r.tbl, c.attname, 'unique column';
+          RAISE NOTICE 'PK on %.% (%)', tbl_rec.tbl, col_rec.attname, 'unique column';
         EXCEPTION WHEN others THEN
           ok := false;
         END;
@@ -186,15 +188,15 @@ BEGIN
       BEGIN
         EXECUTE format(
           'ALTER TABLE public.%I ADD COLUMN IF NOT EXISTS gsp_pk bigint GENERATED ALWAYS AS IDENTITY',
-          r.tbl
+          tbl_rec.tbl
         );
         EXECUTE format(
           'ALTER TABLE public.%I ADD PRIMARY KEY (gsp_pk)',
-          r.tbl
+          tbl_rec.tbl
         );
-        RAISE NOTICE 'PK on %.gsp_pk (surrogate)', r.tbl;
+        RAISE NOTICE 'PK on %.gsp_pk (surrogate)', tbl_rec.tbl;
       EXCEPTION WHEN others THEN
-        RAISE NOTICE 'FAILED PK on %: %', r.tbl, SQLERRM;
+        RAISE NOTICE 'FAILED PK on %: %', tbl_rec.tbl, SQLERRM;
       END;
     END IF;
   END LOOP;
