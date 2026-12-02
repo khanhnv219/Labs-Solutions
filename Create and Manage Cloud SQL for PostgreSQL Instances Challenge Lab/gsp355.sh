@@ -38,6 +38,11 @@ step() {
 # =================================================================
 step "Phase 1: Enable APIs and prepare source PostgreSQL"
 
+# Migration username is randomized per lab session (import_user, import_admin, ...)
+read -rp "Migration user name shown in lab page [import_user]: " MIGRATION_USER
+MIGRATION_USER=${MIGRATION_USER:-import_user}
+echo "${CYAN}Migration user: $MIGRATION_USER${RESET}"
+
 gcloud services enable \
     datamigration.googleapis.com \
     servicenetworking.googleapis.com \
@@ -109,27 +114,38 @@ if ! echo "$PRELOAD" | grep -q pglogical; then
     exit 1
 fi
 
-sudo -u postgres psql -v ON_ERROR_STOP=1 <<'SQL_USERS'
-DO $$
+# Create the lab-specified migration user + common variants (full grants on all)
+MIGRATION_USER=${MIGRATION_USER:-import_user}
+sudo -u postgres psql -v ON_ERROR_STOP=1 <<SQL_USERS
+DO \$\$
 BEGIN
-  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'import_admin') THEN
-    CREATE USER import_admin PASSWORD 'DMS_1s_cool!';
+  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '$MIGRATION_USER') THEN
+    CREATE USER $MIGRATION_USER PASSWORD 'DMS_1s_cool!';
   END IF;
-  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'migration_admin') THEN
-    CREATE USER migration_admin PASSWORD 'DMS_1s_cool!';
-  END IF;
-END $$;
-ALTER ROLE import_admin WITH REPLICATION;
-ALTER ROLE migration_admin WITH REPLICATION;
+END \$\$;
+ALTER ROLE $MIGRATION_USER WITH REPLICATION;
 SQL_USERS
 
-# Full DMS grants for both candidate migration users, every non-template DB
+# Also ensure common variants exist so grants/ownership never miss
+for U in import_user import_admin migration_admin; do
+  sudo -u postgres psql -v ON_ERROR_STOP=1 <<SQL_U
+DO \$\$
+BEGIN
+  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '$U') THEN
+    CREATE USER $U PASSWORD 'DMS_1s_cool!';
+  END IF;
+END \$\$;
+ALTER ROLE $U WITH REPLICATION;
+SQL_U
+done
+
+# Full DMS grants for migration user + variants, every non-template DB
 for DB in $(sudo -u postgres psql -tAc "SELECT datname FROM pg_database WHERE NOT datistemplate"); do
   echo "Configuring database: $DB"
   sudo -u postgres psql -d "$DB" -v ON_ERROR_STOP=1 <<SQL_EXT
 CREATE EXTENSION IF NOT EXISTS pglogical;
 SQL_EXT
-  for U in import_admin migration_admin; do
+  for U in "$MIGRATION_USER" import_user import_admin migration_admin; do
     sudo -u postgres psql -d "$DB" <<SQL_GRANT
 GRANT USAGE ON SCHEMA public TO $U;
 GRANT ALL ON SCHEMA public TO $U;
@@ -139,24 +155,18 @@ GRANT SELECT ON ALL SEQUENCES IN SCHEMA public TO $U;
 GRANT USAGE ON SCHEMA pglogical TO $U;
 GRANT ALL ON SCHEMA pglogical TO $U;
 GRANT SELECT ON ALL TABLES IN SCHEMA pglogical TO $U;
-DO \$\$
-BEGIN
-  IF EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = 'pglogical') THEN
-    EXECUTE 'GRANT SELECT ON ALL TABLES IN SCHEMA pglogical TO $U';
-  END IF;
-END \$\$;
 SQL_GRANT
   done
 done
 
 # Explicit per-table grants (grader may check has_table_privilege on each)
-sudo -u postgres psql -d orders <<'SQL_TBL'
-DO $$
+sudo -u postgres psql -d orders <<SQL_TBL
+DO \$\$
 DECLARE
   t RECORD;
   u TEXT;
 BEGIN
-  FOR u IN SELECT unnest(ARRAY['import_admin','migration_admin']) LOOP
+  FOR u IN SELECT DISTINCT unnest(ARRAY['import_user','import_admin','migration_admin','$MIGRATION_USER']) LOOP
     FOR t IN
       SELECT c.relname
       FROM pg_class c
@@ -167,7 +177,7 @@ BEGIN
       EXECUTE format('GRANT ALL ON public.%I TO %I', t.relname, u);
     END LOOP;
   END LOOP;
-END $$;
+END \$\$;
 SQL_TBL
 
 # Add PK only on columns that are actually unique; fallback to surrogate key
@@ -240,30 +250,32 @@ BEGIN
 END $$;
 SQL_PK
 
-# Ownership to import_admin (lab-specified migration user name for GSP355)
-sudo -u postgres psql -d orders -v ON_ERROR_STOP=1 <<'SQL_OWNER'
-ALTER DATABASE orders OWNER TO import_admin;
-ALTER TABLE public.distribution_centers OWNER TO import_admin;
-ALTER TABLE public.inventory_items OWNER TO import_admin;
-ALTER TABLE public.order_items OWNER TO import_admin;
-ALTER TABLE public.products OWNER TO import_admin;
-ALTER TABLE public.users OWNER TO import_admin;
+# Ownership to the lab-specified migration user
+sudo -u postgres psql -d orders -v ON_ERROR_STOP=1 <<SQL_OWNER
+ALTER DATABASE orders OWNER TO $MIGRATION_USER;
+ALTER TABLE public.distribution_centers OWNER TO $MIGRATION_USER;
+ALTER TABLE public.inventory_items OWNER TO $MIGRATION_USER;
+ALTER TABLE public.order_items OWNER TO $MIGRATION_USER;
+ALTER TABLE public.products OWNER TO $MIGRATION_USER;
+ALTER TABLE public.users OWNER TO $MIGRATION_USER;
 SQL_OWNER
 
-# Also grant ownership-equivalent privileges to migration_admin (name variants)
+# Keep full table privileges on the other candidate usernames
 sudo -u postgres psql -d orders <<'SQL_OWNER2'
 DO $$
 DECLARE
   t RECORD;
+  u TEXT;
 BEGIN
-  FOR t IN
-    SELECT c.relname
-    FROM pg_class c
-    JOIN pg_namespace n ON n.oid = c.relnamespace
-    WHERE c.relkind = 'r' AND n.nspname = 'public'
-  LOOP
-    EXECUTE format('GRANT ALL ON public.%I TO migration_admin', t.relname);
-    EXECUTE format('GRANT ALL ON public.%I TO import_admin', t.relname);
+  FOR u IN SELECT unnest(ARRAY['import_user','import_admin','migration_admin']) LOOP
+    FOR t IN
+      SELECT c.relname
+      FROM pg_class c
+      JOIN pg_namespace n ON n.oid = c.relnamespace
+      WHERE c.relkind = 'r' AND n.nspname = 'public'
+    LOOP
+      EXECUTE format('GRANT ALL ON public.%I TO %I', t.relname, u);
+    END LOOP;
   END LOOP;
 END $$;
 SQL_OWNER2
@@ -287,7 +299,8 @@ echo "VM preparation done."
 EOF_SETUP
 
 gcloud compute scp /tmp/setup_vm.sh "$VM_NAME":/tmp/setup_vm.sh --zone="$ZONE" --quiet
-gcloud compute ssh "$VM_NAME" --zone="$ZONE" --quiet --command="bash /tmp/setup_vm.sh"
+gcloud compute ssh "$VM_NAME" --zone="$ZONE" --quiet \
+    --command="MIGRATION_USER='$MIGRATION_USER' bash /tmp/setup_vm.sh"
 
 echo
 echo "${GREEN}${BOLD}Phase 1 complete - source DB is ready.${RESET}"
@@ -296,7 +309,7 @@ echo "${YELLOW}${BOLD}MANUAL - Task 2 & Task 3 (Cloud Console):${RESET}"
 echo "  1. Database Migration > Connection profiles > Create"
 echo "     - Type: PostgreSQL, Role: Source"
 echo "     - Host: ${INTERNAL_IP}, Port: 5432"
-echo "     - Username: (the one shown in your lab - import_admin or migration_admin)"
+echo "     - Username: ${MIGRATION_USER}"
 echo "     - Password: DMS_1s_cool!"
 echo "  2. Migration jobs > Create continuous job, destination Cloud SQL"
 echo "     (name/password/region/machine shape per your lab sheet)"
