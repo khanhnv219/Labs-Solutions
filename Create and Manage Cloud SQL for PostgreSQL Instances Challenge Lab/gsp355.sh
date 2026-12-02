@@ -295,6 +295,28 @@ if [ -n "$MISSING" ]; then
   exit 1
 fi
 
+# Strip internal pg_attver option (CVE-2026-6460 / PG 14.25+).
+# DMS's older pg_dump emits ALTER COLUMN SET (pg_attver=...) which the
+# destination Cloud SQL rejects as "unrecognized parameter". Must run AFTER
+# all DDL (PK/owner changes re-stamp pg_attver on every column).
+for DB in $(sudo -u postgres psql -tAc "SELECT datname FROM pg_database WHERE NOT datistemplate"); do
+  echo "Stripping pg_attver in database: $DB"
+  sudo -u postgres psql -d "$DB" <<'SQL_ATTVER'
+UPDATE pg_attribute
+SET attoptions = (
+  SELECT NULLIF(array_agg(opt), '{}')
+  FROM unnest(attoptions) AS opt
+  WHERE opt NOT LIKE 'pg\_attver=%'
+)
+WHERE attnum > 0
+  AND attisdropped = false
+  AND attoptions IS NOT NULL
+  AND EXISTS (
+    SELECT 1 FROM unnest(attoptions) AS o WHERE o LIKE 'pg\_attver=%'
+  );
+SQL_ATTVER
+done
+
 echo "VM preparation done."
 EOF_SETUP
 
@@ -321,7 +343,7 @@ echo
 read -rp "Press Enter when Tasks 2 & 3 are done... "
 
 # =================================================================
-# PHASE 2 - Task 4 & 5: IAM auth + PITR (automatic with defaults)
+# PHASE 2 - Task 3 & 4: IAM auth + PITR
 # =================================================================
 step "Phase 2: IAM database authentication + Point-in-time recovery"
 
@@ -335,8 +357,9 @@ SQL_INSTANCE=${SQL_INSTANCE:-$DEF_INSTANCE}
 read -rp "Student email (Cloud IAM user) [$DEF_EMAIL]: " STUDENT_EMAIL
 STUDENT_EMAIL=${STUDENT_EMAIL:-$DEF_EMAIL}
 
-read -rp "Table to grant SELECT on [order_items]: " TABLE_NAME
-TABLE_NAME=${TABLE_NAME:-order_items}
+# Lab Task 3 grants SELECT on distribution_centers (varies by session - confirm on lab page)
+read -rp "Table to grant SELECT on [distribution_centers]: " TABLE_NAME
+TABLE_NAME=${TABLE_NAME:-distribution_centers}
 
 read -rp "PITR retained transaction log days [6]: " RETENTION_DAYS
 RETENTION_DAYS=${RETENTION_DAYS:-6}
@@ -347,6 +370,7 @@ echo "${CYAN}Table: $TABLE_NAME | retention: $RETENTION_DAYS days${RESET}"
 
 echo "${YELLOW}Patching instance (IAM auth + authorized network + PITR)..."
 echo "${YELLOW}This restarts the DB and takes a few minutes...${RESET}"
+# Add VM external IP to authorized networks (Task 3) + enable IAM auth + PITR (Task 4)
 gcloud sql instances patch "$SQL_INSTANCE" \
     --database-flags=cloudsql.iam_authentication=on \
     --authorized-networks="$EXTERNAL_IP" \
@@ -366,22 +390,31 @@ gcloud sql users create "$STUDENT_EMAIL" \
 
 SQL_IP=$(gcloud sql instances describe "$SQL_INSTANCE" --format='value(ipAddresses[0].ipAddress)')
 
-echo "${CYAN}Granting SELECT on $TABLE_NAME via VM...${RESET}"
+echo "${CYAN}Granting SELECT on $TABLE_NAME as postgres via VM...${RESET}"
 cat > /tmp/iam_grant.sql <<EOF_SQL
 GRANT SELECT ON $TABLE_NAME TO "$STUDENT_EMAIL";
 EOF_SQL
 
 gcloud compute scp /tmp/iam_grant.sql "$VM_NAME":/tmp/iam_grant.sql --zone="$ZONE" --quiet
 gcloud compute ssh "$VM_NAME" --zone="$ZONE" --quiet \
-    --command="PGPASSWORD='supersecret!' psql -h $SQL_IP -U postgres -d orders -f /tmp/iam_grant.sql"
+    --command="PGPASSWORD='supersecret!' psql -h $SQL_IP -U postgres -d orders -v ON_ERROR_STOP=1 -f /tmp/iam_grant.sql"
 
-echo "${CYAN}Testing IAM user SELECT...${RESET}"
-cat > /tmp/test_iam.sql <<EOF_SQL
-SELECT COUNT(*) FROM $TABLE_NAME;
-EOF_SQL
-gcloud sql connect "$SQL_INSTANCE" --database=orders --user="$STUDENT_EMAIL" --quiet < /tmp/test_iam.sql || true
+echo "${CYAN}Verifying grant...${RESET}"
+gcloud compute ssh "$VM_NAME" --zone="$ZONE" --quiet \
+    --command="PGPASSWORD='supersecret!' psql -h $SQL_IP -U postgres -d orders -tAc \"SELECT grantee, privilege_type FROM information_schema.role_table_grants WHERE table_name='$TABLE_NAME' AND grantee='$STUDENT_EMAIL';\"" || true
 
-step "Phase 2b: Point-in-time recovery test"
+echo
+echo "${YELLOW}${BOLD}MANUAL - confirm Task 3 in Cloud Console:${RESET}"
+echo "  1. Cloud SQL > $SQL_INSTANCE > Connections > Networking"
+echo "     - Public IP > ADD A NETWORK: ${EXTERNAL_IP} (script already patched this)"
+echo "  2. Users > Add user account > Cloud IAM: ${STUDENT_EMAIL} (script already created)"
+echo "  3. Overview > Open Cloud Shell > password supersecret! > \\c orders"
+echo "  4. As IAM user run: SELECT COUNT(*) FROM $TABLE_NAME;"
+echo "     (Open Cloud Shell button on Overview authenticates as the IAM user)"
+echo "  5. Click Check my progress for Task 3"
+echo
+
+step "Phase 2b: Point-in-time recovery test (Task 4)"
 
 TIME_STAMP=$(date -u --rfc-3339=ns | sed -r 's/ /T/; s/\.([0-9]{3}).*/\.\1Z/')
 echo "${GREEN}PITR timestamp: $TIME_STAMP${RESET}"
