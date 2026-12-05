@@ -22,23 +22,39 @@ RESET=`tput sgr0`
 
 echo "${YELLOW}${BOLD}Starting${RESET}" "${GREEN}${BOLD}Execution${RESET}"
 
+# Task 1: Create an API key
 export GOOGLE_CLOUD_PROJECT=$(gcloud config get-value core/project)
+echo "${CYAN}Project: $GOOGLE_CLOUD_PROJECT${RESET}"
 
-gcloud iam service-accounts create my-natlang-sa \
-  --display-name "my natural language service account"
+# Lab pre-creates my-natlang-sa — just verify
+gcloud iam service-accounts list --filter="email:my-natlang-sa@" --format='value(email)'
 
-  sleep 5
-
-  gcloud iam service-accounts keys create ~/key.json \
+# Create credentials key (idempotent: recreate if exists)
+if [ -f "$HOME/key.json" ]; then
+  rm -f "$HOME/key.json"
+fi
+gcloud iam service-accounts keys create "$HOME/key.json" \
   --iam-account my-natlang-sa@${GOOGLE_CLOUD_PROJECT}.iam.gserviceaccount.com
 
-  sleep 5
+export GOOGLE_APPLICATION_CREDENTIALS="$HOME/key.json"
+echo "${GREEN}GOOGLE_APPLICATION_CREDENTIALS=$GOOGLE_APPLICATION_CREDENTIALS${RESET}"
 
-  export GOOGLE_APPLICATION_CREDENTIALS="/home/USER/key.json"
+# Task 2: Analyze entities + upload result
+gcloud ml language analyze-entities \
+  --content="Michelangelo Caravaggio, Italian painter, is known for 'The Calling of Saint Matthew'." \
+  > result.json
 
-  sleep 10
+echo "${CYAN}result.json preview:${RESET}"
+cat result.json
+echo
 
-  gcloud ml language analyze-entities --content="Michelangelo Caravaggio, Italian painter, is known for 'The Calling of Saint Matthew'." > result.json
+BUCKET="gs://${GOOGLE_CLOUD_PROJECT}-nlp/"
+# Fallback: discover lab bucket if naming differs
+if ! gcloud storage buckets describe "$BUCKET" >/dev/null 2>&1; then
+  BUCKET=$(gcloud storage buckets list --format='value(name)' 2>/dev/null | head -n 1)
+fi
+echo "${CYAN}Uploading to $BUCKET${RESET}"
+gcloud storage cp result.json "$BUCKET"
 
 echo "${RED}${BOLD}Congratulations${RESET}" "${WHITE}${BOLD}for${RESET}" "${GREEN}${BOLD}Completing the Lab !!!${RESET}"
 
