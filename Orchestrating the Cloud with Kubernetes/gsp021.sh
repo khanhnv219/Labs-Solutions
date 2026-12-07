@@ -22,51 +22,110 @@ RESET=`tput sgr0`
 
 echo "${YELLOW}${BOLD}Starting${RESET}" "${GREEN}${BOLD}Execution${RESET}"
 
-gcloud config set compute/zone $ZONE
+export PROJECT_ID=$(gcloud config get-value project 2>/dev/null)
 
-gcloud container clusters create io
+# Prefer lab ZONE env; fall back to project default zone metadata / configured zone
+if [ -z "$ZONE" ]; then
+  ZONE=$(gcloud compute project-info describe \
+    --format="value(commonInstanceMetadata.items[google-compute-default-zone])" 2>/dev/null)
+fi
+if [ -z "$ZONE" ]; then
+  ZONE=$(gcloud config get-value compute/zone 2>/dev/null)
+fi
+if [ -z "$ZONE" ]; then
+  ZONE="us-central1-a"
+fi
+echo "${CYAN}Zone: $ZONE${RESET}"
+gcloud config set compute/zone "$ZONE"
 
-gsutil cp -r gs://spls/gsp021/* .
+gcloud services enable container.googleapis.com compute.googleapis.com
 
+# Create cluster io + credentials
+if gcloud container clusters describe io --zone="$ZONE" >/dev/null 2>&1; then
+  echo "${CYAN}Cluster io already exists${RESET}"
+else
+  echo "${YELLOW}Creating GKE cluster io (this takes a few minutes)...${RESET}"
+  gcloud container clusters create io --zone="$ZONE" --quiet
+fi
+gcloud container clusters get-credentials io --zone="$ZONE"
+
+# Task 1: Sample code
+cd ~
+gcloud storage cp -r gs://spls/gsp021/* .
 cd orchestrate-with-kubernetes/kubernetes
 
-kubectl create deployment nginx --image=nginx:1.10.0
+# Task 2: nginx demo (lab image: nginx:1.27.0)
+kubectl create deployment nginx --image=nginx:1.27.0 \
+  --dry-run=client -o yaml | kubectl apply -f -
+kubectl rollout status deployment/nginx --timeout=180s
+kubectl expose deployment nginx --port 80 --type LoadBalancer \
+  --dry-run=client -o yaml | kubectl apply -f -
 
-sleep 20
+# Task 4: fortune-app pod
+kubectl create -f pods/fortune-app.yaml \
+  --dry-run=client -o yaml | kubectl apply -f -
 
-kubectl expose deployment nginx --port 80 --type LoadBalancer
+# Task 7: secure fortune pod + service (checkpoint: fortune-app Pods and service)
+kubectl create secret generic tls-certs --from-file tls/ \
+  --dry-run=client -o yaml | kubectl apply -f -
+kubectl create configmap nginx-proxy-conf --from-file nginx/proxy.conf \
+  --dry-run=client -o yaml | kubectl apply -f -
+kubectl create -f pods/secure-fortune.yaml \
+  --dry-run=client -o yaml | kubectl apply -f -
+kubectl create -f services/fortune-app.yaml \
+  --dry-run=client -o yaml | kubectl apply -f -
 
-sleep 80
+# Firewall for nodeport 31000
+if ! gcloud compute firewall-rules describe allow-fortune-nodeport >/dev/null 2>&1; then
+  gcloud compute firewall-rules create allow-fortune-nodeport --allow tcp:31000
+fi
 
+# Task 8: labels (checkpoint: Adding Labels to Pods)
+kubectl label pods secure-fortune 'secure=enabled' --overwrite
+kubectl get pods secure-fortune --show-labels
+kubectl describe services fortune-app | grep Endpoints || true
+
+# Task 10: microservices deployments (checkpoint: Auth, Hello and Frontend)
+kubectl create -f deployments/auth.yaml \
+  --dry-run=client -o yaml | kubectl apply -f -
+kubectl create -f services/auth.yaml \
+  --dry-run=client -o yaml | kubectl apply -f -
+
+# fortune-service is the current lab body; hello kept for checkpoint label compatibility
+if [ -f deployments/fortune-service.yaml ]; then
+  kubectl create -f deployments/fortune-service.yaml \
+    --dry-run=client -o yaml | kubectl apply -f -
+  kubectl create -f services/fortune-service.yaml \
+    --dry-run=client -o yaml | kubectl apply -f -
+fi
+if [ -f deployments/hello.yaml ]; then
+  kubectl create -f deployments/hello.yaml \
+    --dry-run=client -o yaml | kubectl apply -f - || true
+  kubectl create -f services/hello.yaml \
+    --dry-run=client -o yaml | kubectl apply -f - || true
+fi
+
+kubectl create configmap nginx-frontend-conf --from-file=nginx/frontend.conf \
+  --dry-run=client -o yaml | kubectl apply -f -
+kubectl create -f deployments/frontend.yaml \
+  --dry-run=client -o yaml | kubectl apply -f -
+kubectl create -f services/frontend.yaml \
+  --dry-run=client -o yaml | kubectl apply -f -
+
+echo "${YELLOW}Waiting for frontend external IP...${RESET}"
+for i in $(seq 1 30); do
+  FRONTEND_IP=$(kubectl get service frontend -o jsonpath='{.status.loadBalancer.ingress[0].ip}' 2>/dev/null)
+  if [ -n "$FRONTEND_IP" ]; then
+    echo "${GREEN}Frontend IP: $FRONTEND_IP${RESET}"
+    echo "${CYAN}App URL: https://$FRONTEND_IP${RESET}"
+    break
+  fi
+  sleep 10
+done
+
+kubectl get pods
 kubectl get services
-
-cd ~/orchestrate-with-kubernetes/kubernetes
-
-kubectl create -f pods/monolith.yaml
-
-kubectl create secret generic tls-certs --from-file tls/
-kubectl create configmap nginx-proxy-conf --from-file nginx/proxy.conf
-kubectl create -f pods/secure-monolith.yaml
-
-kubectl create -f services/monolith.yaml
-
-gcloud compute firewall-rules create allow-monolith-nodeport \
-  --allow=tcp:31000
-
-kubectl label pods secure-monolith 'secure=enabled'
-kubectl get pods secure-monolith --show-labels
-
-kubectl create -f deployments/auth.yaml
-
-kubectl create -f services/auth.yaml
-
-kubectl create -f deployments/hello.yaml
-
-kubectl create -f services/hello.yaml
-
-kubectl create configmap nginx-frontend-conf --from-file=nginx/frontend.conf
-kubectl create -f deployments/frontend.yaml
-kubectl create -f services/frontend.yaml
+kubectl get deployments
 
 echo "${RED}${BOLD}Congratulations${RESET}" "${WHITE}${BOLD}for${RESET}" "${GREEN}${BOLD}Completing the Lab !!!${RESET}"
 
