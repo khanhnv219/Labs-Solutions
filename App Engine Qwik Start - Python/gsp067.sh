@@ -25,19 +25,54 @@ RESET=`tput sgr0`
 
 echo "${BG_MAGENTA}${BOLD}Starting Execution${RESET}"
 
-gcloud config set compute/region $REGION
+export PROJECT_ID=$(gcloud config get-value project 2>/dev/null)
 
+# Task 1: Enable App Engine Admin API
 gcloud services enable appengine.googleapis.com
 
-git clone https://github.com/GoogleCloudPlatform/python-docs-samples.git
+# Prefer lab REGION, else derive from configured zone, else us-central
+if [ -z "$REGION" ]; then
+  ZONE_CFG=$(gcloud config get-value compute/zone 2>/dev/null)
+  if [ -n "$ZONE_CFG" ]; then
+    REGION="${ZONE_CFG%-*}"
+  else
+    REGION="us-central"
+  fi
+fi
+echo "${CYAN}Region: $REGION${RESET}"
+gcloud config set compute/region "$REGION"
 
+# Task 2: Download the Hello World app (idempotent)
+if [ -d python-docs-samples ]; then
+  rm -rf python-docs-samples
+fi
+git clone --depth 1 https://github.com/GoogleCloudPlatform/python-docs-samples.git
 cd python-docs-samples/appengine/standard_python3/hello_world
 
+# Task 4: Make a change - Hello World! -> Hello, Cruel World!
 sed -i 's/Hello World!/Hello, Cruel World!/g' main.py
 
-gcloud app create --region=$REGION
+# Ensure supported App Engine Python runtime (sample may ship EOL python39/310)
+if [ -f app.yaml ]; then
+  sed -i -E 's/^runtime:[[:space:]]*python[0-9]+/runtime: python312/' app.yaml
+fi
+# Ensure gunicorn present for standard runtime entrypoint
+if [ -f requirements.txt ]; then
+  grep -q '^gunicorn' requirements.txt || echo 'gunicorn==22.0.0' >> requirements.txt
+else
+  echo 'gunicorn==22.0.0' > requirements.txt
+fi
 
-yes | gcloud app deploy
+# Task 5: Create App Engine app (if needed) + deploy
+if ! gcloud app describe >/dev/null 2>&1; then
+  gcloud app create --region="$REGION" --quiet
+fi
+
+yes | gcloud app deploy --quiet
+
+echo "${CYAN}App URL:${RESET}"
+gcloud app browse --no-launch >/dev/null 2>&1 || true
+gcloud app describe --format='value(defaultHostName)' 2>/dev/null | sed 's|^|https://|'
 
 echo "${BG_RED}${BOLD}Congratulations For Completing The Lab !!!${RESET}"
 
