@@ -98,7 +98,7 @@ gcloud projects add-iam-policy-binding $PROJECT_ID --member serviceAccount:$SERV
 deploy_function() {
 gcloud functions deploy newCustomer \
 --gen2 \
---runtime=nodejs20 \
+--runtime=nodejs22 \
 --region=$REGION \
 --trigger-location=$REGION \
 --source=. \
@@ -187,7 +187,7 @@ EOF_END
 deploy_function() {
 gcloud functions deploy updateCustomer \
 --gen2 \
---runtime=nodejs20 \
+--runtime=nodejs22 \
 --region=$REGION \
 --trigger-location=$REGION \
 --source=. \
@@ -292,7 +292,7 @@ EOF_END
 deploy_function() {
     gcloud functions deploy newCustomer \
     --gen2 \
-    --runtime=nodejs20 \
+    --runtime=nodejs22 \
     --region=$REGION \
     --trigger-location=$REGION \
     --source=. \

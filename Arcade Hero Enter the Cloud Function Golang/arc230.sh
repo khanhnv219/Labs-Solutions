@@ -63,7 +63,7 @@ echo "module example.com/mod" > go.mod
 
 gcloud functions deploy cf-demo \
   --gen2 \
-  --runtime go122 \
+  --runtime go124 \
   --entry-point HelloHTTP \
   --source . \
   --region $REGION \

@@ -147,7 +147,7 @@ sleep 30
 # Step 16: Deploy the Cloud Function
 echo "${BOLD}${CYAN}Deploying the Cloud Function...${RESET}"
 cd ~/gsp648/unattached-pd
-gcloud functions deploy delete_unattached_pds --gen2 --trigger-http --runtime=python39 --region $REGION --allow-unauthenticated
+gcloud functions deploy delete_unattached_pds --gen2 --trigger-http --runtime=python312 --region $REGION --allow-unauthenticated
 
 # Step 17: Get the Cloud Function URL
 echo "${BOLD}${RED}Fetching the Cloud Function URL...${RESET}"

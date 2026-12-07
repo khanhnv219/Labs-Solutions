@@ -67,7 +67,7 @@ cd golang-samples-main/functions/codelabs/gopher
 
 # Step 6: Deploy HelloWorld function
 echo "${BOLD}${CYAN}Deploying HelloWorld function${RESET}"
-gcloud functions deploy HelloWorld --gen2 --runtime go121 --trigger-http --region $REGION --allow-unauthenticated
+gcloud functions deploy HelloWorld --gen2 --runtime go124 --trigger-http --region $REGION --allow-unauthenticated
 
 # Step 7: Test HelloWorld function
 echo "${BOLD}${YELLOW}Testing HelloWorld function${RESET}"
@@ -75,7 +75,7 @@ curl https://$REGION-$GOOGLE_CLOUD_PROJECT.cloudfunctions.net/HelloWorld
 
 # Step 8: Deploy Gopher function
 echo "${BOLD}${GREEN}Deploying Gopher function${RESET}"
-gcloud functions deploy Gopher --gen2 --runtime go121 --trigger-http --region $REGION --allow-unauthenticated
+gcloud functions deploy Gopher --gen2 --runtime go124 --trigger-http --region $REGION --allow-unauthenticated
 
 echo
 

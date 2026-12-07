@@ -59,7 +59,7 @@ cd HelloLoggingNodeJS
 # Step 5: Create index.js File
 echo "${BLUE}${BOLD}Creating index.js File${RESET}"
 cat > app.yaml <<'EOF_END'
-runtime: nodejs20
+runtime: nodejs22
 EOF_END
 
 # Step 6: Create App Engine Application

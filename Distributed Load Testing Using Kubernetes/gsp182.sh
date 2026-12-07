@@ -38,7 +38,7 @@ gsutil -m cp -r gs://spls/gsp182/distributed-load-testing-using-kubernetes .
 
 cd distributed-load-testing-using-kubernetes/sample-webapp/
 
-sed -i "s/python37/python39/g" app.yaml
+sed -i "s/python37/python312/g" app.yaml
 
 cd ..
 

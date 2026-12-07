@@ -70,7 +70,7 @@ gcloud services enable cloudprofiler.googleapis.com
 docker build -t test-python .
 
 cat > app.yaml <<'EOF_END'
-runtime: python39
+runtime: python312
 EOF_END
 
 gcloud app create --region=$REGION

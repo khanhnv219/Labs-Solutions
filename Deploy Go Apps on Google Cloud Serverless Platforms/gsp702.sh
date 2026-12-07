@@ -78,7 +78,7 @@ steps:
   args: ['clone','--single-branch','--branch','${_GIT_SOURCE_BRANCH}','${_GIT_SOURCE_URL}']
 
 - name: 'gcr.io/cloud-builders/gcloud'
-  args: ['functions','deploy','gcp-data-drive','--trigger-http','--runtime','go121','--entry-point','GetJSONData', '--project','$PROJECT_ID','--memory','2048']
+  args: ['functions','deploy','gcp-data-drive','--trigger-http','--runtime','go124','--entry-point','GetJSONData', '--project','$PROJECT_ID','--memory','2048']
   dir: 'DIY-Tools/gcp-data-drive'
 EOF_END
 
@@ -94,9 +94,9 @@ curl $CF_TRIGGER_URL/bq/$PROJECT_ID/publicviews/ca_zip_codes
 
 #TASK 4
 
-# sed -i "s/go121/go113/g" cmd/webserver/app.yaml
+# sed -i "s/go124/go113/g" cmd/webserver/app.yaml
 
-# sed -i "s/go113/go121/g" cmd/webserver/app.yaml
+# sed -i "s/go113/go124/g" cmd/webserver/app.yaml
 
 cat > cloudbuild_appengine.yaml <<'EOF_END'
 # Copyright 2020 Google LLC
@@ -120,7 +120,7 @@ steps:
   args: ['clone','--single-branch','--branch','${_GIT_SOURCE_BRANCH}','${_GIT_SOURCE_URL}']
 
 - name: 'ubuntu'  # Or any base image containing 'sed'
-  args: ['sed', '-i', 's/runtime: go113/runtime: go121/', 'app.yaml'] # Replace go113 with go121
+  args: ['sed', '-i', 's/runtime: go113/runtime: go124/', 'app.yaml'] # Replace go113 with go124
   dir: 'DIY-Tools/gcp-data-drive/cmd/webserver'
 
 - name: 'gcr.io/cloud-builders/gcloud'

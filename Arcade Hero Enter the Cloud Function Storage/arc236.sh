@@ -33,7 +33,7 @@ cd golang-samples/functions/functionsv2/hellostorage/
 
 deploy_function() {
 gcloud functions deploy cf-demo \
-  --runtime=go121 \
+  --runtime=go124 \
   --region="$REGION" \
   --source=. \
   --entry-point=HelloStorage \

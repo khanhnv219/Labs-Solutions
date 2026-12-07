@@ -109,7 +109,7 @@ EOF_CP
 
 deploy_function() {
     gcloud functions deploy python-pubsub-function \
-    --runtime=python310 \
+    --runtime=python312 \
     --region=$REGION \
     --source=. \
     --entry-point=addToRedis \
@@ -170,7 +170,7 @@ EOF_CP
 deploy_function() {
 gcloud functions deploy http-get-redis \
 --gen2 \
---runtime python310 \
+--runtime python312 \
 --entry-point getFromRedis \
 --source . \
 --region $REGION \
@@ -258,7 +258,7 @@ EOF_END
 
 deploy_function() {
 gcloud functions deploy vm-connector \
- --runtime python310 \
+ --runtime python312 \
  --entry-point connectVM \
  --source . \
  --region $REGION \
@@ -300,7 +300,7 @@ export PROJECT_ID=$(gcloud config get-value project)
 
 deploy_function() {
     gcloud functions deploy vm-connector \
-        --runtime python310 \
+        --runtime python312 \
         --entry-point connectVM \
         --source . \
         --region $REGION \
@@ -373,7 +373,7 @@ EOF_CP
 
 deploy_function() {
     gcloud functions deploy python-pubsub-function \
-    --runtime=python310 \
+    --runtime=python312 \
     --region=$REGION \
     --source=. \
     --entry-point=addToRedis \

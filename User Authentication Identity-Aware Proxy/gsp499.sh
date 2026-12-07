@@ -86,7 +86,7 @@ gcloud services enable appengineflex.googleapis.com
 
 # Step 6: Modify app.yaml for Python 3.9
 echo "${BOLD}${GREEN}Updating app.yaml to Python 3.9...${RESET}"
-sed -i 's/python37/python39/g' app.yaml
+sed -i 's/python37/python312/g' app.yaml
 
 # Step 7: Create App Engine app
 echo "${BOLD}${MAGENTA}Creating App Engine application...${RESET}"
@@ -116,7 +116,7 @@ cd ~/user-authentication-with-iap/2-HelloUser
 
 # Step 10: Modify app.yaml for Python 3.9
 echo "${BOLD}${GREEN}Updating app.yaml to Python 3.9...${RESET}"
-sed -i 's/python37/python39/g' app.yaml
+sed -i 's/python37/python312/g' app.yaml
 
 # Step 11: Deploy 2-HelloUser application with retry
 echo "${BOLD}${RED}Deploying 2-HelloUser application...${RESET}"
@@ -142,7 +142,7 @@ cd ~/user-authentication-with-iap/3-HelloVerifiedUser
 
 # Step 13: Modify app.yaml for Python 3.9
 echo "${BOLD}${GREEN}Updating app.yaml to Python 3.9...${RESET}"
-sed -i 's/python37/python39/g' app.yaml
+sed -i 's/python37/python312/g' app.yaml
 
 # Step 14: Deploy 3-HelloUser application with retry
 echo "${BOLD}${RED}Deploying 3-HelloUser application...${RESET}"

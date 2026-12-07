@@ -43,7 +43,7 @@ cd training-data-analyst/courses/design-process/deploying-apps-to-gcp
 docker build -t test-python .
 
 cat > app.yaml <<'EOF_END'
-runtime: python39
+runtime: python312
 EOF_END
 
 gcloud app create --region=$REGION

@@ -118,7 +118,7 @@ gcloud services enable cloudfunctions.googleapis.com
 
 # Step 18: Deploy the function using Cloud Functions Gen2
 echo "${BOLD}${MAGENTA}Deploying Cloud Function (Gen2)${RESET}"
-gcloud functions deploy migrate_storage --gen2 --trigger-http --runtime=python39 --region $REGION --allow-unauthenticated
+gcloud functions deploy migrate_storage --gen2 --trigger-http --runtime=python312 --region $REGION --allow-unauthenticated
 
 # Step 19: Fetch the function URL
 echo "${BOLD}${CYAN}Fetching deployed function URL${RESET}"

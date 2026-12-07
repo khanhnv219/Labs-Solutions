@@ -69,7 +69,7 @@ else
   echo "IAM binding created: $SERVICE_ACCOUNT with role roles/artifactregistry.reader"
 fi
 
-gcloud functions deploy GCFunction --region=$REGION --runtime=nodejs20 --trigger-http --gen2 --allow-unauthenticated --entry-point=helloWorld --max-instances 5 --source=./
+gcloud functions deploy GCFunction --region=$REGION --runtime=nodejs22 --trigger-http --gen2 --allow-unauthenticated --entry-point=helloWorld --max-instances 5 --source=./
 
 gcloud pubsub topics create demo-topic
 
@@ -101,7 +101,7 @@ cat > package.json <<EOF_CP
 }
 EOF_CP
 
-gcloud functions deploy GCFunction --region=$REGION --runtime=nodejs20 --trigger-http --gen2 --allow-unauthenticated --entry-point=helloWorld --max-instances 5 --source=./
+gcloud functions deploy GCFunction --region=$REGION --runtime=nodejs22 --trigger-http --gen2 --allow-unauthenticated --entry-point=helloWorld --max-instances 5 --source=./
 
 cat > openapispec.yaml <<EOF_CP
 swagger: '2.0'

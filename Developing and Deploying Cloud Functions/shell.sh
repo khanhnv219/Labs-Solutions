@@ -80,7 +80,7 @@ deploy_function() {
 gcloud functions deploy temperature-converter \
     --gen2 \
     --region $REGION \
-    --runtime nodejs20 \
+    --runtime nodejs22 \
     --entry-point convertTemp \
     --source . \
     --trigger-http \
@@ -151,7 +151,7 @@ gsutil mb -l $REGION $BUCKET
 deploy_function() {
 gcloud functions deploy temperature-data-checker \
  --gen2 \
- --runtime nodejs20 \
+ --runtime nodejs22 \
  --entry-point checkTempData \
  --source . \
  --region $REGION \

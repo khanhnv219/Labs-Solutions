@@ -176,7 +176,7 @@ deploy_function() {
     gcloud config set functions/region ${EXTRACT_FUNCTION_REGION} || return 1
     gcloud functions deploy ${EXTRACT_FUNCTION_NAME} \
       --source . \
-      --runtime=nodejs18 \
+      --runtime=nodejs22 \
       --entry-point=extract_image_metadata \
       --trigger-http \
       --no-allow-unauthenticated

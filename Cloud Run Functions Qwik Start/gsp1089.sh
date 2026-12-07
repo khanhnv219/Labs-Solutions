@@ -301,7 +301,7 @@ deploy_function() {
 COLOR=yellow
 gcloud functions deploy hello-world-colored \
   --gen2 \
-  --runtime python39 \
+  --runtime python312 \
   --entry-point hello_world \
   --source . \
   --region $REGION \
@@ -361,7 +361,7 @@ deploy_function() {
     
 gcloud functions deploy slow-function \
   --gen2 \
-  --runtime go121 \
+  --runtime go124 \
   --entry-point HelloWorld \
   --source . \
   --region $REGION \
@@ -455,7 +455,7 @@ deploy_function() {
     
 gcloud functions deploy slow-concurrent-function \
   --gen2 \
-  --runtime go121 \
+  --runtime go124 \
   --entry-point HelloWorld \
   --source . \
   --region $REGION \

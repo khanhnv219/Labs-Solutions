@@ -33,7 +33,7 @@ cd nodejs-docs-samples/functions/v2/helloPubSub/
 
 gcloud functions deploy cf-demo \
 --gen2 \
---runtime=nodejs20 \
+--runtime=nodejs22 \
 --region=$REGION \
 --source=. \
 --entry-point=helloPubSub \

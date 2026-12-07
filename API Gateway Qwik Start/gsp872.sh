@@ -50,7 +50,7 @@ sleep 60
 
 deploy_function() {
   gcloud functions deploy helloGET \
-    --runtime nodejs20 \
+    --runtime nodejs22 \
     --region $REGION \
     --trigger-http \
     --allow-unauthenticated

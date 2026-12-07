@@ -84,7 +84,7 @@ gcloud functions deploy GCFunction \
   --region=$REGION \
   --gen2 \
   --trigger-http \
-  --runtime=nodejs20 \
+  --runtime=nodejs22 \
   --allow-unauthenticated \
   --max-instances=5
 
@@ -123,7 +123,7 @@ gcloud functions deploy GCFunction \
   --region=$REGION \
   --gen2 \
   --trigger-http \
-  --runtime=nodejs20 \
+  --runtime=nodejs22 \
   --allow-unauthenticated \
   --max-instances=5
 

@@ -39,7 +39,7 @@ cd python-docs-samples/functions/ocr/app/
 
 deploy_function() {
 gcloud functions deploy ocr-extract \
---runtime python39 \
+--runtime python312 \
 --trigger-bucket $DEVSHELL_PROJECT_ID \
 --entry-point process_image \
 --set-env-vars "^:^GCP_PROJECT=$DEVSHELL_PROJECT_ID:TRANSLATE_TOPIC=my-topic:RESULT_TOPIC=my-topic-1:TO_LANG=es,en,fr,ja"
@@ -61,7 +61,7 @@ echo "Running the next code..."
 
 deploy_function() {
 gcloud functions deploy ocr-translate \
---runtime python39 \
+--runtime python312 \
 --trigger-topic my-topic \
 --entry-point translate_text \
 --set-env-vars "GCP_PROJECT=$DEVSHELL_PROJECT_ID,RESULT_TOPIC=my-topic-1"
@@ -83,7 +83,7 @@ echo "Running the next code..."
 
 deploy_function() {
 gcloud functions deploy ocr-save \
---runtime python39 \
+--runtime python312 \
 --trigger-topic my-topic-1 \
 --entry-point save_result \
 --set-env-vars "GCP_PROJECT=$DEVSHELL_PROJECT_ID,RESULT_BUCKET=$DEVSHELL_PROJECT_ID-1"

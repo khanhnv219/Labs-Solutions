@@ -75,7 +75,7 @@ gcloud services enable run.googleapis.com
 sleep 60
 
 gcloud functions deploy unused_ip_function \
-    --runtime nodejs20 \
+    --runtime nodejs22 \
     --region $REGION \
     --trigger-http \
     --allow-unauthenticated

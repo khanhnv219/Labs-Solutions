@@ -43,7 +43,7 @@ EOF_END
 
 gcloud functions deploy cf-demo \
   --gen2 \
-  --runtime nodejs20 \
+  --runtime nodejs22 \
   --entry-point helloHttp \
   --source . \
   --region $REGION \
