@@ -58,8 +58,43 @@ cd orchestrate-with-kubernetes/kubernetes
 kubectl create deployment nginx --image=nginx:1.27.0 \
   --dry-run=client -o yaml | kubectl apply -f -
 kubectl rollout status deployment/nginx --timeout=180s
-kubectl expose deployment nginx --port 80 --type LoadBalancer \
-  --dry-run=client -o yaml | kubectl apply -f -
+
+# Expose nginx outside Kubernetes (required by checkpoint)
+if ! kubectl get svc nginx >/dev/null 2>&1; then
+  kubectl expose deployment nginx --port 80 --type LoadBalancer
+fi
+# Fallback if expose failed (e.g. race)
+if ! kubectl get svc nginx >/dev/null 2>&1; then
+  cat <<'EOF_SVC' | kubectl apply -f -
+apiVersion: v1
+kind: Service
+metadata:
+  name: nginx
+spec:
+  type: LoadBalancer
+  selector:
+    app: nginx
+  ports:
+  - port: 80
+    targetPort: 80
+EOF_SVC
+fi
+kubectl get svc nginx
+
+echo "${YELLOW}Waiting for nginx external IP...${RESET}"
+for i in $(seq 1 36); do
+  NGINX_IP=$(kubectl get svc nginx -o jsonpath='{.status.loadBalancer.ingress[0].ip}' 2>/dev/null)
+  if [ -n "$NGINX_IP" ]; then
+    echo "${GREEN}Nginx External IP: $NGINX_IP${RESET}"
+    break
+  fi
+  sleep 5
+done
+if [ -n "$NGINX_IP" ]; then
+  curl -sS --max-time 15 "http://${NGINX_IP}:80" | head -c 200 || true
+  echo
+  echo "${CYAN}curl http://${NGINX_IP}:80${RESET}"
+fi
 
 # Task 4: fortune-app pod
 kubectl create -f pods/fortune-app.yaml \
