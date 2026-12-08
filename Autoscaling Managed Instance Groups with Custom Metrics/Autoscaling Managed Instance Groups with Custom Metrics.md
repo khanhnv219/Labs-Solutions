@@ -1,4 +1,4 @@
-# Autoscaling an Instance Group with Custom Cloud Monitoring Metrics || [GSP087](https://www.cloudskillsboost.google/focuses/611?parent=catalog) ||
+# Autoscaling Managed Instance Groups with Custom Metrics || [GSP087](https://www.cloudskillsboost.google/focuses/611?parent=catalog) ||
 
 ## Solution [here](https://youtu.be/jp7VYo44Y-g)
 
@@ -8,7 +8,7 @@
 export ZONE=
 ```
 ```
-curl -LO raw.githubusercontent.com/khanhnv219/Labs-Solutions/main/Autoscaling%20an%20Instance%20Group%20with%20Custom%20Cloud%20Monitoring%20Metrics/gsp087.sh
+curl -LO raw.githubusercontent.com/khanhnv219/Labs-Solutions/main/Autoscaling%20Managed%20Instance%20Groups%20with%20Custom%20Metrics/gsp087.sh
 
 sudo chmod +x gsp087.sh
 
