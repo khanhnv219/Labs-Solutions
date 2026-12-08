@@ -1,11 +1,11 @@
-# Multiple VPC Networks || [GSP211](https://www.cloudskillsboost.google/focuses/22772?parent=catalog) ||
+# Create and Configure Multiple VPC Networks || [GSP211](https://www.cloudskillsboost.google/focuses/22772?parent=catalog) ||
 
 ## Solution [here](https://youtu.be/lryqgJ_C_uw)
 
 ### Run the following Commands in CloudShell
 
 ```
-curl -LO raw.githubusercontent.com/khanhnv219/Labs-Solutions/main/Multiple%20VPC%20Networks/gsp211.sh
+curl -LO raw.githubusercontent.com/khanhnv219/Labs-Solutions/main/Create%20and%20Configure%20Multiple%20VPC%20Networks/gsp211.sh
 
 sudo chmod +x gsp211.sh
 

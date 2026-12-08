@@ -1,73 +1,118 @@
 #!/bin/bash
-# Define color variables
+# GSP211 - Create and Configure Multiple VPC Networks
+# managementnet + privatenet | subnets | firewall | VMs | vm-appliance (3 NICs)
 
-BLACK=`tput setaf 0`
-RED=`tput setaf 1`
-GREEN=`tput setaf 2`
-YELLOW=`tput setaf 3`
-BLUE=`tput setaf 4`
-MAGENTA=`tput setaf 5`
-CYAN=`tput setaf 6`
-WHITE=`tput setaf 7`
+BLACK=$(tput setaf 0); RED=$(tput setaf 1); GREEN=$(tput setaf 2)
+YELLOW=$(tput setaf 3); BLUE=$(tput setaf 4); MAGENTA=$(tput setaf 5)
+CYAN=$(tput setaf 6); WHITE=$(tput setaf 7)
+BOLD=$(tput bold); RESET=$(tput sgr0)
 
-BG_BLACK=`tput setab 0`
-BG_RED=`tput setab 1`
-BG_GREEN=`tput setab 2`
-BG_YELLOW=`tput setab 3`
-BG_BLUE=`tput setab 4`
-BG_MAGENTA=`tput setab 5`
-BG_CYAN=`tput setab 6`
-BG_WHITE=`tput setab 7`
+ok()   { echo "${GREEN}${BOLD}[OK]${RESET} $1"; }
+fail() { echo "${RED}${BOLD}[FAIL]${RESET} $1"; }
+info() { echo "${CYAN}[..]${RESET} $1"; }
+skip() { echo "${YELLOW}[--]${RESET} $1"; }
 
-BOLD=`tput bold`
-RESET=`tput sgr0`
-#----------------------------------------------------start--------------------------------------------------#
+export PROJECT_ID=$(gcloud config get-value project 2>/dev/null)
+export DEVSHELL_PROJECT_ID="${DEVSHELL_PROJECT_ID:-$PROJECT_ID}"
+info "PROJECT_ID=${PROJECT_ID}"
 
-echo "${BG_MAGENTA}${BOLD}Starting Execution${RESET}"
+# Zones from lab VMs (mynet-vm-1 / mynet-vm-2), fallback to metadata
+ZONE_1=$(gcloud compute instances list mynet-vm-1 --format='value(zone)' 2>/dev/null | head -1)
+ZONE_2=$(gcloud compute instances list mynet-vm-2 --format='value(zone)' 2>/dev/null | head -1)
+if [ -z "${ZONE_1}" ]; then
+  ZONE_1="${ZONE:-$(gcloud compute project-info describe \
+    --format='value(commonInstanceMetadata.items[google-compute-default-zone])' 2>/dev/null)}"
+fi
+if [ -z "${ZONE_2}" ]; then
+  ZONE_2="${ZONE_1}"
+fi
+REGION_1="${REGION_1:-${ZONE_1%-*}}"
+REGION_2="${REGION_2:-${ZONE_2%-*}}"
+info "ZONE_1=${ZONE_1} REGION_1=${REGION_1}"
+info "ZONE_2=${ZONE_2} REGION_2=${REGION_2}"
 
-# Get zone and region information from existing instances
-export ZONE_1=$(gcloud compute instances list mynet-vm-1 --format 'csv[no-heading](zone)')
-export ZONE_2=$(gcloud compute instances list mynet-vm-2 --format 'csv[no-heading](zone)')
+ensure_net() {
+  local name="$1"
+  if gcloud compute networks describe "${name}" >/dev/null 2>&1; then
+    skip "network ${name}"
+  else
+    gcloud compute networks create "${name}" --subnet-mode=custom --quiet \
+      && ok "network ${name}" || fail "network ${name}"
+  fi
+}
 
-export REGION_1=$(echo "$ZONE_1" | cut -d '-' -f 1-2)
-export REGION_2=$(echo "$ZONE_2" | cut -d '-' -f 1-2)
+ensure_subnet() {
+  local name="$1" net="$2" region="$3" range="$4"
+  if gcloud compute networks subnets describe "${name}" --region="${region}" >/dev/null 2>&1; then
+    skip "subnet ${name}"
+  else
+    gcloud compute networks subnets create "${name}" \
+      --network="${net}" --region="${region}" --range="${range}" --quiet \
+      && ok "subnet ${name}" || fail "subnet ${name}"
+  fi
+}
 
-echo "Zone 1: $ZONE_1"
-echo "Region 1: $REGION_1"
-echo "Zone 2: $ZONE_2"
-echo "Region 2: $REGION_2"
+ensure_fw() {
+  local name="$1" net="$2"
+  if gcloud compute firewall-rules describe "${name}" >/dev/null 2>&1; then
+    skip "firewall ${name}"
+  else
+    gcloud compute firewall-rules create "${name}" \
+      --direction=INGRESS --priority=1000 --network="${net}" \
+      --action=ALLOW --rules=icmp,tcp:22,tcp:3389 \
+      --source-ranges=0.0.0.0/0 --quiet \
+      && ok "firewall ${name}" || fail "firewall ${name}"
+  fi
+}
 
-# Create the management network
-gcloud compute networks create managementnet --subnet-mode=custom
+ensure_vm() {
+  local name="$1" zone="$2" subnet="$3"
+  if gcloud compute instances describe "${name}" --zone="${zone}" >/dev/null 2>&1; then
+    skip "VM ${name}"
+  else
+    gcloud compute instances create "${name}" \
+      --zone="${zone}" --machine-type=e2-micro --subnet="${subnet}" --quiet \
+      && ok "VM ${name}" || fail "VM ${name}"
+  fi
+}
 
-# Create the management subnet in the first region
-gcloud compute networks subnets create managementsubnet-1 --network=managementnet --region=$REGION_1 --range=10.130.0.0/20
+ensure_net managementnet
+ensure_net privatenet
 
-# Create the private network
-gcloud compute networks create privatenet --subnet-mode=custom
+ensure_subnet managementsubnet-1 managementnet "${REGION_1}" 10.130.0.0/20
+ensure_subnet privatesubnet-1   privatenet   "${REGION_1}" 172.16.0.0/24
+ensure_subnet privatesubnet-2   privatenet   "${REGION_2}" 172.20.0.0/20
 
-# Create the first private subnet in the first region
-gcloud compute networks subnets create privatesubnet-1 --network=privatenet --region=$REGION_1 --range=172.16.0.0/24
+ensure_fw managementnet-allow-icmp-ssh-rdp managementnet
+ensure_fw privatenet-allow-icmp-ssh-rdp   privatenet
 
-# Create the second private subnet in the second region
-gcloud compute networks subnets create privatesubnet-2 --network=privatenet --region=$REGION_2 --range=172.20.0.0/20
+ensure_vm managementnet-vm-1 "${ZONE_1}" managementsubnet-1
+ensure_vm privatenet-vm-1   "${ZONE_1}" privatesubnet-1
 
-# Create Firewall Rules (should be done before creating instances)
-gcloud compute firewall-rules create managementnet-allow-icmp-ssh-rdp --direction=INGRESS --priority=1000 --network=managementnet --action=ALLOW --rules=icmp,tcp:22,tcp:3389 --source-ranges=0.0.0.0/0
-gcloud compute firewall-rules create privatenet-allow-icmp-ssh-rdp --direction=INGRESS --priority=1000 --network=privatenet --action=ALLOW --rules=icmp,tcp:22,tcp:3389 --source-ranges=0.0.0.0/0
+info "Ensuring vm-appliance (3 NICs)..."
+if gcloud compute instances describe vm-appliance --zone="${ZONE_1}" >/dev/null 2>&1; then
+  skip "VM vm-appliance"
+else
+  gcloud compute instances create vm-appliance \
+    --zone="${ZONE_1}" \
+    --machine-type=e2-standard-4 \
+    --network-interface=network-tier=PREMIUM,stack-type=IPV4_ONLY,subnet=privatesubnet-1 \
+    --network-interface=network-tier=PREMIUM,stack-type=IPV4_ONLY,subnet=managementsubnet-1 \
+    --network-interface=network-tier=PREMIUM,stack-type=IPV4_ONLY,subnet=mynetwork \
+    --quiet \
+    && ok "VM vm-appliance" || fail "VM vm-appliance"
+fi
 
-# Create Instances
-gcloud compute instances create managementnet-vm-1 --zone=$ZONE_1 --machine-type=e2-micro --subnet=managementsubnet-1
-gcloud compute instances create privatenet-vm-1 --zone=$ZONE_1 --machine-type=e2-micro --subnet=privatesubnet-1
-
-# Create the appliance instance
-gcloud compute instances create vm-appliance \
---zone=$ZONE_1 \
---machine-type=e2-standard-4 \
---network-interface=network-tier=PREMIUM,stack-type=IPV4_ONLY,subnet=privatesubnet-1 \
---network-interface=network-tier=PREMIUM,stack-type=IPV4_ONLY,subnet=managementsubnet-1 \
---network-interface=network-tier=PREMIUM,stack-type=IPV4_ONLY,subnet=mynetwork
-
-echo "${BG_RED}${BOLD}Congratulations For Completing The Lab !!!${RESET}"
+echo
+echo "${YELLOW}${BOLD}==== Status ====${RESET}"
+gcloud compute networks list --filter="name:(managementnet OR privatenet)" \
+  --format="table(name,subnetMode)" 2>/dev/null || true
+gcloud compute networks subnets list --filter="network:(managementnet OR privatenet)" \
+  --format="table(name,region,ipCidrRange)" 2>/dev/null || true
+gcloud compute instances list --filter="name:(managementnet-vm-1 OR privatenet-vm-1 OR vm-appliance)" \
+  --format="table(name,zone,status)" 2>/dev/null || true
+echo
+echo "${GREEN}${BOLD}Check: networks/subnets/firewalls/VMs + vm-appliance 3 NICs.${RESET}"
+echo "${RED}${BOLD}Congratulations${RESET}" "${WHITE}${BOLD}for${RESET}" "${GREEN}${BOLD}Completing the Lab !!!${RESET}"
 
 #-----------------------------------------------------end----------------------------------------------------------#
