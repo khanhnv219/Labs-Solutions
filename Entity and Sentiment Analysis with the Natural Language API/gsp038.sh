@@ -1,46 +1,70 @@
 #!/bin/bash
-# Define color variables
+# GSP038 - Entity and Sentiment Analysis with the Natural Language API
+# API key "awesome" | analyzeEntities + analyzeSentiment (Cloud Shell, no VM)
 
-BLACK=`tput setaf 0`
-RED=`tput setaf 1`
-GREEN=`tput setaf 2`
-YELLOW=`tput setaf 3`
-BLUE=`tput setaf 4`
-MAGENTA=`tput setaf 5`
-CYAN=`tput setaf 6`
-WHITE=`tput setaf 7`
+BLACK=$(tput setaf 0); RED=$(tput setaf 1); GREEN=$(tput setaf 2)
+YELLOW=$(tput setaf 3); BLUE=$(tput setaf 4); MAGENTA=$(tput setaf 5)
+CYAN=$(tput setaf 6); WHITE=$(tput setaf 7)
+BOLD=$(tput bold); RESET=$(tput sgr0)
 
-BG_BLACK=`tput setab 0`
-BG_RED=`tput setab 1`
-BG_GREEN=`tput setab 2`
-BG_YELLOW=`tput setab 3`
-BG_BLUE=`tput setab 4`
-BG_MAGENTA=`tput setab 5`
-BG_CYAN=`tput setab 6`
-BG_WHITE=`tput setab 7`
+ok()   { echo "${GREEN}${BOLD}[OK]${RESET} $1"; }
+fail() { echo "${RED}${BOLD}[FAIL]${RESET} $1"; }
+info() { echo "${CYAN}[..]${RESET} $1"; }
+skip() { echo "${YELLOW}[--]${RESET} $1"; }
 
-BOLD=`tput bold`
-RESET=`tput sgr0`
-#----------------------------------------------------start--------------------------------------------------#
+export PROJECT_ID=$(gcloud config get-value project 2>/dev/null)
+export DEVSHELL_PROJECT_ID="${DEVSHELL_PROJECT_ID:-$PROJECT_ID}"
+info "PROJECT_ID=${PROJECT_ID}"
 
-echo "${YELLOW}${BOLD}Starting${RESET}" "${GREEN}${BOLD}Execution${RESET}"
+info "Enabling APIs..."
+gcloud services enable \
+  language.googleapis.com \
+  apikeys.googleapis.com \
+  --quiet >/dev/null 2>&1 || true
+ok "APIs enabled"
 
-export ZONE=$(gcloud compute project-info describe \
---format="value(commonInstanceMetadata.items[google-compute-default-zone])")
+# Reuse existing key named "awesome" or create
+KEY_NAME=$(gcloud alpha services api-keys list \
+  --filter="displayName=awesome" --format="value(name)" 2>/dev/null | head -1)
+if [ -z "${KEY_NAME}" ]; then
+  # also try beta/gcloud without alpha
+  KEY_NAME=$(gcloud services api-keys list \
+    --filter="displayName=awesome" --format="value(name)" 2>/dev/null | head -1)
+fi
 
-cat > prepare_disk.sh <<'EOF_END'
+if [ -z "${KEY_NAME}" ]; then
+  info "Creating API key displayName=awesome..."
+  if KEY_NAME=$(gcloud alpha services api-keys create --display-name="awesome" \
+      --format="value(name)" 2>/dev/null); then
+    ok "key created: ${KEY_NAME}"
+  elif KEY_NAME=$(gcloud services api-keys create --display-name="awesome" \
+      --format="value(name)" 2>/dev/null); then
+    ok "key created: ${KEY_NAME}"
+  else
+    fail "create API key"
+    exit 1
+  fi
+else
+  skip "API key exists: ${KEY_NAME}"
+fi
 
-gcloud services enable apikeys.googleapis.com
+if API_KEY=$(gcloud alpha services api-keys get-key-string "${KEY_NAME}" \
+    --format="value(keyString)" 2>/dev/null); then
+  :
+elif API_KEY=$(gcloud services api-keys get-key-string "${KEY_NAME}" \
+    --format="value(keyString)" 2>/dev/null); then
+  :
+else
+  fail "get key string"
+  exit 1
+fi
+info "API_KEY acquired (${#API_KEY} chars)"
 
-gcloud alpha services api-keys create --display-name="awesome" 
+WORKDIR="${HOME}/gsp038-nl"
+mkdir -p "${WORKDIR}"
+cd "${WORKDIR}"
 
-KEY_NAME=$(gcloud alpha services api-keys list --format="value(name)" --filter "displayName=awesome")
-
-API_KEY=$(gcloud alpha services api-keys get-key-string $KEY_NAME --format="value(keyString)")
-
-echo $API_KEY
-
-cat <<EOF > request.json
+cat > request-entities.json <<'EOF'
 {
   "document":{
     "type":"PLAIN_TEXT",
@@ -50,17 +74,57 @@ cat <<EOF > request.json
 }
 EOF
 
-curl "https://language.googleapis.com/v1/documents:analyzeEntities?key=${API_KEY}" \
-  -s -X POST -H "Content-Type: application/json" --data-binary @request.json > result.json
+cat > request-sentiment.json <<'EOF'
+{
+  "document":{
+    "type":"PLAIN_TEXT",
+    "content":"I am so happy and excited to learn about the Natural Language API!"
+  },
+  "encodingType":"UTF8"
+}
+EOF
 
-cat result.json
+info "POST documents:analyzeEntities..."
+ENT_RESP=$(curl -sS -m 30 -X POST \
+  -H "Content-Type: application/json" \
+  --data-binary @request-entities.json \
+  "https://language.googleapis.com/v1/documents:analyzeEntities?key=${API_KEY}" 2>/dev/null || true)
+echo "${ENT_RESP}" > result-entities.json
+if echo "${ENT_RESP}" | grep -q '"entities"'; then
+  ok "analyzeEntities returned entities"
+  echo "${ENT_RESP}" | head -c 800; echo
+else
+  fail "analyzeEntities: $(echo "${ENT_RESP}" | head -c 300)"
+fi
 
-EOF_END
+info "POST documents:analyzeSentiment..."
+SEN_RESP=$(curl -sS -m 30 -X POST \
+  -H "Content-Type: application/json" \
+  --data-binary @request-sentiment.json \
+  "https://language.googleapis.com/v1/documents:analyzeSentiment?key=${API_KEY}" 2>/dev/null || true)
+echo "${SEN_RESP}" > result-sentiment.json
+if echo "${SEN_RESP}" | grep -q '"documentSentiment"'; then
+  ok "analyzeSentiment returned documentSentiment"
+  echo "${SEN_RESP}" | head -c 800; echo
+else
+  fail "analyzeSentiment: $(echo "${SEN_RESP}" | head -c 300)"
+fi
 
-gcloud compute scp prepare_disk.sh linux-instance:/tmp --project=$DEVSHELL_PROJECT_ID --zone=$ZONE --quiet
+# Also run entity analysis on the lab's full text if sentiment checkpoint uses same doc
+info "POST analyzeEntities on sentiment sample (backup)..."
+curl -sS -m 30 -X POST \
+  -H "Content-Type: application/json" \
+  --data-binary @request-sentiment.json \
+  "https://language.googleapis.com/v1/documents:analyzeEntities?key=${API_KEY}" \
+  -o result-entities-sentiment.json 2>/dev/null || true
 
-gcloud compute ssh linux-instance --project=$DEVSHELL_PROJECT_ID --zone=$ZONE --quiet --command="bash /tmp/prepare_disk.sh"
-
+echo
+echo "${YELLOW}${BOLD}==== Status ====${RESET}"
+info "API key: ${KEY_NAME}"
+info "results in ${WORKDIR}:"
+ls -la "${WORKDIR}"/result-*.json 2>/dev/null || true
+echo
+echo "${GREEN}${BOLD}Check: API key awesome + analyzeEntities/analyzeSentiment JSON responses.${RESET}"
 echo "${RED}${BOLD}Congratulations${RESET}" "${WHITE}${BOLD}for${RESET}" "${GREEN}${BOLD}Completing the Lab !!!${RESET}"
 
 #-----------------------------------------------------end----------------------------------------------------------#
