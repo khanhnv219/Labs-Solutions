@@ -1,7 +1,6 @@
-clear
-
 #!/bin/bash
-# Define color variables
+# GSP089 - Cloud Monitoring: Qwik Start
+# CP1 Create VM | CP2 Apache2 + HTTP 200 | CP3 Uptime + Alert policy
 
 BLACK=`tput setaf 0`
 RED=`tput setaf 1`
@@ -23,262 +22,304 @@ BG_WHITE=`tput setab 7`
 
 BOLD=`tput bold`
 RESET=`tput sgr0`
-
-# Array of color codes excluding black and white
-TEXT_COLORS=($RED $GREEN $YELLOW $BLUE $MAGENTA $CYAN)
-BG_COLORS=($BG_RED $BG_GREEN $BG_YELLOW $BG_BLUE $BG_MAGENTA $BG_CYAN)
-
-# Pick random colors
-RANDOM_TEXT_COLOR=${TEXT_COLORS[$RANDOM % ${#TEXT_COLORS[@]}]}
-RANDOM_BG_COLOR=${BG_COLORS[$RANDOM % ${#BG_COLORS[@]}]}
-
 #----------------------------------------------------start--------------------------------------------------#
 
-echo "${RANDOM_BG_COLOR}${RANDOM_TEXT_COLOR}${BOLD}Starting Execution${RESET}"
+echo "${YELLOW}${BOLD}Starting${RESET}" "${GREEN}${BOLD}Execution${RESET}"
 
-# Step 1: Set PROJECT_ID, PROJECT_NUMBER, ZONE & REGION
-echo "${BOLD}${BLUE}Setting PROJECT_ID, PROJECT_NUMBER, ZONE & REGION${RESET}"
-export PROJECT_ID=$(gcloud config get-value project)
+ok()   { echo "${GREEN}${BOLD}[OK]${RESET} $1"; }
+fail() { echo "${RED}${BOLD}[FAIL]${RESET} $1"; }
+info() { echo "${CYAN}[..]${RESET} $1"; }
+skip() { echo "${YELLOW}[--]${RESET} $1"; }
 
-export PROJECT_NUMBER=$(gcloud projects describe ${PROJECT_ID} \
-    --format="value(projectNumber)")
+export PROJECT_ID=$(gcloud config get-value project 2>/dev/null)
+export DEVSHELL_PROJECT_ID="${DEVSHELL_PROJECT_ID:-$PROJECT_ID}"
+info "PROJECT_ID=${PROJECT_ID}"
 
-export ZONE=$(gcloud compute project-info describe \
---format="value(commonInstanceMetadata.items[google-compute-default-zone])")
+export ZONE="${ZONE:-$(gcloud compute project-info describe \
+  --format="value(commonInstanceMetadata.items[google-compute-default-zone])" 2>/dev/null)}"
+export REGION="${REGION:-${ZONE%-*}}"
+if [ -z "${ZONE}" ] || [ "${ZONE}" = "(unset)" ]; then
+  fail "ZONE not set. export ZONE=<lab-zone>"
+  exit 1
+fi
+info "ZONE=${ZONE} REGION=${REGION}"
+gcloud config set compute/zone "${ZONE}" --quiet >/dev/null 2>&1 || true
+gcloud config set compute/region "${REGION}" --quiet >/dev/null 2>&1 || true
 
-export REGION=$(gcloud compute project-info describe \
---format="value(commonInstanceMetadata.items[google-compute-default-region])")
+VM="lamp-1-vm"
 
-# Step 2: Enable OS Config Service
-echo "${BOLD}${GREEN}Enabling OS Config Service${RESET}"
-
-gcloud services enable osconfig.googleapis.com
-
-# Step 3: Configure gcloud settings
-echo "${BOLD}${YELLOW}Configuring gcloud settings${RESET}"
-
-gcloud config set compute/zone $ZONE
-gcloud config set compute/region $REGION
-
-# Step 4: Create Compute Instance
-echo "${BOLD}${MAGENTA}Creating Compute Instance${RESET}"
-gcloud compute instances create lamp-1-vm --project=$DEVSHELL_PROJECT_ID --zone=$ZONE --machine-type=e2-medium --network-interface=network-tier=PREMIUM,stack-type=IPV4_ONLY,subnet=default --metadata=enable-osconfig=TRUE,enable-oslogin=true --maintenance-policy=MIGRATE --provisioning-model=STANDARD --service-account=$PROJECT_NUMBER-compute@developer.gserviceaccount.com --scopes=https://www.googleapis.com/auth/devstorage.read_only,https://www.googleapis.com/auth/logging.write,https://www.googleapis.com/auth/monitoring.write,https://www.googleapis.com/auth/service.management.readonly,https://www.googleapis.com/auth/servicecontrol,https://www.googleapis.com/auth/trace.append --tags=http-server --create-disk=auto-delete=yes,boot=yes,device-name=lamp-1-vm,image=projects/debian-cloud/global/images/debian-12-bookworm-v20250311,mode=rw,size=10,type=pd-balanced --no-shielded-secure-boot --shielded-vtpm --shielded-integrity-monitoring --labels=goog-ops-agent-policy=v2-x86-template-1-4-0,goog-ec-src=vm_add-gcloud --reservation-affinity=any && printf 'agentsRule:\n  packageState: installed\n  version: latest\ninstanceFilter:\n  inclusionLabels:\n  - labels:\n      goog-ops-agent-policy: v2-x86-template-1-4-0\n' > config.yaml && gcloud compute instances ops-agents policies create goog-ops-agent-v2-x86-template-1-4-0-$ZONE --project=$DEVSHELL_PROJECT_ID --zone=$ZONE --file=config.yaml && gcloud compute resource-policies create snapshot-schedule default-schedule-1 --project=$DEVSHELL_PROJECT_ID --region=$REGION --max-retention-days=14 --on-source-disk-delete=keep-auto-snapshots --daily-schedule --start-time=22:00 && gcloud compute disks add-resource-policies lamp-1-vm --project=$DEVSHELL_PROJECT_ID --zone=$ZONE --resource-policies=projects/$DEVSHELL_PROJECT_ID/regions/$REGION/resourcePolicies/default-schedule-1
-
-# Step 5: Create Firewall Rule for HTTP
-echo "${BOLD}${RED}Creating Firewall Rule for HTTP${RESET}"
-gcloud compute firewall-rules create allow-http \
-    --project=$DEVSHELL_PROJECT_ID \
-    --direction=INGRESS \
-    --priority=1000 \
-    --network=default \
-    --action=ALLOW \
-    --rules=tcp:80 \
+# ---- CP1: Create VM ----
+info "Ensuring firewall allow-http..."
+if gcloud compute firewall-rules describe allow-http >/dev/null 2>&1; then
+  skip "allow-http exists"
+else
+  gcloud compute firewall-rules create allow-http \
+    --direction=INGRESS --priority=1000 --network=default \
+    --action=ALLOW --rules=tcp:80 \
     --source-ranges=0.0.0.0/0 \
-    --target-tags=http-server
+    --target-tags=http-server \
+    && ok "allow-http" || fail "allow-http"
+fi
+# Also ensure default-allow-http if lab uses that name
+if gcloud compute firewall-rules describe default-allow-http >/dev/null 2>&1; then
+  skip "default-allow-http exists"
+else
+  gcloud compute firewall-rules create default-allow-http \
+    --direction=INGRESS --priority=1000 --network=default \
+    --action=ALLOW --rules=tcp:80 \
+    --source-ranges=0.0.0.0/0 \
+    --target-tags=http-server >/dev/null 2>&1 || true
+fi
 
-sleep 45
+if gcloud compute instances describe "${VM}" --zone="${ZONE}" >/dev/null 2>&1; then
+  skip "VM ${VM} exists"
+else
+  info "Creating ${VM} (e2-medium, debian-12, http-server)..."
+  # Try zones in region if resource pool exhausted
+  CREATED=0
+  for z in "${ZONE}" "${ZONE%-*}-a" "${ZONE%-*}-b" "${ZONE%-*}-c" "${ZONE%-*}-d"; do
+    if gcloud compute instances create "${VM}" \
+        --zone="${z}" \
+        --machine-type=e2-medium \
+        --image-family=debian-12 \
+        --image-project=debian-cloud \
+        --tags=http-server \
+        --boot-disk-size=10GB \
+        --boot-disk-type=pd-balanced \
+        --metadata=enable-oslogin=TRUE \
+        --quiet 2>/dev/null; then
+      if [ "${z}" != "${ZONE}" ]; then
+        export ZONE="${z}"
+        gcloud config set compute/zone "${ZONE}" --quiet >/dev/null 2>&1 || true
+        info "created in alternate zone ${ZONE}"
+      fi
+      CREATED=1
+      break
+    fi
+  done
+  if [ "${CREATED}" -eq 1 ]; then
+    ok "VM ${VM} in ${ZONE}"
+  else
+    fail "create VM ${VM}"
+    exit 1
+  fi
+fi
 
-# Step 6: Create and Transfer Startup Script
-echo "${BOLD}${CYAN}Creating and Transferring Startup Script${RESET}"
-cat > prepare_disk.sh <<'EOF_END'
+# Wait RUNNING
+for i in $(seq 1 30); do
+  ST=$(gcloud compute instances describe "${VM}" --zone="${ZONE}" \
+    --format="value(status)" 2>/dev/null || true)
+  [ "${ST}" = "RUNNING" ] && break
+  sleep 5
+done
+info "VM status=${ST:-unknown}"
+ok "CP1 ready -> Check my progress (Create a Compute Engine instance)"
 
-sudo apt-get update
+# ---- CP2: Apache2 + PHP + Ops Agent + HTTP 200 ----
+info "Installing apache2 + php + Ops Agent on ${VM}..."
+gcloud compute config-ssh --quiet >/dev/null 2>&1 || true
 
-sudo apt-get install -y apache2 php7.0
+# Debian 12: package is `php` (not php7.0)
+INSTALL_CMD='sudo DEBIAN_FRONTEND=noninteractive apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq apache2 php libapache2-mod-php curl && sudo systemctl enable apache2 && sudo systemctl restart apache2 && curl -sSO https://dl.google.com/cloudagents/add-google-cloud-ops-agent-repo.sh && sudo DEBIAN_FRONTEND=noninteractive bash add-google-cloud-ops-agent-repo.sh --also-install && sudo systemctl status google-cloud-ops-agent --no-pager || true'
 
-sudo service apache2 restart
+if gcloud compute ssh "${VM}" --zone="${ZONE}" --quiet --command="${INSTALL_CMD}"; then
+  ok "Apache2 + Ops Agent installed"
+else
+  fail "install on VM - retry once"
+  gcloud compute ssh "${VM}" --zone="${ZONE}" --quiet --command="${INSTALL_CMD}" \
+    || fail "install still failing"
+fi
 
-EOF_END
+VM_IP=$(gcloud compute instances describe "${VM}" --zone="${ZONE}" \
+  --format='value(networkInterfaces[0].accessConfigs[0].natIP)' 2>/dev/null || true)
+info "EXTERNAL_IP=${VM_IP:-?}"
 
-# Step 7: Execute Startup Script on VM
-echo "${BOLD}${BLUE}Executing Startup Script on VM${RESET}"
-gcloud compute scp prepare_disk.sh lamp-1-vm:/tmp --project=$DEVSHELL_PROJECT_ID --zone=$ZONE --quiet
+HTTP_CODE=000
+for i in $(seq 1 18); do
+  HTTP_CODE=$(curl -o /dev/null -s -w '%{http_code}' --max-time 5 \
+    "http://${VM_IP}/" 2>/dev/null || echo 000)
+  [ "${HTTP_CODE}" = "200" ] && break
+  sleep 5
+done
+if [ "${HTTP_CODE}" = "200" ]; then
+  ok "CP2 ready (HTTP 200 http://${VM_IP}) -> Check my progress (Apache + External IP)"
+else
+  fail "HTTP=${HTTP_CODE} on http://${VM_IP}"
+fi
 
-gcloud compute ssh lamp-1-vm --project=$DEVSHELL_PROJECT_ID --zone=$ZONE --quiet --command="bash /tmp/prepare_disk.sh"
+# Ops agent status
+gcloud compute ssh "${VM}" --zone="${ZONE}" --quiet \
+  --command='sudo systemctl is-active google-cloud-ops-agent || true' 2>/dev/null || true
 
-# Step 8: Get Instance ID
-echo "${BOLD}${GREEN}Retrieving Instance ID${RESET}"
-export INSTANCE_ID=$(gcloud compute instances list --filter=lamp-1-vm --zones $ZONE --format="value(id)")
+# ---- Monitoring metrics scope hint ----
+info "Open Monitoring once in console to create metrics scope:"
+echo "  https://console.cloud.google.com/monitoring?project=${PROJECT_ID}"
 
-# Step 9: Setup Uptime Check
-echo "${BOLD}${YELLOW}Setting Up Uptime Check${RESET}"
-curl -X POST -H "Authorization: Bearer $(gcloud auth print-access-token)" -H "Content-Type: application/json" \
-  "https://monitoring.googleapis.com/v3/projects/$DEVSHELL_PROJECT_ID/uptimeCheckConfigs" \
-  -d "$(cat <<EOF
+# ---- CP3: Uptime check ----
+INSTANCE_ID=$(gcloud compute instances describe "${VM}" --zone="${ZONE}" \
+  --format='value(id)' 2>/dev/null || true)
+info "INSTANCE_ID=${INSTANCE_ID}"
+
+UPTIME_EXISTS=0
+if gcloud monitoring uptime list-configs --project="${PROJECT_ID}" 2>/dev/null \
+    | grep -q "Lamp Uptime Check"; then
+  skip "Lamp Uptime Check exists"
+  UPTIME_EXISTS=1
+fi
+
+if [ "${UPTIME_EXISTS}" -eq 0 ]; then
+  info "Creating uptime check Lamp Uptime Check..."
+  # Prefer gcloud monitoring if available, else REST
+  if gcloud monitoring uptime create "Lamp Uptime Check" \
+      --resource-type=uptime-url \
+      --resource-labels="host=${VM_IP},project_id=${PROJECT_ID}" \
+      --path="/" --period=1 --quiet 2>/dev/null; then
+    ok "uptime (uptime-url)"
+    UPTIME_EXISTS=1
+  else
+    ACCESS_TOKEN=$(gcloud auth print-access-token)
+    UPTIME_BODY=$(cat <<EOF
 {
   "displayName": "Lamp Uptime Check",
-  "httpCheck": {
-    "path": "/",
-    "port": 80,
-    "requestMethod": "GET"
-  },
   "monitoredResource": {
-    "labels": {
-      "instance_id": "$INSTANCE_ID",
-      "project_id": "$DEVSHELL_PROJECT_ID",
-      "zone": "$ZONE"
-    },
-    "type": "gce_instance"
-  }
+    "type": "uptime_url",
+    "labels": { "host": "${VM_IP}" }
+  },
+  "httpCheck": { "path": "/", "port": 80 },
+  "timeout": "10s",
+  "period": "60s"
 }
 EOF
-)"
+)
+    HTTP_RESP=$(curl -s -w '\n%{http_code}' -X POST \
+      -H "Authorization: Bearer ${ACCESS_TOKEN}" \
+      -H "Content-Type: application/json" \
+      "https://monitoring.googleapis.com/v3/projects/${PROJECT_ID}/uptimeCheckConfigs" \
+      -d "${UPTIME_BODY}")
+    UPTIME_CODE=$(echo "${HTTP_RESP}" | tail -1)
+    if [ "${UPTIME_CODE}" = "200" ]; then
+      ok "uptime check created (REST)"
+      UPTIME_EXISTS=1
+    else
+      # try gce_instance resource type
+      UPTIME_BODY2=$(cat <<EOF
+{
+  "displayName": "Lamp Uptime Check",
+  "httpCheck": { "path": "/", "port": 80, "requestMethod": "GET" },
+  "monitoredResource": {
+    "type": "gce_instance",
+    "labels": {
+      "instance_id": "${INSTANCE_ID}",
+      "project_id": "${PROJECT_ID}",
+      "zone": "${ZONE}"
+    }
+  },
+  "timeout": "10s",
+  "period": "60s"
+}
+EOF
+)
+      HTTP_RESP2=$(curl -s -w '\n%{http_code}' -X POST \
+        -H "Authorization: Bearer ${ACCESS_TOKEN}" \
+        -H "Content-Type: application/json" \
+        "https://monitoring.googleapis.com/v3/projects/${PROJECT_ID}/uptimeCheckConfigs" \
+        -d "${UPTIME_BODY2}")
+      UPTIME_CODE2=$(echo "${HTTP_RESP2}" | tail -1)
+      if [ "${UPTIME_CODE2}" = "200" ]; then
+        ok "uptime check created (gce_instance)"
+        UPTIME_EXISTS=1
+      else
+        fail "uptime create HTTP ${UPTIME_CODE}/${UPTIME_CODE2}: $(echo "${HTTP_RESP2}" | head -c 300)"
+      fi
+    fi
+  fi
+fi
 
-# Step 10: Create Email Notification Channel
-echo "${BOLD}${MAGENTA}Creating Email Notification Channel${RESET}"
-cat > email-channel.json <<EOF_END
+# ---- Notification channel + Alert policy ----
+# Email: use ALERT_EMAIL env, else USER_EMAIL, else prompt once
+ALERT_EMAIL="${ALERT_EMAIL:-${USER_EMAIL:-}}"
+if [ -z "${ALERT_EMAIL}" ]; then
+  echo -ne "${YELLOW}Email for alerts (Enter to skip): ${RESET}"
+  read -r ALERT_EMAIL || true
+fi
+
+CHANNEL_ID=""
+if [ -n "${ALERT_EMAIL}" ]; then
+  info "Ensuring email channel for ${ALERT_EMAIL}..."
+  # Find existing channel with this email
+  CHANNEL_ID=$(gcloud beta monitoring channels list --format="value(name)" 2>/dev/null | head -1)
+  if [ -z "${CHANNEL_ID}" ]; then
+    cat > email-channel.json <<EOF
 {
   "type": "email",
-  "displayName": "cloudwalabanda",
-  "description": "Awesome",
-  "labels": {
-    "email_address": "$USER_EMAIL"
-  }
+  "displayName": "gsp089-email",
+  "labels": { "email_address": "${ALERT_EMAIL}" }
 }
-EOF_END
+EOF
+    CHANNEL_ID=$(gcloud beta monitoring channels create \
+      --channel-content-from-file=email-channel.json \
+      --format="value(name)" 2>/dev/null || true)
+  fi
+  info "CHANNEL_ID=${CHANNEL_ID:-none}"
+else
+  skip "no email - alert without notification channel"
+fi
 
-gcloud beta monitoring channels create --channel-content-from-file="email-channel.json"
-
-# Step 11: Get Notification Channel ID
-echo "${BOLD}${RED}Retrieving Notification Channel ID${RESET}"
-email_channel_info=$(gcloud beta monitoring channels list)
-email_channel_id=$(echo "$email_channel_info" | grep -oP 'name: \K[^ ]+' | head -n 1)
-
-# Step 12: Create Alerting Policy
-echo "${BOLD}${CYAN}Creating Alerting Policy${RESET}"
-cat > awesome.json <<EOF_END
+if gcloud monitoring policies list --format="value(displayName)" 2>/dev/null \
+    | grep -qx "Inbound Traffic Alert"; then
+  skip "Inbound Traffic Alert exists"
+else
+  info "Creating alert policy Inbound Traffic Alert..."
+  if [ -n "${CHANNEL_ID}" ]; then
+    NOTIF="\"notificationChannels\": [\"${CHANNEL_ID}\"],"
+  else
+    NOTIF=""
+  fi
+  cat > alert-policy.json <<EOF
 {
   "displayName": "Inbound Traffic Alert",
-  "userLabels": {},
-  "conditions": [
-    {
-      "displayName": "VM Instance - Network traffic",
-      "conditionThreshold": {
-        "filter": "resource.type = \"gce_instance\" AND metric.type = \"agent.googleapis.com/interface/traffic\"",
-        "aggregations": [
-          {
-            "alignmentPeriod": "300s",
-            "crossSeriesReducer": "REDUCE_NONE",
-            "perSeriesAligner": "ALIGN_RATE"
-          }
-        ],
-        "comparison": "COMPARISON_GT",
-        "duration": "60s",
-        "trigger": {
-          "count": 1
-        },
-        "thresholdValue": 500
-      }
-    }
-  ],
-  "alertStrategy": {
-    "notificationPrompts": [
-      "OPENED"
-    ]
-  },
   "combiner": "OR",
+  ${NOTIF}
+  "conditions": [{
+    "displayName": "VM Instance - Network traffic",
+    "conditionThreshold": {
+      "filter": "metric.type=\"agent.googleapis.com/interface/traffic\" AND resource.type=\"gce_instance\"",
+      "comparison": "COMPARISON_GT",
+      "thresholdValue": 500,
+      "duration": "60s",
+      "aggregations": [{
+        "alignmentPeriod": "60s",
+        "perSeriesAligner": "ALIGN_RATE"
+      }],
+      "trigger": { "count": 1 }
+    }
+  }],
   "enabled": true,
-  "notificationChannels": [
-    "$email_channel_id"
-  ],
-  "severity": "SEVERITY_UNSPECIFIED"
+  "documentation": { "content": "Inbound Traffic Alert", "mimeType": "text/markdown" }
 }
-EOF_END
+EOF
+  if gcloud monitoring policies create --policy-from-file=alert-policy.json 2>/dev/null; then
+    ok "alert policy created"
+  else
+    gcloud alpha monitoring policies create --policy-from-file=alert-policy.json \
+      && ok "alert policy (alpha)" || fail "create alert policy"
+  fi
+fi
 
-gcloud alpha monitoring policies create --policy-from-file="awesome.json"
+echo
+echo "${YELLOW}${BOLD}==== Checkpoint status ====${RESET}"
+echo "1. VM:"
+gcloud compute instances list --filter="name:${VM}" \
+  --format="table(name,zone,status)" 2>/dev/null || true
+echo "2. Apache:"
+echo "   http://${VM_IP:-?} -> HTTP ${HTTP_CODE}"
+echo "3. Uptime + Alert:"
+gcloud monitoring uptime list-configs --project="${PROJECT_ID}" \
+  --format="table(displayName)" 2>/dev/null || true
+gcloud monitoring policies list --format="table(displayName)" 2>/dev/null || true
+echo
+echo "${GREEN}${BOLD}Check order: Create VM -> Apache/HTTP -> Uptime + Alert.${RESET}"
+echo "${CYAN}Manual extras (no CP): dashboard CPU load + received packets; Logs Explorer.${RESET}"
+echo "${RED}${BOLD}Congratulations${RESET}" "${WHITE}${BOLD}for${RESET}" "${GREEN}${BOLD}Completing the Lab !!!${RESET}"
 
-echo 
-
-# Function to display a random congratulatory message
-function random_congrats() {
-    MESSAGES=(
-        "${GREEN}Congratulations For Completing The Lab! Keep up the great work!${RESET}"
-        "${CYAN}Well done! Your hard work and effort have paid off!${RESET}"
-        "${YELLOW}Amazing job! You’ve successfully completed the lab!${RESET}"
-        "${BLUE}Outstanding! Your dedication has brought you success!${RESET}"
-        "${MAGENTA}Great work! You’re one step closer to mastering this!${RESET}"
-        "${RED}Fantastic effort! You’ve earned this achievement!${RESET}"
-        "${CYAN}Congratulations! Your persistence has paid off brilliantly!${RESET}"
-        "${GREEN}Bravo! You’ve completed the lab with flying colors!${RESET}"
-        "${YELLOW}Excellent job! Your commitment is inspiring!${RESET}"
-        "${BLUE}You did it! Keep striving for more successes like this!${RESET}"
-        "${MAGENTA}Kudos! Your hard work has turned into a great accomplishment!${RESET}"
-        "${RED}You’ve smashed it! Completing this lab shows your dedication!${RESET}"
-        "${CYAN}Impressive work! You’re making great strides!${RESET}"
-        "${GREEN}Well done! This is a big step towards mastering the topic!${RESET}"
-        "${YELLOW}You nailed it! Every step you took led you to success!${RESET}"
-        "${BLUE}Exceptional work! Keep this momentum going!${RESET}"
-        "${MAGENTA}Fantastic! You’ve achieved something great today!${RESET}"
-        "${RED}Incredible job! Your determination is truly inspiring!${RESET}"
-        "${CYAN}Well deserved! Your effort has truly paid off!${RESET}"
-        "${GREEN}You’ve got this! Every step was a success!${RESET}"
-        "${YELLOW}Nice work! Your focus and effort are shining through!${RESET}"
-        "${BLUE}Superb performance! You’re truly making progress!${RESET}"
-        "${MAGENTA}Top-notch! Your skill and dedication are paying off!${RESET}"
-        "${RED}Mission accomplished! This success is a reflection of your hard work!${RESET}"
-        "${CYAN}You crushed it! Keep pushing towards your goals!${RESET}"
-        "${GREEN}You did a great job! Stay motivated and keep learning!${RESET}"
-        "${YELLOW}Well executed! You’ve made excellent progress today!${RESET}"
-        "${BLUE}Remarkable! You’re on your way to becoming an expert!${RESET}"
-        "${MAGENTA}Keep it up! Your persistence is showing impressive results!${RESET}"
-        "${RED}This is just the beginning! Your hard work will take you far!${RESET}"
-        "${CYAN}Terrific work! Your efforts are paying off in a big way!${RESET}"
-        "${GREEN}You’ve made it! This achievement is a testament to your effort!${RESET}"
-        "${YELLOW}Excellent execution! You’re well on your way to mastering the subject!${RESET}"
-        "${BLUE}Wonderful job! Your hard work has definitely paid off!${RESET}"
-        "${MAGENTA}You’re amazing! Keep up the awesome work!${RESET}"
-        "${RED}What an achievement! Your perseverance is truly admirable!${RESET}"
-        "${CYAN}Incredible effort! This is a huge milestone for you!${RESET}"
-        "${GREEN}Awesome! You’ve done something incredible today!${RESET}"
-        "${YELLOW}Great job! Keep up the excellent work and aim higher!${RESET}"
-        "${BLUE}You’ve succeeded! Your dedication is your superpower!${RESET}"
-        "${MAGENTA}Congratulations! Your hard work has brought great results!${RESET}"
-        "${RED}Fantastic work! You’ve taken a huge leap forward today!${RESET}"
-        "${CYAN}You’re on fire! Keep up the great work!${RESET}"
-        "${GREEN}Well deserved! Your efforts have led to success!${RESET}"
-        "${YELLOW}Incredible! You’ve achieved something special!${RESET}"
-        "${BLUE}Outstanding performance! You’re truly excelling!${RESET}"
-        "${MAGENTA}Terrific achievement! Keep building on this success!${RESET}"
-        "${RED}Bravo! You’ve completed the lab with excellence!${RESET}"
-        "${CYAN}Superb job! You’ve shown remarkable focus and effort!${RESET}"
-        "${GREEN}Amazing work! You’re making impressive progress!${RESET}"
-        "${YELLOW}You nailed it again! Your consistency is paying off!${RESET}"
-        "${BLUE}Incredible dedication! Keep pushing forward!${RESET}"
-        "${MAGENTA}Excellent work! Your success today is well earned!${RESET}"
-        "${RED}You’ve made it! This is a well-deserved victory!${RESET}"
-        "${CYAN}Wonderful job! Your passion and hard work are shining through!${RESET}"
-        "${GREEN}You’ve done it! Keep up the hard work and success will follow!${RESET}"
-        "${YELLOW}Great execution! You’re truly mastering this!${RESET}"
-        "${BLUE}Impressive! This is just the beginning of your journey!${RESET}"
-        "${MAGENTA}You’ve achieved something great today! Keep it up!${RESET}"
-        "${RED}You’ve made remarkable progress! This is just the start!${RESET}"
-    )
-
-    RANDOM_INDEX=$((RANDOM % ${#MESSAGES[@]}))
-    echo -e "${BOLD}${MESSAGES[$RANDOM_INDEX]}"
-}
-
-# Display a random congratulatory message
-random_congrats
-
-echo -e "\n"  # Adding one blank line
-
-cd
-
-remove_files() {
-    # Loop through all files in the current directory
-    for file in *; do
-        # Check if the file name starts with "gsp", "arc", or "shell"
-        if [[ "$file" == gsp* || "$file" == arc* || "$file" == shell* ]]; then
-            # Check if it's a regular file (not a directory)
-            if [[ -f "$file" ]]; then
-                # Remove the file and echo the file name
-                rm "$file"
-                echo "File removed: $file"
-            fi
-        fi
-    done
-}
-
-remove_files
 #-----------------------------------------------------end----------------------------------------------------------#
