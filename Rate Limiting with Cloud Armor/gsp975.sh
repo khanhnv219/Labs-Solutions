@@ -38,8 +38,8 @@ export PROJECT_NUMBER=$(gcloud projects describe "${PROJECT_ID}" --format="value
 info "PROJECT_ID=${PROJECT_ID}"
 
 # ---- Regions / zone ----
-# Lab: REGION (backend1) + REGION 3 (backend2) + REGION 2/ZONE (siege)
-# Non-interactive: export REGION_1=... REGION_2=... ZONE=... before run
+# Lab panel: REGION (backend1), REGION 3 (backend2), REGION 2 + ZONE (siege)
+# export REGION_1=... REGION_2=... ZONE=... before run if auto-detect wrong
 DEFAULT_REGION=$(gcloud compute project-info describe \
   --format="value(commonInstanceMetadata.items[google-compute-default-region])" 2>/dev/null || true)
 DEFAULT_ZONE=$(gcloud compute project-info describe \
@@ -49,20 +49,17 @@ export REGION_1="${REGION_1:-${DEFAULT_REGION:-us-central1}}"
 export ZONE="${ZONE:-${DEFAULT_ZONE:-${REGION_1}-a}}"
 
 if [ -z "${REGION_2:-}" ]; then
-  # Second backend region: different from REGION_1 when possible
   if [ "${REGION_1}" != "us-east1" ]; then
     REGION_2="us-east1"
   else
     REGION_2="us-central1"
   fi
 fi
-# Siege zone's region (lab REGION 2)
-REGION_SIEGE="${ZONE%-*}"
 export REGION_2
 
-info "REGION_1=${REGION_1} (backend Rate/50)"
-info "REGION_2=${REGION_2} (backend Util/80)"
-info "ZONE=${ZONE} siege region=${REGION_SIEGE}"
+info "REGION_1=${REGION_1} (Rate/50)"
+info "REGION_2=${REGION_2} (Util/80)"
+info "ZONE=${ZONE}"
 
 # ---- APIs ----
 gcloud services enable \
@@ -96,7 +93,6 @@ fi
 ok "CP1 ready -> Check my progress (firewall)"
 
 # ---- CP2: Instance templates + MIGs ----
-# Lab startup: gs://spls/gsp975/startup.sh
 STARTUP_URL="gs://spls/gsp975/startup.sh"
 
 create_template() {
@@ -105,13 +101,22 @@ create_template() {
     skip "template ${name}"
     return 0
   fi
+  # Global template with regional subnet (lab: Location=Global, Subnet default(REGION))
   gcloud compute instance-templates create "${name}" \
-    --region="${region}" \
     --machine-type=e2-standard-2 \
-    --network=default --subnet=default \
+    --network-interface="network=default,subnet=default" \
     --tags=http-server \
     --metadata=startup-script-url="${STARTUP_URL}" \
-    && ok "template ${name}" || fail "template ${name}"
+    && ok "template ${name}" || {
+      # fallback: regional template
+      gcloud compute instance-templates create "${name}" \
+        --region="${region}" \
+        --machine-type=e2-standard-2 \
+        --network=default --subnet=default \
+        --tags=http-server \
+        --metadata=startup-script-url="${STARTUP_URL}" \
+        && ok "template ${name} (regional)" || fail "template ${name}"
+    }
 }
 
 info "Creating instance templates..."
@@ -132,7 +137,7 @@ create_mig() {
     --min-num-replicas=1 --max-num-replicas=5 \
     --target-cpu-utilization=0.8 --cool-down-period=45 \
     >/dev/null 2>&1 || true
-  # named port http:80 (required for backend service)
+  # named port http:80 (required for backend service portName=http)
   gcloud compute instance-groups set-named-ports "${name}" \
     --region="${region}" \
     --named-ports=http:80 \
@@ -142,9 +147,28 @@ create_mig() {
 info "Creating MIGs..."
 create_mig "${REGION_1}-mig" "${REGION_1}" "${REGION_1}-template"
 create_mig "${REGION_2}-mig" "${REGION_2}" "${REGION_2}-template"
+
+# Wait for at least 1 running instance per MIG (health check needs it)
+wait_mig() {
+  local name="$1" region="$2"
+  info "Waiting for instances in ${name}..."
+  for i in $(seq 1 36); do
+    count=$(gcloud compute instance-groups managed list-instances "${name}" \
+      --region="${region}" --format="value(status)" 2>/dev/null \
+      | grep -c RUNNING || true)
+    if [ "${count:-0}" -ge 1 ]; then
+      ok "${name}: ${count} RUNNING"
+      return 0
+    fi
+    sleep 10
+  done
+  fail "${name}: no RUNNING instance yet (continue anyway)"
+}
+wait_mig "${REGION_1}-mig" "${REGION_1}"
+wait_mig "${REGION_2}-mig" "${REGION_2}"
 ok "CP2 ready -> Check my progress (templates + instance groups)"
 
-# ---- Health check ----
+# ---- Health check (lab: TCP port 80) ----
 if gcloud compute health-checks describe http-health-check >/dev/null 2>&1; then
   skip "http-health-check exists"
 else
@@ -155,106 +179,128 @@ else
     && ok "http-health-check" || fail "http-health-check"
 fi
 
-ACCESS_TOKEN="$(gcloud auth print-access-token)"
-
-# ---- CP3: HTTP Load Balancer (global external ALB) ----
-info "Creating default security policy for backend (optional, lab UI creates one)..."
-if ! gcloud compute security-policies describe default-security-policy-for-backend-service-http-backend >/dev/null 2>&1; then
-  curl -sS -X POST \
-    -H "Authorization: Bearer ${ACCESS_TOKEN}" \
-    -H "Content-Type: application/json" \
-    -d '{
-      "description": "Default security policy for: http-backend",
-      "name": "default-security-policy-for-backend-service-http-backend",
-      "rules": [
-        {"action":"allow","match":{"config":{"srcIpRanges":["*"]},"versionedExpr":"SRC_IPS_V1"},"priority":2147483647},
-        {"action":"throttle","description":"Default rate limiting rule",
-         "match":{"config":{"srcIpRanges":["*"]},"versionedExpr":"SRC_IPS_V1"},
-         "priority":2147483646,
-         "rateLimitOptions":{"conformAction":"allow","enforceOnKey":"IP",
-           "exceedAction":"deny(403)","rateLimitThreshold":{"count":500,"intervalSec":60}}}
-      ]
-    }' \
-    "https://compute.googleapis.com/compute/v1/projects/${PROJECT_ID}/global/securityPolicies" >/dev/null \
-    && skip "default backend security policy created" \
-    || skip "default security policy (may already exist)"
-fi
+# ---- CP3: HTTP Load Balancer (Global external ALB) ----
+# Use gcloud (not REST) so errors surface; no security policy on create (attach in CP5)
 
 info "Creating backend service http-backend..."
 if gcloud compute backend-services describe http-backend --global >/dev/null 2>&1; then
   skip "http-backend exists"
 else
-  curl -sS -X POST \
-    -H "Authorization: Bearer ${ACCESS_TOKEN}" \
-    -H "Content-Type: application/json" \
-    -d "{
-      \"backends\": [
-        {\"balancingMode\":\"RATE\",\"capacityScaler\":1,
-         \"group\":\"projects/${PROJECT_ID}/regions/${REGION_1}/instanceGroups/${REGION_1}-mig\",
-         \"maxRatePerInstance\":50},
-        {\"balancingMode\":\"UTILIZATION\",\"capacityScaler\":1,
-         \"group\":\"projects/${PROJECT_ID}/regions/${REGION_2}/instanceGroups/${REGION_2}-mig\",
-         \"maxUtilization\":0.8}
-      ],
-      \"connectionDraining\":{\"drainingTimeoutSec\":300},
-      \"healthChecks\":[\"projects/${PROJECT_ID}/global/healthChecks/http-health-check\"],
-      \"loadBalancingScheme\":\"EXTERNAL_MANAGED\",
-      \"localityLbPolicy\":\"ROUND_ROBIN\",
-      \"logConfig\":{\"enable\":true,\"sampleRate\":1},
-      \"name\":\"http-backend\",
-      \"portName\":\"http\",
-      \"protocol\":\"HTTP\",
-      \"securityPolicy\":\"projects/${PROJECT_ID}/global/securityPolicies/default-security-policy-for-backend-service-http-backend\",
-      \"timeoutSec\":30
-    }" \
-    "https://compute.googleapis.com/compute/beta/projects/${PROJECT_ID}/global/backendServices" >/dev/null \
-    && ok "http-backend" || fail "create http-backend"
+  if gcloud compute backend-services create http-backend \
+      --global \
+      --load-balancing-scheme=EXTERNAL_MANAGED \
+      --protocol=HTTP \
+      --port-name=http \
+      --health-checks=http-health-check \
+      --enable-logging --logging-sample-rate=1.0 \
+      --description="http backend"; then
+    ok "http-backend created"
+  else
+    fail "create http-backend"
+  fi
 fi
 
-info "Waiting for backend propagation..."
-sleep 20
+# Attach backends (regional MIGs). Named port must be http:80.
+info "Adding backends..."
+if gcloud compute backend-services add-backend http-backend --global \
+    --instance-group="${REGION_1}-mig" --region="${REGION_1}" \
+    --balancing-mode=RATE --max-rate-per-instance=50 \
+    --capacity-scaler=1.0 2>/dev/null; then
+  ok "backend ${REGION_1}-mig RATE 50"
+elif gcloud compute backend-services describe http-backend --global \
+    --format="value(backends[].group)" 2>/dev/null | grep -q "${REGION_1}-mig"; then
+  skip "backend ${REGION_1}-mig already attached"
+else
+  fail "add-backend ${REGION_1}-mig"
+  gcloud compute backend-services add-backend http-backend --global \
+    --instance-group="${REGION_1}-mig" --region="${REGION_1}" \
+    --balancing-mode=RATE --max-rate-per-instance=50 || true
+fi
 
-info "Creating URL map + proxy + forwarding rules..."
+if gcloud compute backend-services add-backend http-backend --global \
+    --instance-group="${REGION_2}-mig" --region="${REGION_2}" \
+    --balancing-mode=UTILIZATION --max-utilization=0.8 \
+    --capacity-scaler=1.0 2>/dev/null; then
+  ok "backend ${REGION_2}-mig UTIL 0.8"
+elif gcloud compute backend-services describe http-backend --global \
+    --format="value(backends[].group)" 2>/dev/null | grep -q "${REGION_2}-mig"; then
+  skip "backend ${REGION_2}-mig already attached"
+else
+  fail "add-backend ${REGION_2}-mig"
+fi
+
+info "Waiting for backends to register..."
+sleep 15
+gcloud compute backend-services describe http-backend --global \
+  --format="table(name, backends[].group, backends[].balancingMode)" 2>/dev/null || true
+
+# URL map
 if ! gcloud compute url-maps describe http-lb >/dev/null 2>&1; then
-  curl -sS -X POST -H "Authorization: Bearer ${ACCESS_TOKEN}" -H "Content-Type: application/json" \
-    -d "{\"defaultService\":\"projects/${PROJECT_ID}/global/backendServices/http-backend\",\"name\":\"http-lb\"}" \
-    "https://compute.googleapis.com/compute/v1/projects/${PROJECT_ID}/global/urlMaps" >/dev/null \
-    && ok "url map http-lb" || fail "url map"
-  sleep 5
+  gcloud compute url-maps create http-lb \
+    --default-service=http-backend \
+    && ok "url map http-lb" || fail "url map http-lb"
+else
+  skip "http-lb exists"
 fi
 
+# Target proxy
 if ! gcloud compute target-http-proxies describe http-lb-target-proxy >/dev/null 2>&1; then
-  curl -sS -X POST -H "Authorization: Bearer ${ACCESS_TOKEN}" -H "Content-Type: application/json" \
-    -d "{\"name\":\"http-lb-target-proxy\",\"urlMap\":\"projects/${PROJECT_ID}/global/urlMaps/http-lb\"}" \
-    "https://compute.googleapis.com/compute/v1/projects/${PROJECT_ID}/global/targetHttpProxies" >/dev/null \
+  gcloud compute target-http-proxies create http-lb-target-proxy \
+    --url-map=http-lb \
     && ok "target proxy" || fail "target proxy"
-  sleep 5
+else
+  skip "http-lb-target-proxy exists"
 fi
 
+# Forwarding rules IPv4 + IPv6 (Global external ALB)
 if ! gcloud compute forwarding-rules describe http-lb-forwarding-rule --global >/dev/null 2>&1; then
-  curl -sS -X POST -H "Authorization: Bearer ${ACCESS_TOKEN}" -H "Content-Type: application/json" \
-    -d "{\"IPProtocol\":\"TCP\",\"ipVersion\":\"IPV4\",\"loadBalancingScheme\":\"EXTERNAL_MANAGED\",
-         \"name\":\"http-lb-forwarding-rule\",\"networkTier\":\"PREMIUM\",\"portRange\":\"80\",
-         \"target\":\"projects/${PROJECT_ID}/global/targetHttpProxies/http-lb-target-proxy\"}" \
-    "https://compute.googleapis.com/compute/beta/projects/${PROJECT_ID}/global/forwardingRules" >/dev/null \
-    && ok "IPv4 forwarding rule" || fail "IPv4 rule"
+  gcloud compute forwarding-rules create http-lb-forwarding-rule \
+    --global \
+    --load-balancing-scheme=EXTERNAL_MANAGED \
+    --network-tier=PREMIUM \
+    --ip-version=IPV4 \
+    --target-http-proxy=http-lb-target-proxy \
+    --ports=80 \
+    && ok "IPv4 forwarding rule" || fail "IPv4 forwarding rule"
+else
+  skip "http-lb-forwarding-rule exists"
 fi
 
 if ! gcloud compute forwarding-rules describe http-lb-forwarding-rule-2 --global >/dev/null 2>&1; then
-  curl -sS -X POST -H "Authorization: Bearer ${ACCESS_TOKEN}" -H "Content-Type: application/json" \
-    -d "{\"IPProtocol\":\"TCP\",\"ipVersion\":\"IPV6\",\"loadBalancingScheme\":\"EXTERNAL_MANAGED\",
-         \"name\":\"http-lb-forwarding-rule-2\",\"networkTier\":\"PREMIUM\",\"portRange\":\"80\",
-         \"target\":\"projects/${PROJECT_ID}/global/targetHttpProxies/http-lb-target-proxy\"}" \
-    "https://compute.googleapis.com/compute/beta/projects/${PROJECT_ID}/global/forwardingRules" >/dev/null \
-    && ok "IPv6 forwarding rule" || fail "IPv6 rule"
+  gcloud compute forwarding-rules create http-lb-forwarding-rule-2 \
+    --global \
+    --load-balancing-scheme=EXTERNAL_MANAGED \
+    --network-tier=PREMIUM \
+    --ip-version=IPV6 \
+    --target-http-proxy=http-lb-target-proxy \
+    --ports=80 \
+    && ok "IPv6 forwarding rule" || fail "IPv6 forwarding rule"
+else
+  skip "http-lb-forwarding-rule-2 exists"
 fi
 
 LB_IP=$(gcloud compute forwarding-rules describe http-lb-forwarding-rule --global \
   --format="value(IPAddress)" 2>/dev/null || true)
 info "LB IPv4: ${LB_IP:-pending}"
-ok "CP3 ready -> Check my progress (HTTP Load Balancer)"
 
-# ---- CP4: siege-vm (Test the HTTP Load Balancer) ----
+# Verify CP3 resources exist
+MISSING=0
+for r in "backend-services http-backend --global" "url-maps http-lb" \
+         "target-http-proxies http-lb-target-proxy" \
+         "forwarding-rules http-lb-forwarding-rule --global"; do
+  # shellcheck disable=SC2086
+  if ! gcloud compute $r >/dev/null 2>&1; then
+    fail "missing: gcloud compute $r"
+    MISSING=1
+  fi
+done
+if [ "${MISSING}" -eq 0 ]; then
+  ok "CP3 ready -> Check my progress (HTTP Load Balancer)"
+else
+  fail "CP3 incomplete - see errors above"
+fi
+
+# ---- CP4: siege-vm ----
 info "Creating siege-vm in ${ZONE}..."
 if gcloud compute instances describe siege-vm --zone="${ZONE}" >/dev/null 2>&1; then
   skip "siege-vm exists"
@@ -279,17 +325,25 @@ gcloud compute ssh siege-vm \
   --command="sudo apt-get update -qq && sudo apt-get -y install siege -qq" \
   && ok "siege installed" || fail "install siege"
 
-# Optional short stress (does not need to finish for grader)
+# Wait for LB to answer 200 (up to ~6 min) then check from siege-vm
 if [ -n "${LB_IP}" ]; then
-  info "Brief connectivity check from siege-vm..."
+  info "Waiting for http://${LB_IP} -> 200 (up to 6 min)..."
+  for i in $(seq 1 36); do
+    CODE=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "http://${LB_IP}/" 2>/dev/null || echo 000)
+    if [ "${CODE}" = "200" ]; then
+      ok "LB HTTP 200 from Cloud Shell (${i})"
+      break
+    fi
+    sleep 10
+  done
+  info "Connectivity check from siege-vm..."
   gcloud compute ssh siege-vm --zone="${ZONE}" --project="${PROJECT_ID}" --quiet \
-    --command="curl -s -o /dev/null -w 'HTTP %{http_code}\n' --max-time 10 http://${LB_IP} || true" \
+    --command="curl -s -o /dev/null -w 'HTTP %{http_code}\n' --max-time 15 http://${LB_IP} || true" \
     || true
 fi
 ok "CP4 ready -> Check my progress (Test the HTTP Load Balancer)"
 
 # ---- CP5: Cloud Armor rate limiting policy ----
-# Lab (2026-10-28): deny-429 + enforce-on-key-configs=ip
 info "Creating Cloud Armor policy rate-limit-siege..."
 if gcloud compute security-policies describe rate-limit-siege >/dev/null 2>&1; then
   skip "rate-limit-siege exists"
@@ -316,9 +370,21 @@ else
 fi
 
 info "Attaching rate-limit-siege to http-backend..."
-gcloud compute backend-services update http-backend \
-  --security-policy=rate-limit-siege --global \
-  && ok "attached to http-backend" || fail "attach security policy"
+if gcloud compute backend-services update http-backend \
+    --security-policy=rate-limit-siege --global 2>/dev/null; then
+  ok "attached to http-backend"
+else
+  # maybe already attached
+  POLICY=$(gcloud compute backend-services describe http-backend --global \
+    --format="value(securityPolicy)" 2>/dev/null || true)
+  if echo "${POLICY}" | grep -q rate-limit-siege; then
+    skip "already attached"
+  else
+    fail "attach security policy: ${POLICY}"
+    gcloud compute backend-services update http-backend \
+      --security-policy=rate-limit-siege --global || true
+  fi
+fi
 
 echo
 echo "${YELLOW}${BOLD}==== Checkpoint status ====${RESET}"
@@ -330,6 +396,10 @@ gcloud compute instance-templates list --format="value(name)" 2>/dev/null | grep
 gcloud compute instance-groups managed list --format="table(name,region)" 2>/dev/null || true
 echo "3. LB:"
 gcloud compute url-maps list --format="value(name)" 2>/dev/null | grep http-lb || true
+gcloud compute forwarding-rules list --global --filter="name:http-lb" \
+  --format="table(name,IPAddress,IPVersion)" 2>/dev/null || true
+gcloud compute backend-services describe http-backend --global \
+  --format="table(name, backends[].group)" 2>/dev/null || true
 echo "   IPv4=${LB_IP:-?}"
 echo "4. siege-vm:"
 gcloud compute instances list --filter="name:siege-vm" --format="table(name,zone,status)" 2>/dev/null || true
