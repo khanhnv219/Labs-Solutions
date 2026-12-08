@@ -1,4 +1,4 @@
-# Cloud Functions: Qwik Start - Command Line || [GSP080](https://www.cloudskillsboost.google/focuses/916?parent=catalog) ||
+# Deploy a Cloud Run Function via the Command Line || [GSP080](https://www.cloudskillsboost.google/focuses/916?parent=catalog) ||
 
 ## Solution [here](https://youtu.be/xcl-Ai6bG8Q)
 
@@ -8,7 +8,7 @@
 export REGION=
 ```
 ```
-curl -LO raw.githubusercontent.com/khanhnv219/Labs-Solutions/main/Cloud%20Functions%20Qwik%20Start%20-%20Command%20Line/gsp080.sh
+curl -LO raw.githubusercontent.com/khanhnv219/Labs-Solutions/main/Deploy%20a%20Cloud%20Run%20Function%20via%20the%20Command%20Line/gsp080.sh
 
 sudo chmod +x gsp080.sh
 
