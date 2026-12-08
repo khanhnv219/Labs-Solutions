@@ -1,4 +1,4 @@
-# Cloud IAM: Qwik Start || [GSP064](https://www.cloudskillsboost.google/focuses/44159?parent=catalog) ||
+# Manage Access Control with IAM || [GSP064](https://www.cloudskillsboost.google/focuses/44159?parent=catalog) ||
 
 ## Solution [here](https://youtu.be/oU6iPm9gGF4)
 
@@ -6,7 +6,7 @@
 export USER_2=
 ```
 ```
-curl -LO raw.githubusercontent.com/khanhnv219/Labs-Solutions/main/Cloud%20IAM%20Qwik%20Start/GSP064.sh
+curl -LO raw.githubusercontent.com/khanhnv219/Labs-Solutions/main/Manage%20Access%20Control%20with%20IAM/GSP064.sh
 
 sudo chmod +x GSP064.sh
 
