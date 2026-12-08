@@ -1,4 +1,4 @@
-# Internal Load Balancer || [GSP041](https://www.cloudskillsboost.google/focuses/1910?parent=catalog) ||
+# Use an Internal Application Load Balancer || [GSP041](https://www.cloudskillsboost.google/focuses/1910?parent=catalog) ||
 
 ## Solution [here](https://youtu.be/refjyguVMYQ)
 
@@ -6,10 +6,10 @@
 
 ```
 export ZONE=
-export STATIC_IP=
+export STATIC_IP=   # lab-provided IP (default 10.138.0.10)
 ```
 ```
-curl -LO raw.githubusercontent.com/khanhnv219/Labs-Solutions/main/Internal%20Load%20Balancer/gsp041.sh
+curl -LO raw.githubusercontent.com/khanhnv219/Labs-Solutions/main/Use%20an%20Internal%20Application%20Load%20Balancer/gsp041.sh
 
 sudo chmod +x gsp041.sh
 
