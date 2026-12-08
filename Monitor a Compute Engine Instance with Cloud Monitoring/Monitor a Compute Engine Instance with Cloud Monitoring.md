@@ -22,7 +22,7 @@ Task 5–7 (dashboard, logs, start/stop VM) — **không checkpoint**, làm tay.
 # export ZONE=<lab-zone>
 # export ALERT_EMAIL=your@email.com
 
-curl -LO raw.githubusercontent.com/khanhnv219/Labs-Solutions/main/Cloud%20Monitoring%20Qwik%20Start/gsp089.sh
+curl -LO raw.githubusercontent.com/khanhnv219/Labs-Solutions/main/Monitor%20a%20Compute%20Engine%20Instance%20with%20Cloud%20Monitoring/gsp089.sh
 
 sudo chmod +x gsp089.sh
 
