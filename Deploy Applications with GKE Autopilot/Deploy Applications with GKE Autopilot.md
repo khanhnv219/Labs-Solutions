@@ -1,14 +1,14 @@
 # Deploy Applications with GKE Autopilot || [GSP957](https://www.skills.google/focuses/20936?parent=catalog) ||
 
-> Lab tested **2026-12-05**: **Cloud Shell** + pre-provisioned `dev-cluster` + **Cloud Build → Artifact Registry** + `kubectl`  
-> (không còn Cloud Code / clone git / `skaffold` như bản cũ).
+> Lab 2026-12-05: **Cloud Shell** + pre-provisioned `dev-cluster` + **Cloud Build → Artifact Registry** + `kubectl`  
+> Region theo lab (vd `us-east4`), bucket **`${PROJECT_ID}-assets`**, REPO **`${REGION}-docker.pkg.dev/${PROJECT_ID}/voting-app`**.
 
 ## Checkpoints
 
-| # | Checkpoint | Pts | Script step |
-|---|------------|-----|-------------|
-| 1 | Deploy the voting application | 40 | download GCS → build → apply |
-| 2 | Test the voting application | 30 | LB IP → POST vote → `/results` |
+| # | Checkpoint | Pts | |
+|---|------------|-----|-|
+| 1 | Deploy the voting application | 40 | build + apply, pods Running |
+| 2 | Test the voting application | 30 | vote + `/results` success:true |
 | 3 | Delete the application from the cluster | 30 | `kubectl delete -f kubernetes/` |
 
 ## Solution [here](https://youtu.be/fMmKo5VRwpM)
@@ -25,43 +25,51 @@ sudo chmod +x gsp957.sh
 
 Script tự:
 
-1. Tìm bucket chứa `voting-demo.tar.gz` → extract `~/voting-demo`
-2. `gcloud container clusters get-credentials dev-cluster --region $REGION`
-3. `gcloud builds submit` `web` + `vote` → `${REGION}-docker.pkg.dev/$PROJECT_ID/voting-app`
-4. Patch manifest image → `kubectl apply -f kubernetes/` + chờ rollout
-5. Chờ IP `web-external`, **POST vote**, in `/results` (`success: true`)
-6. Hỏi **Y/n** để `kubectl delete -f kubernetes/` (checkpoint 3)
+1. **REGION** = location của `dev-cluster` (vd `us-east4`) — không dùng metadata mặc định
+2. Bucket **`${PROJECT_ID}-assets`** (hoặc list bucket) → `voting-demo.tar.gz` → `~/voting-demo`
+3. `gcloud container clusters get-credentials dev-cluster --region $REGION`
+4. `REPO=${REGION}-docker.pkg.dev/${PROJECT_ID}/voting-app`  
+   `gcloud builds submit` `web:v1` + `vote:v1`
+5. sed image → `kubectl apply -f kubernetes/` + rollout (2–4 phút)
+6. Chờ IP `web-external` + HTTP 200 → **POST vote** → `/results` (`success: true`)
+7. Hỏi Y/n → `kubectl delete -f kubernetes/` (CP3)
 
-**Thứ tự Check my progress:** Deploy → Test → (sau khi script delete) Delete.
+**Check my progress:** Deploy → Test → Delete.
 
-### Manual (nếu script fail)
+### Manual theo lab (nếu script fail)
 
 ```
-# 1) Assets bucket (xem lab panel hoặc)
-gcloud storage buckets list
-gcloud storage cp gs://ASSETS_BUCKET/voting-demo.tar.gz ~/voting-demo/
+# Task 1
+mkdir -p ~/voting-demo
+gcloud storage cp gs://${PROJECT_ID}-assets/voting-demo.tar.gz ~/voting-demo/
 tar -xzf ~/voting-demo/voting-demo.tar.gz -C ~/voting-demo
 cd ~/voting-demo/v2
 
-# 2) Cluster
-gcloud config set compute/region REGION
-gcloud container clusters get-credentials dev-cluster --region REGION
+# Task 2 (region = lab region, vd us-east4)
+gcloud config set compute/region us-east4
+gcloud container clusters get-credentials dev-cluster --region us-east4
+kubectl get namespaces
 
-# 3) Build + deploy
-export REPO=REGION-docker.pkg.dev/PROJECT_ID/voting-app
+# Task 3
+export REPO=us-east4-docker.pkg.dev/${PROJECT_ID}/voting-app
 gcloud builds submit src/web --tag="${REPO}/web:v1"
 gcloud builds submit src/vote --tag="${REPO}/vote:v1"
 sed -i "s|gcr.io/voting-app/web|${REPO}/web:v1|g" kubernetes/web.yaml
 sed -i "s|gcr.io/voting-app/vote|${REPO}/vote:v1|g" kubernetes/vote.yaml
 kubectl apply -f kubernetes/
+kubectl rollout status deployment/database --timeout=5m
+kubectl rollout status deployment/vote --timeout=5m
 kubectl rollout status deployment/web --timeout=5m
+kubectl get pods
 
-# 4) Test
+# Task 4
 EXTERNAL_IP=$(kubectl get svc web-external -o jsonpath='{.status.loadBalancer.ingress[0].ip}')
-curl -X POST "http://${EXTERNAL_IP}/" -d "vote=b"
-curl "http://${EXTERNAL_IP}/results"
+echo "http://${EXTERNAL_IP}"
+# browser: click Tabs/Spaces
+curl -s "http://${EXTERNAL_IP}/results"
+# mong đợi: {"results":{"a":0,"b":1},"success":true}
 
-# 5) Delete
+# Task 5
 kubectl delete -f kubernetes/
 ```
 
