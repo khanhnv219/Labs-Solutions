@@ -1,4 +1,4 @@
-# Cloud Functions: Qwik Start - Console || [GSP081](https://www.cloudskillsboost.google/focuses/1763?parent=catalog) ||
+# Deploy a Cloud Run Function via the Google Cloud Console || [GSP081](https://www.cloudskillsboost.google/focuses/1763?parent=catalog) ||
 
 ## Solution [here](https://youtu.be/eJEuMEsthXQ)
 
@@ -7,7 +7,7 @@
 export REGION=
 ```
 ```
-curl -LO raw.githubusercontent.com/khanhnv219/Labs-Solutions/main/Cloud%20Functions%20Qwik%20Start%20-%20Console/gsp081.sh
+curl -LO raw.githubusercontent.com/khanhnv219/Labs-Solutions/main/Deploy%20a%20Cloud%20Run%20Function%20via%20the%20Google%20Cloud%20Console/gsp081.sh
 
 sudo chmod +x gsp081.sh
 
