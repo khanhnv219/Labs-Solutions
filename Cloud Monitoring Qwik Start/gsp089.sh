@@ -155,84 +155,96 @@ gcloud compute ssh "${VM}" --zone="${ZONE}" --quiet \
 info "Open Monitoring once in console to create metrics scope:"
 echo "  https://console.cloud.google.com/monitoring?project=${PROJECT_ID}"
 
-# ---- CP3: Uptime check ----
-INSTANCE_ID=$(gcloud compute instances describe "${VM}" --zone="${ZONE}" \
-  --format='value(id)' 2>/dev/null || true)
-info "INSTANCE_ID=${INSTANCE_ID}"
+# ---- CP3: Uptime check (lab: HTTP / Resource Type=URL / Hostname=External IP / 1 min) ----
+info "Uptime: Protocol=HTTP Resource Type=URL Hostname=${VM_IP} Period=60s Title=Lamp Uptime Check"
 
+UPTIME_NAME="Lamp Uptime Check"
 UPTIME_EXISTS=0
-if gcloud monitoring uptime list-configs --project="${PROJECT_ID}" 2>/dev/null \
-    | grep -q "Lamp Uptime Check"; then
-  skip "Lamp Uptime Check exists"
-  UPTIME_EXISTS=1
+
+# If an old wrong-config check exists, delete then recreate
+EXISTING_UPTIME=$(gcloud monitoring uptime list-configs --project="${PROJECT_ID}" \
+  --format="value(name,displayName)" 2>/dev/null | awk -v n="${UPTIME_NAME}" '$2==n {print $1; exit}')
+if [ -n "${EXISTING_UPTIME}" ]; then
+  info "Found existing '${UPTIME_NAME}' -> delete + recreate with URL config"
+  gcloud monitoring uptime delete "${EXISTING_UPTIME}" --project="${PROJECT_ID}" --quiet 2>/dev/null \
+    || gcloud alpha monitoring uptime delete "${EXISTING_UPTIME}" --quiet 2>/dev/null \
+    || true
+  sleep 2
 fi
 
-if [ "${UPTIME_EXISTS}" -eq 0 ]; then
-  info "Creating uptime check Lamp Uptime Check..."
-  # Prefer gcloud monitoring if available, else REST
-  if gcloud monitoring uptime create "Lamp Uptime Check" \
-      --resource-type=uptime-url \
-      --resource-labels="host=${VM_IP},project_id=${PROJECT_ID}" \
-      --path="/" --period=1 --quiet 2>/dev/null; then
-    ok "uptime (uptime-url)"
-    UPTIME_EXISTS=1
-  else
-    ACCESS_TOKEN=$(gcloud auth print-access-token)
-    UPTIME_BODY=$(cat <<EOF
+# Lab: Resource Type = URL, Hostname = External IP of VM, Check Frequency = 1 minute
+UPTIME_BODY=$(cat <<EOF
 {
   "displayName": "Lamp Uptime Check",
   "monitoredResource": {
     "type": "uptime_url",
-    "labels": { "host": "${VM_IP}" }
-  },
-  "httpCheck": { "path": "/", "port": 80 },
-  "timeout": "10s",
-  "period": "60s"
-}
-EOF
-)
-    HTTP_RESP=$(curl -s -w '\n%{http_code}' -X POST \
-      -H "Authorization: Bearer ${ACCESS_TOKEN}" \
-      -H "Content-Type: application/json" \
-      "https://monitoring.googleapis.com/v3/projects/${PROJECT_ID}/uptimeCheckConfigs" \
-      -d "${UPTIME_BODY}")
-    UPTIME_CODE=$(echo "${HTTP_RESP}" | tail -1)
-    if [ "${UPTIME_CODE}" = "200" ]; then
-      ok "uptime check created (REST)"
-      UPTIME_EXISTS=1
-    else
-      # try gce_instance resource type
-      UPTIME_BODY2=$(cat <<EOF
-{
-  "displayName": "Lamp Uptime Check",
-  "httpCheck": { "path": "/", "port": 80, "requestMethod": "GET" },
-  "monitoredResource": {
-    "type": "gce_instance",
     "labels": {
-      "instance_id": "${INSTANCE_ID}",
-      "project_id": "${PROJECT_ID}",
-      "zone": "${ZONE}"
+      "host": "${VM_IP}",
+      "project_id": "${PROJECT_ID}"
     }
   },
+  "httpCheck": {
+    "path": "/",
+    "port": 80,
+    "requestMethod": "GET",
+    "validateSsl": false
+  },
   "timeout": "10s",
-  "period": "60s"
+  "period": "60s",
+  "contentMatchers": [],
+  "checker": {
+    "regions": [
+      "USA",
+      "EUROPE",
+      "ASIA_PACIFIC"
+    ]
+  }
 }
 EOF
 )
-      HTTP_RESP2=$(curl -s -w '\n%{http_code}' -X POST \
-        -H "Authorization: Bearer ${ACCESS_TOKEN}" \
-        -H "Content-Type: application/json" \
-        "https://monitoring.googleapis.com/v3/projects/${PROJECT_ID}/uptimeCheckConfigs" \
-        -d "${UPTIME_BODY2}")
-      UPTIME_CODE2=$(echo "${HTTP_RESP2}" | tail -1)
-      if [ "${UPTIME_CODE2}" = "200" ]; then
-        ok "uptime check created (gce_instance)"
-        UPTIME_EXISTS=1
-      else
-        fail "uptime create HTTP ${UPTIME_CODE}/${UPTIME_CODE2}: $(echo "${HTTP_RESP2}" | head -c 300)"
-      fi
-    fi
+
+ACCESS_TOKEN=$(gcloud auth print-access-token)
+HTTP_RESP=$(curl -s -w '\n%{http_code}' -X POST \
+  -H "Authorization: Bearer ${ACCESS_TOKEN}" \
+  -H "Content-Type: application/json" \
+  "https://monitoring.googleapis.com/v3/projects/${PROJECT_ID}/uptimeCheckConfigs" \
+  -d "${UPTIME_BODY}")
+UPTIME_CODE=$(echo "${HTTP_RESP}" | tail -1)
+UPTIME_BODY_ERR=$(echo "${HTTP_RESP}" | sed '$d')
+
+if [ "${UPTIME_CODE}" = "200" ]; then
+  ok "Uptime check '${UPTIME_NAME}' created (uptime_url host=${VM_IP} period=60s)"
+  UPTIME_EXISTS=1
+else
+  info "REST ${UPTIME_CODE}: $(echo "${UPTIME_BODY_ERR}" | head -c 400)"
+  # gcloud CLI fallback — still URL type + external IP hostname
+  if gcloud monitoring uptime create "${UPTIME_NAME}" \
+      --resource-type=uptime-url \
+      --resource-labels="host=${VM_IP}" \
+      --path="/" \
+      --period=60s \
+      --quiet 2>/dev/null; then
+    ok "Uptime check via gcloud (uptime-url host=${VM_IP})"
+    UPTIME_EXISTS=1
+  elif gcloud alpha monitoring uptime create "${UPTIME_NAME}" \
+      --resource-type=uptime-url \
+      --resource-labels="host=${VM_IP}" \
+      --path="/" \
+      --period=60s \
+      --quiet 2>/dev/null; then
+    ok "Uptime check via gcloud alpha (uptime-url)"
+    UPTIME_EXISTS=1
+  else
+    fail "Create uptime check (URL / ${VM_IP} / 1 min)"
   fi
+fi
+
+# Verify config matches lab
+if [ "${UPTIME_EXISTS}" = "1" ]; then
+  UPTIME_INFO=$(gcloud monitoring uptime list-configs --project="${PROJECT_ID}" \
+    --filter="displayName=\"${UPTIME_NAME}\"" \
+    --format="value(displayName,monitoredResource.type,period)" 2>/dev/null | head -1)
+  info "verify: ${UPTIME_INFO}"
 fi
 
 # ---- Notification channel + Alert policy ----
