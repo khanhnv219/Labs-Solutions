@@ -31,8 +31,8 @@ sudo chmod +x gsp089.sh
 
 Script tự:
 
-1. Firewall HTTP + tạo `lamp-1-vm` (retry zone nếu `ZONE_RESOURCE_POOL_EXHAUSTED`)
-2. SSH: `apache2 php` + **Ops Agent** (`--also-install`) + chờ HTTP 200
+1. Firewall HTTP (lab không cho tạo firewall → dùng `default-allow-http` sẵn có) + tạo `lamp-1-vm` (retry zone nếu `ZONE_RESOURCE_POOL_EXHAUSTED`)
+2. `apache2 php` + **Ops Agent** (`--also-install`) qua **startup-script** khi tạo VM, chờ HTTP 200; nếu chưa có thì SSH (chờ sshd sẵn sàng) cài lại
 3. **Uptime check** `Lamp Uptime Check` — đúng lab: **Protocol HTTP / Resource Type URL / Hostname = External IP / 1 minute** (xóa config cũ nếu sai rồi tạo lại)
 4. Email channel (từ `ALERT_EMAIL`/`USER_EMAIL` hoặc prompt) + policy **Inbound Traffic Alert** (`agent.googleapis.com/interface/traffic` > 500, 60s)
 5. In status từng checkpoint
