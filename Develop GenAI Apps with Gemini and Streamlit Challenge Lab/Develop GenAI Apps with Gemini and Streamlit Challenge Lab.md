@@ -1,34 +1,40 @@
-# Develop GenAI Apps with Gemini and Streamlit: Challenge Lab || [GSP517](https://www.cloudskillsboost.google/focuses/87315?parent=catalog) ||
+# Develop GenAI Apps with Gemini and Streamlit: Challenge Lab || GSP517 ||
 
-## 🔑 Solution [here](https://youtu.be/CyXk8cplPsk)
+Updated 2026-12-11 for the current lab version:
+`gemini-3.8-flash` via the `google-genai` client at location `global`
+(the model is not served from a single lab region), env vars accepted
+under every name the lab has used (`GCP_PROJECT`/`PROJECT`,
+`GCP_REGION`/`REGION`). Script variables are asked with `read -p`
+at runtime - nothing to edit before running.
 
-* Navigate to **Workbench** from [here](https://console.cloud.google.com/vertex-ai/workbench/instances?)
+## Task 1 - cURL prompt test (Vertex AI Workbench)
 
-### ⚙️ Execute the Following Commands in JupyterLab Terminal
+Open Workbench, open JupyterLab, then in the JupyterLab terminal:
 
 ```
-rm prompt-v1.0.0.ipynb
-
+rm -f prompt-v1.0.0.ipynb
 curl -LO https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/refs/heads/main/Develop%20GenAI%20Apps%20with%20Gemini%20and%20Streamlit%20Challenge%20Lab/prompt-v1.0.0.ipynb
 ```
 
-### ⚙️ Execute the Following Commands in Cloud Shell
+Open `prompt-v1.0.0.ipynb`, run all cells (cell 3 auto-detects the
+project ID and asks for project/region only if detection is empty),
+save the notebook, then **Check my progress** for Task 1.
+If JupyterLab shows no files, reset the Workbench instance first
+(checkbox next to the instance, **Reset**, wait, then Open JupyterLab).
+
+## Tasks 2-5 - chef.py, test, Artifact Registry, Cloud Run (Cloud Shell)
 
 ```
-curl -LO raw.githubusercontent.com/khanhnv219/Labs-Solutions/refs/heads/main/Develop%20GenAI%20Apps%20with%20Gemini%20and%20Streamlit%20Challenge%20Lab/gsp517.sh
-
-sudo chmod +x *.sh
-
-./*.sh
+curl -LO https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/refs/heads/main/Develop%20GenAI%20Apps%20with%20Gemini%20and%20Streamlit%20Challenge%20Lab/gsp517.sh
+chmod +x gsp517.sh
+./gsp517.sh
 ```
 
-# 🎉 Woohoo! You Did It! 🎉  
-
-Your hard work and determination paid off! 💻  
-You've successfully completed the lab. **Way to go!** 🚀
-
-### 💬 Stay Connected with Our Community!  
-👉 Join the conversation and never miss an update:  📢 [Telegram Channel](https://t.me/cloudwalabanda)  
-👥 [Discussion Group](https://t.me/cloudwalabandachats)  
-
-# [Cloud Wala Banda](https://www.youtube.com/@cloudwalabanda)
+Enter Project ID and Region when prompted (press Enter to accept the
+detected defaults). The script prints a `>>> Check my progress <<<`
+marker after Task 2 (chef.py uploaded to
+`gs://<PROJECT_ID>-generative-ai/`), Task 3 (Streamlit responding on
+localhost:8080), Task 4 (image pushed to Artifact Registry
+`chef-repo`) and Task 5 (Cloud Run service `chef-streamlit-app`).
+Open the printed Cloud Run URL and generate a recipe once before the
+final check.

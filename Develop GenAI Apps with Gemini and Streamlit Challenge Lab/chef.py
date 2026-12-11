@@ -1,70 +1,54 @@
-import os
-import streamlit as st
 import logging
-from google.cloud import logging as cloud_logging
-import vertexai
-from vertexai.preview.generative_models import (
-    GenerationConfig,
-    GenerativeModel,
-    HarmBlockThreshold,
-    HarmCategory,
-    Part,
-)
-from datetime import (
-    date,
-    timedelta,
-)
-# configure logging
-logging.basicConfig(level=logging.INFO)
-# attach a Cloud Logging handler to the root logger
-log_client = cloud_logging.Client()
-log_client.setup_logging()
+import os
 
-PROJECT_ID = os.environ.get("GCP_PROJECT")  # Your Google Cloud Project ID
-LOCATION = os.environ.get("GCP_REGION")  # Your Google Cloud Project Region
-vertexai.init(project=PROJECT_ID, location=LOCATION)
+import streamlit as st
+from google import genai
+from google.genai import types
+
+try:
+    from google.cloud import logging as cloud_logging
+
+    cloud_logging.Client().setup_logging()
+except Exception:
+    logging.basicConfig(level=logging.INFO)
+
+# Accept every env-var name the lab has used across versions.
+PROJECT_ID = (
+    os.environ.get("GCP_PROJECT")
+    or os.environ.get("PROJECT")
+    or os.environ.get("GOOGLE_CLOUD_PROJECT")
+)
+REGION = (
+    os.environ.get("GCP_REGION")
+    or os.environ.get("REGION")
+    or os.environ.get("GOOGLE_CLOUD_REGION")
+)
+# gemini-3.8-flash is served from the global endpoint (and us/eu
+# multi-regions), not from a single lab region such as us-east1.
+# Keep the model location global even though Cloud Run deploys in REGION.
+LOCATION = os.environ.get("GOOGLE_CLOUD_LOCATION") or "global"
+MODEL_ID = os.environ.get("MODEL_ID") or "gemini-3.8-flash"
 
 
 @st.cache_resource
-def load_models():
-    text_model_flash = GenerativeModel("gemini-2.0-flash-001")
-    return text_model_flash
+def load_client():
+    return genai.Client(vertexai=True, project=PROJECT_ID, location=LOCATION)
 
 
-def get_gemini_flash_text_response(
-    model: GenerativeModel,
-    contents: str,
-    generation_config: GenerationConfig,
-    stream: bool = True,
-):
-    safety_settings = {
-        HarmCategory.HARM_CATEGORY_HARASSMENT: HarmBlockThreshold.BLOCK_NONE,
-        HarmCategory.HARM_CATEGORY_HATE_SPEECH: HarmBlockThreshold.BLOCK_NONE,
-        HarmCategory.HARM_CATEGORY_SEXUALLY_EXPLICIT: HarmBlockThreshold.BLOCK_NONE,
-        HarmCategory.HARM_CATEGORY_DANGEROUS_CONTENT: HarmBlockThreshold.BLOCK_NONE,
-    }
-
-    responses = model.generate_content(
-        prompt,
-        generation_config=generation_config,
-        safety_settings=safety_settings,
-        stream=stream,
+def get_gemini_flash_text_response(prompt: str) -> str:
+    client = load_client()
+    response = client.models.generate_content(
+        model=MODEL_ID,
+        contents=prompt,
+        config=types.GenerateContentConfig(
+            temperature=0.8,
+            max_output_tokens=2048,
+        ),
     )
+    return response.text or ""
 
-    final_response = []
-    for response in responses:
-        try:
-            # st.write(response.text)
-            final_response.append(response.text)
-        except IndexError:
-            # st.write(response)
-            final_response.append("")
-            continue
-    return " ".join(final_response)
 
 st.header("Vertex AI Gemini API", divider="gray")
-text_model_flash = load_models()
-
 st.write("Using Gemini Flash - Text only model")
 st.subheader("AI Chef")
 
@@ -72,14 +56,14 @@ cuisine = st.selectbox(
     "What cuisine do you desire?",
     ("American", "Chinese", "French", "Indian", "Italian", "Japanese", "Mexican", "Turkish"),
     index=None,
-    placeholder="Select your desired cuisine."
+    placeholder="Select your desired cuisine.",
 )
 
 dietary_preference = st.selectbox(
     "Do you have any dietary preferences?",
     ("Diabetese", "Glueten free", "Halal", "Keto", "Kosher", "Lactose Intolerance", "Paleo", "Vegan", "Vegetarian", "None"),
     index=None,
-    placeholder="Select your desired dietary preference."
+    placeholder="Select your desired dietary preference.",
 )
 
 allergy = st.text_input(
@@ -98,18 +82,14 @@ ingredient_3 = st.text_input(
     "Enter your third ingredient:  \n\n", key="ingredient_3", value="tofu"
 )
 
-# Task 2.5
-# Complete Streamlit framework code for the user interface, add the wine preference radio button to the interface.
-# https://docs.streamlit.io/library/api-reference/widgets/st.radio
-
-wine = st.radio (
+# Task 2: Streamlit radio button for the wine preference.
+wine = st.radio(
     "What wine do you prefer?\n\n", ["Red", "White", "None"], key="wine", horizontal=True
 )
 
 max_output_tokens = 2048
 
-# Task 2.6
-# Modify this prompt with the custom chef prompt.
+# Task 2: custom Gemini prompt with variables, as specified by the lab.
 prompt = f"""I am a Chef.  I need to create {cuisine} \n
 recipes for customers who want {dietary_preference} meals. \n
 However, don't include recipes that use ingredients with the customer's {allergy} allergy. \n
@@ -127,22 +107,16 @@ At the end of the recommendation provide the calories associated with the meal
 and the nutritional facts.
 """
 
-config = {
-    "temperature": 0.8,
-    "max_output_tokens": 2048,
-}
-
 generate_t2t = st.button("Generate my recipes.", key="generate_t2t")
 if generate_t2t and prompt:
-    # st.write(prompt)
     with st.spinner("Generating your recipes using Gemini..."):
         first_tab1, first_tab2 = st.tabs(["Recipes", "Prompt"])
         with first_tab1:
-            response = get_gemini_flash_text_response(
-                text_model_flash,
-                prompt,
-                generation_config=config,
-            )
+            try:
+                response = get_gemini_flash_text_response(prompt)
+            except Exception as exc:
+                st.error(f"Gemini request failed: {exc}")
+                response = ""
             if response:
                 st.write("Your recipes:")
                 st.write(response)
