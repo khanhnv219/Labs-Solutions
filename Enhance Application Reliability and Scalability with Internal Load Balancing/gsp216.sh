@@ -1,6 +1,5 @@
-clear
-
 #!/bin/bash
+# GSP216 - Enhance Application Reliability and Scalability with Internal Load Balancing
 # Define color variables
 
 BLACK=`tput setaf 0`
@@ -144,7 +143,7 @@ gcloud beta compute instance-groups managed set-autoscaling instance-group-1 \
     --project=$DEVSHELL_PROJECT_ID \
     --zone=$ZONE_1 \
     --cool-down-period=45 \
-    --max-num-replicas=5 \
+    --max-num-replicas=2 \
     --min-num-replicas=1 \
     --mode=on \
     --target-cpu-utilization=0.8
@@ -166,7 +165,7 @@ gcloud beta compute instance-groups managed set-autoscaling instance-group-2 \
     --project=$DEVSHELL_PROJECT_ID \
     --zone=$ZONE_2 \
     --cool-down-period=45 \
-    --max-num-replicas=5 \
+    --max-num-replicas=2 \
     --min-num-replicas=1 \
     --mode=on \
     --target-cpu-utilization=0.8
