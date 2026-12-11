@@ -1,0 +1,23 @@
+---
+description: Lab *.md docs — English only; match script behavior
+globs: "**/*.md"
+alwaysApply: false
+---
+
+# Lab markdown (Labs-Solutions)
+
+When creating or updating lab documentation (`*.md` in this repo):
+
+## Language
+
+- Write **entirely in English** (headings, tables, instructions, notes). Do not mix Vietnamese or other languages in lab `.md` files.
+
+## Content
+
+- Link to the current **Google Skills** focus URL (`skills.google/focuses/...`).
+- Describe what scripts do (prompts vs auto zone/region) consistently with `lab-shell-scripts.mdc`.
+- Use the same curl/raw GitHub URL style as neighboring lab folders.
+
+## Format
+
+- Follow existing lab `.md` patterns: title line with GSP id, checkpoints table when useful, Cloud Shell / Jupyter commands in fenced blocks, community footer where other labs include it.
