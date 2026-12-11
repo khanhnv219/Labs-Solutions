@@ -1,4 +1,5 @@
 #!/bin/bash
+# GSP217 - Cloud CDN
 # Define color variables
 
 BLACK=`tput setaf 0`
@@ -29,11 +30,12 @@ PROJECT_ID=$(gcloud config get-value project)
 
 BUCKET_NAME="$PROJECT_ID"
 
-gsutil mb -l US gs://$BUCKET_NAME
+gcloud storage buckets create "gs://${BUCKET_NAME}" --location=US --quiet
 
-gsutil cp gs://cloud-training/gcpnet/cdn/cdn.png gs://$BUCKET_NAME
+gcloud storage cp "gs://spls/gsp217/cdn/cdn.png" "gs://${BUCKET_NAME}/"
 
-gsutil iam ch allUsers:objectViewer gs://$BUCKET_NAME
+gcloud storage buckets add-iam-policy-binding "gs://${BUCKET_NAME}" \
+  --member=allUsers --role=roles/storage.objectViewer --quiet
 
 TOKEN=$(gcloud auth application-default print-access-token)
 

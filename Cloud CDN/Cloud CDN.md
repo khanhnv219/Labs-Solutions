@@ -1,4 +1,4 @@
-# Cloud CDN || [GSP217](https://www.cloudskillsboost.google/focuses/1251?parent=catalog) ||
+# Cloud CDN || [GSP217](https://www.skills.google/focuses/1251?parent=catalog) ||
 
 ## Solution [here](https://youtu.be/_p_89iiyNPs)
 
@@ -16,7 +16,7 @@ sudo chmod +x gsp217.sh
 
 ##### *You Have Successfully Demonstrated Your Skills And Determination.*
 
-#### *Well done!*
+#### *Well done!*
 
 #### Don't Forget to Join the [Telegram Channel](https://t.me/cloudwalabanda) & [Discussion group](https://t.me/cloudwalabandachats)
 
