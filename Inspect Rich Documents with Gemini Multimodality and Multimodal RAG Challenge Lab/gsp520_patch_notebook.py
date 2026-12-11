@@ -168,16 +168,15 @@ for key, value in matching_results_chunks_data.items():
 final_context_text = "\\n".join(context_text)""",
     "bebe99d9": """# "COMPLETE THE MISSING PART AND RUN THIS CELL"
 
-from vertexai.generative_models import GenerationConfig
-
 display(
     Markdown(
         get_gemini_response(
             multimodal_model,
             model_input=[prompt],
             stream=True,
-            generation_config=GenerationConfig(
-                temperature=0.2, max_output_tokens=2048
+            generation_config=types.GenerateContentConfig(
+                temperature=0.2,
+                max_output_tokens=2048,
             ),
         )
     )
@@ -216,6 +215,11 @@ def patch_notebook(nb_path: Path) -> None:
         if "INSERT CORRECT CLASS NAME" in src:
             cell["source"] = [
                 s.replace("INSERT CORRECT CLASS NAME", "Part") for s in cell["source"]
+            ]
+        if "INSERT CORRECT MIME TYPE" in src:
+            cell["source"] = [
+                s.replace("INSERT CORRECT MIME TYPE", "video/mp4")
+                for s in cell["source"]
             ]
 
         cell.pop("execution", None)

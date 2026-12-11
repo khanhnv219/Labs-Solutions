@@ -69,7 +69,7 @@ python3 gsp520_patch_notebook.py ~/inspect_rich_documents_w_gemini_multimodality
 **Video:** `contents = [prompt, video]`  
 **Task 2 imports:** `from utils.intro_multimodal_rag_utils import ...`  
 **Task 2.1:** `get_document_metadata(multimodal_model, pdf_folder_path, image_save_dir="images", image_description_prompt=..., embedding_size=1408)`  
-**Task 2.5:** `display(Markdown(get_gemini_response(multimodal_model, model_input=[prompt], stream=True, ...)))`
+**Task 2.5:** `generation_config=types.GenerateContentConfig(temperature=0.2, max_output_tokens=2048)` — not Vertex `GenerationConfig`.
 
 ## 🔑 Video [here](https://youtu.be/wl3ZQ7XK2Fw)
 
