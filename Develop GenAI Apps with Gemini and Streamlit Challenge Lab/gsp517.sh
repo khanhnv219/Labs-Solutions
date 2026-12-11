@@ -4,14 +4,17 @@
 # is done separately - see the .md guide in this folder.
 # Variables are asked with read -p at runtime; nothing to edit beforehand.
 set -euo pipefail
+echo "gsp517.sh version: fix2-2026-12-11 (Checking APIs, no generative-ai clone)"
+# Never exit silently: report the failing line/command.
+trap 'echo "ERROR: script stopped at line $LINENO: $BASH_COMMAND (exit $?)" >&2' ERR
 
 DEFAULT_PROJECT="${DEVSHELL_PROJECT_ID:-$(gcloud config get-value project 2>/dev/null || true)}"
-read -p "Project ID [${DEFAULT_PROJECT}]: " PROJECT_ID
+read -p "Project ID [${DEFAULT_PROJECT}]: " PROJECT_ID || true
 PROJECT_ID="${PROJECT_ID:-$DEFAULT_PROJECT}"
 
 DEFAULT_REGION="$(gcloud compute project-info describe \
   --format='value(commonInstanceMetadata.items[google-compute-default-region])' 2>/dev/null || true)"
-read -p "Region (lab region, e.g. us-central1) [${DEFAULT_REGION}]: " REGION
+read -p "Region (lab region, e.g. us-central1) [${DEFAULT_REGION}]: " REGION || true
 REGION="${REGION:-$DEFAULT_REGION}"
 
 if [ -z "$PROJECT_ID" ] || [ -z "$REGION" ]; then
@@ -56,26 +59,49 @@ else
          "they are usually pre-enabled). Continuing..."
 fi
 
-cd "$HOME"
-if [ ! -d generative-ai ]; then
-  git clone https://github.com/GoogleCloudPlatform/generative-ai.git
-fi
-cd generative-ai/gemini/sample-apps/gemini-streamlit-cloudrun
+echo "API step done. Continuing to Task 2..."
+
+# Do NOT git clone GoogleCloudPlatform/generative-ai here: it is a huge
+# repo, the clone takes minutes with little output in Cloud Shell (looks
+# like the script stopped right after the API step), and all files this
+# lab needs (chef.py / Dockerfile / requirements.txt) are downloaded
+# from Labs-Solutions below anyway.
+APP_DIR="$HOME/gemini-streamlit-cloudrun"
+echo "Preparing app folder: $APP_DIR"
+mkdir -p "$APP_DIR"
+cd "$APP_DIR"
+echo "Working directory: $(pwd)"
 
 echo "Downloading updated chef.py / Dockerfile / requirements.txt from Labs-Solutions..."
-curl -fsSL -o chef.py "$REPO_RAW/chef.py"
-curl -fsSL -o Dockerfile "$REPO_RAW/Dockerfile"
-curl -fsSL -o requirements.txt "$REPO_RAW/requirements.txt"
+# Cache-bust query: raw.githubusercontent serves branch files with
+# Cache-Control max-age=300, which can hand back a stale version.
+CB="?v=$(date +%s)"
+for f in chef.py Dockerfile requirements.txt; do
+  echo "  downloading $f ..."
+  curl -fsSL --retry 3 -o "$f" "$REPO_RAW/$f$CB"
+  echo "  ok: $f ($(wc -c < "$f") bytes)"
+done
 
 echo "Task 2: uploading chef.py to gs://${PROJECT_ID}-generative-ai/ ..."
-gcloud storage cp chef.py "gs://${PROJECT_ID}-generative-ai/"
+if ! gcloud storage cp chef.py "gs://${PROJECT_ID}-generative-ai/"; then
+  echo "Warning: upload failed; bucket may not exist yet. Trying to create it..."
+  gcloud storage buckets create "gs://${PROJECT_ID}-generative-ai" \
+    --project="$PROJECT_ID" --location="$REGION" || true
+  gcloud storage cp chef.py "gs://${PROJECT_ID}-generative-ai/" || \
+    echo "Warning: chef.py upload still failed; continuing, but check Task 2 manually."
+fi
+echo "Task 2 upload step done."
 echo ">>> Check my progress: Task 2 (chef.py) <<<"
 
 echo "Task 3: setting up venv and testing the app locally..."
+echo "Creating venv gemini-streamlit (may take a minute)..."
 python3 -m venv gemini-streamlit
+echo "venv ready."
 # shellcheck disable=SC1091
 source gemini-streamlit/bin/activate
-python3 -m pip install -q -r requirements.txt
+echo "Installing requirements with pip (may take a few minutes, progress below)..."
+python3 -m pip install -r requirements.txt
+echo "pip install done."
 # Re-runs: stop a Streamlit left over from a previous run so port 8080 is free.
 pkill -f "streamlit run chef.py" 2>/dev/null || true
 sleep 1
@@ -99,6 +125,7 @@ if [ -z "$STREAMLIT_OK" ]; then
 fi
 echo ">>> Check my progress: Task 3 (test application) <<<"
 
+echo "Task 4: checking Artifact Registry repo $AR_REPO in $REGION..."
 echo "Task 4: Artifact Registry repo + Cloud Build (takes several minutes)..."
 if ! gcloud artifacts repositories describe "$AR_REPO" --location="$REGION" >/dev/null 2>&1; then
   # Tolerate "already exists" (re-run / race): only fail if it still isn't there.
