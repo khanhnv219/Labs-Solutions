@@ -12,9 +12,9 @@ sudo chmod +x gsp008.sh
 ./gsp008.sh
 ```
 
-Prompts: **ZONE**, **REGION** (bucket location), **BUCKET_NAME** (same name you use when creating the bucket in the lab). Optional: `export VM_NAME=...` if your instance name differs.
+Uses project **default ZONE / REGION** (lab Task 1). Bucket: `gs://${PROJECT_ID}-earthquake-gsp008` (regional, same region as the VM) unless you `export BUCKET_NAME=...` to match a name you created in the console.
 
-**Tip:** Create the bucket in the console first if a checkpoint requires it; the script can also create `gs://BUCKET_NAME` when it does not exist.
+Optional: `export VM_NAME=...`, `export ZONE=...`, `export REGION=...`.
 
 ### Congratulations 🎉 for completing the Lab !
 

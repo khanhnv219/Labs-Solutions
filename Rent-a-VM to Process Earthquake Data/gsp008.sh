@@ -8,16 +8,17 @@ ok()   { echo "${GREEN}${BOLD}[OK]${RESET} $1"; }
 fail() { echo "${RED}${BOLD}[FAIL]${RESET} $1"; exit 1; }
 info() { echo "${CYAN}[..]${RESET} $1"; }
 
-prompt_if_empty() {
-  local var_name="$1" label="$2" example="${3:-}"
-  local current="${!var_name:-}"
-  [ -n "${current}" ] && return 0
-  local suffix=""
-  [ -n "${example}" ] && suffix=" (e.g. ${example})"
-  read -r -p "${label}${suffix}: " current
-  [ -z "${current}" ] && fail "Required: ${label}"
-  printf -v "${var_name}" '%s' "${current}"
-  export "${var_name}"
+lab_default_zone() {
+  gcloud compute project-info describe \
+    --format="value(commonInstanceMetadata.items[google-compute-default-zone])" 2>/dev/null \
+    || gcloud config get-value compute/zone 2>/dev/null
+}
+
+lab_default_region() {
+  gcloud compute project-info describe \
+    --format="value(commonInstanceMetadata.items[google-compute-default-region])" 2>/dev/null \
+    || gcloud config get-value compute/region 2>/dev/null \
+    || echo "$(lab_default_zone)" | sed 's/-[a-z]$//'
 }
 
 VM_NAME="${VM_NAME:-earthquake-vm}"
@@ -27,15 +28,18 @@ echo "${YELLOW}${BOLD}Starting${RESET}" "${GREEN}${BOLD}GSP008${RESET}"
 PROJECT_ID=$(gcloud config get-value project 2>/dev/null)
 [ -z "${PROJECT_ID}" ] && fail "No gcloud project"
 
-echo
-echo "${YELLOW}${BOLD}Enter values from lab connection details:${RESET}"
-prompt_if_empty ZONE "${CYAN}${BOLD}ZONE${RESET}" "us-central1-a"
-prompt_if_empty REGION "${CYAN}${BOLD}REGION (bucket location)${RESET}" "us-central1"
-prompt_if_empty BUCKET_NAME "${CYAN}${BOLD}BUCKET_NAME (globally unique, as in console)${RESET}"
+# Lab Task 1: use default region and zone for the VM (no panel prompt).
+ZONE="${ZONE:-$(lab_default_zone)}"
+REGION="${REGION:-$(lab_default_region)}"
+[ -z "${ZONE}" ] && fail "Could not determine default ZONE (set ZONE or run from Cloud Shell)"
+[ -z "${REGION}" ] && fail "Could not determine default REGION (set REGION)"
+
+# Task 6: unique bucket; default name per lab project (override with export BUCKET_NAME=...).
+BUCKET_NAME="${BUCKET_NAME:-${PROJECT_ID}-earthquake-gsp008}"
 
 gcloud config set compute/zone "${ZONE}" --quiet
 gcloud config set compute/region "${REGION}" --quiet
-info "PROJECT=${PROJECT_ID} ZONE=${ZONE} BUCKET=gs://${BUCKET_NAME}"
+info "PROJECT=${PROJECT_ID} ZONE=${ZONE} (default) REGION=${REGION} BUCKET=gs://${BUCKET_NAME}"
 
 if ! gcloud compute instances describe "${VM_NAME}" --zone="${ZONE}" >/dev/null 2>&1; then
   gcloud compute instances create "${VM_NAME}" \
@@ -50,10 +54,16 @@ else
 fi
 
 if ! gcloud storage buckets describe "gs://${BUCKET_NAME}" >/dev/null 2>&1; then
-  gcloud storage buckets create "gs://${BUCKET_NAME}" \
-    --location="${REGION}" \
-    --public-access-prevention=unspecified \
-    && ok "bucket gs://${BUCKET_NAME}" || fail "create bucket"
+  gcloud storage buckets create "gs://${BUCKET_NAME}" --location="${REGION}" \
+    || fail "create bucket"
+  # Lab: fine-grained ACLs + allow public objects (earthquakes.htm / .png).
+  gcloud storage buckets update "gs://${BUCKET_NAME}" \
+    --no-uniform-bucket-level-access >/dev/null 2>&1 || true
+  gcloud storage buckets update "gs://${BUCKET_NAME}" \
+    --public-access-prevention=none >/dev/null 2>&1 || true
+  ok "bucket gs://${BUCKET_NAME} (regional ${REGION})"
+else
+  info "bucket gs://${BUCKET_NAME} exists"
 fi
 
 REMOTE_SCRIPT=$(cat <<'REMOTE_EOF'

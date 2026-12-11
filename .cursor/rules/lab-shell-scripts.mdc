@@ -1,5 +1,5 @@
 ---
-description: Lab gsp*.sh scripts — prompt REGION/ZONE from lab panel; no silent auto-guess
+description: Lab gsp*.sh scripts — when to prompt vs auto ZONE/REGION from lab text
 globs: "**/*.sh"
 alwaysApply: false
 ---
@@ -8,19 +8,45 @@ alwaysApply: false
 
 When creating or updating lab solution scripts (`gsp*.sh`, `arc*.sh`, etc.):
 
-## Lab panel inputs — always prompt
+## When to prompt (ZONE, REGION, …)
 
-If a script needs values that come from the **Skills Boost / lab connection panel** (e.g. `REGION`, `ZONE`, `REGION 2`, `REGION 3`, bastion IP, second zone), **do not**:
+**Prompt** only when **both** are true:
 
-- Rely on the user running `export VAR=...` before `./script.sh`
-- Auto-guess fallbacks (`us-east1`, metadata default, “discover from project” as the primary source)
+1. The **lab instructions** tell the learner to use a specific value from the **Skills Boost connection / setup panel** (e.g. “Region 2”, a zone that differs from default, bastion IP, bucket name the learner must pick in console).
+2. That value **changes between lab starts** (per student session / provisioning), so guessing a fixed region is wrong.
 
-**Do** ask interactively at the start of the script with `read -p`, citing the lab panel label when helpful. Optional: if `VAR` is already set in the environment, skip that prompt (allows non-interactive re-runs).
+Examples that **should prompt**: multi-region networking (GSP215, GSP161 with `ZONE_2` / `ZONE_3`), explicit panel placeholders like `{{{project_0.default_zone_2}}}`.
 
-### Standard helper (copy into script if needed)
+**Do not prompt** when the lab says to use **default region and zone**, **default for your project**, or equivalent — **resolve automatically** instead.
+
+Examples that **should auto-detect**: GSP008 (“use default Region and Zone” for the VM); single-zone labs that only set `gcloud config set compute/zone` from project defaults.
+
+## When to auto-detect defaults
+
+Use this order (stop at first non-empty value):
 
 ```bash
-# Prompt unless already exported (non-interactive override).
+lab_default_zone() {
+  gcloud compute project-info describe --format="value(commonInstanceMetadata.items[google-compute-default-zone])" 2>/dev/null \
+    || gcloud config get-value compute/zone 2>/dev/null
+}
+
+lab_default_region() {
+  gcloud compute project-info describe --format="value(commonInstanceMetadata.items[google-compute-default-region])" 2>/dev/null \
+    || gcloud config get-value compute/region 2>/dev/null \
+    || echo "$(lab_default_zone)" | sed 's/-[a-z]$//'
+}
+```
+
+Then `gcloud config set compute/zone` / `compute/region` as the lab expects. Echo chosen `ZONE` / `REGION` before long operations.
+
+**Optional override:** if `ZONE` / `REGION` are already exported, skip auto-detection (non-interactive re-runs).
+
+## `prompt_if_empty` helper
+
+Use for **panel-specific** fields only. Copy when needed:
+
+```bash
 prompt_if_empty() {
   local var_name="$1" label="$2" example="${3:-}"
   local current="${!var_name:-}"
@@ -34,16 +60,13 @@ prompt_if_empty() {
 }
 ```
 
-### UX
+## UX
 
-- Print a short header: values come from **Lab connection details**
-- Use `tput` / colors consistent with neighboring scripts in the repo
-- After prompts, `echo` the chosen `REGION_1`, `REGION_2`, `ZONE`, … so the user can verify before long operations
+- Header: clarify **“from lab panel”** only when prompting panel fields.
+- Use `tput` / colors consistent with neighboring scripts.
+- `PROJECT_ID`: `gcloud config get-value project` unless the lab specifies otherwise.
 
-### Documentation (`.md`)
+## Documentation (`.md`)
 
-- Remove “`export ZONE=`” as the primary flow; say the script will prompt, or that exports are optional overrides only
-
-## GCloud config
-
-After prompts, run `gcloud config set compute/region` and `compute/zone` when the lab expects it. `PROJECT_ID` may still come from `gcloud config get-value project`.
+- Match script behavior: “prompts for …” vs “uses project default zone/region”.
+- Treat `export ZONE=...` as **optional override**, not the primary flow for panel-driven labs.
