@@ -4,7 +4,7 @@
 # is done separately - see the .md guide in this folder.
 # Variables are asked with read -p at runtime; nothing to edit beforehand.
 set -euo pipefail
-echo "gsp517.sh version: fix4-2026-12-11 (checker-friendly exec-form Dockerfile ENTRYPOINT chef.py)"
+echo "gsp517.sh version: fix5-2026-12-11 (correct app dir generative-ai/gemini/sample-apps/gemini-streamlit-cloudrun)"
 # Never exit silently: report the failing line/command.
 trap 'echo "ERROR: script stopped at line $LINENO: $BASH_COMMAND (exit $?)" >&2' ERR
 
@@ -61,12 +61,14 @@ fi
 
 echo "API step done. Continuing to Task 2..."
 
-# Do NOT git clone GoogleCloudPlatform/generative-ai here: it is a huge
-# repo, the clone takes minutes with little output in Cloud Shell (looks
-# like the script stopped right after the API step), and all files this
-# lab needs (chef.py / Dockerfile / requirements.txt) are downloaded
-# from Labs-Solutions below anyway.
-APP_DIR="$HOME/gemini-streamlit-cloudrun"
+# Correct lab app directory (user-confirmed 2026-12-11):
+#   ~/generative-ai/gemini/sample-apps/gemini-streamlit-cloudrun
+# Do NOT full git clone GoogleCloudPlatform/generative-ai here: it is a
+# huge repo, the clone takes minutes with little output in Cloud Shell
+# (looks like the script stopped right after the API step). Create the
+# exact directory with mkdir -p instead and download chef.py /
+# Dockerfile / requirements.txt from Labs-Solutions into it below.
+APP_DIR="$HOME/generative-ai/gemini/sample-apps/gemini-streamlit-cloudrun"
 echo "Preparing app folder: $APP_DIR"
 mkdir -p "$APP_DIR"
 cd "$APP_DIR"
@@ -138,6 +140,8 @@ if ! gcloud artifacts repositories describe "$AR_REPO" --location="$REGION" >/de
     --location="$REGION" --repository-format=Docker || \
     gcloud artifacts repositories describe "$AR_REPO" --location="$REGION" >/dev/null
 fi
+echo "Task 4 build directory: $(pwd)"
+ls -l
 echo "Dockerfile being built:"
 cat Dockerfile
 # Always rebuild+push (even if repo/image already exist) so the image in

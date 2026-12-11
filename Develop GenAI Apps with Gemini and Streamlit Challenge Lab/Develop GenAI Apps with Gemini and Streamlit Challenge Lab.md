@@ -30,6 +30,12 @@ chmod +x gsp517.sh
 ./gsp517.sh
 ```
 
+The script works in the correct lab app directory
+`~/generative-ai/gemini/sample-apps/gemini-streamlit-cloudrun`
+(created with `mkdir -p` if missing - no full clone of the huge
+generative-ai repo), and downloads `chef.py` / `Dockerfile` /
+`requirements.txt` into that exact directory before test/build/push.
+
 Enter Project ID and Region when prompted (press Enter to accept the
 detected defaults). The script prints a `>>> Check my progress <<<`
 marker after Task 2 (chef.py uploaded to
@@ -49,6 +55,7 @@ Streamlit logs `Rejecting WebSocket connection with disallowed Origin or
 Host header` and the page never loads:
 
 ```
+cd ~/generative-ai/gemini/sample-apps/gemini-streamlit-cloudrun
 export GCP_PROJECT=<PROJECT_ID>
 export GCP_REGION=<REGION>
 streamlit run chef.py --server.port=8080 --server.address=0.0.0.0 --server.headless=true --server.enableCORS=false --server.enableXsrfProtection=false
@@ -56,3 +63,17 @@ streamlit run chef.py --server.port=8080 --server.address=0.0.0.0 --server.headl
 
 Then **Web Preview > Preview on port 8080**, generate a recipe once,
 back in the terminal press **Ctrl+C**, and **Check my progress** Task 3.
+
+## Task 4 manual rebuild/push (if Task 4 is 15/20)
+
+Work in the exact lab directory, refresh the Dockerfile there, rebuild
+and push, then wait a few minutes before re-checking Task 4 (the lab
+checker lags):
+
+```
+mkdir -p ~/generative-ai/gemini/sample-apps/gemini-streamlit-cloudrun
+cd ~/generative-ai/gemini/sample-apps/gemini-streamlit-cloudrun
+# download chef.py / requirements.txt here too if they are missing
+cat Dockerfile
+gcloud builds submit --tag "<REGION>-docker.pkg.dev/<PROJECT_ID>/chef-repo/chef-streamlit-app:latest"
+```
