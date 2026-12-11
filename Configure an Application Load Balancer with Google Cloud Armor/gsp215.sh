@@ -26,37 +26,56 @@ DEFAULT_ZONE=$(gcloud compute project-info describe \
 export REGION_1="${REGION_1:-${DEFAULT_REGION:-us-central1}}"
 export ZONE="${ZONE:-${DEFAULT_ZONE:-${REGION_1}-a}}"
 
-discover_regions_from_migs() {
-  local -a mig_regions=()
-  local name region_prefix
-  while IFS= read -r name; do
-    [[ "${name}" == *-mig ]] || continue
-    region_prefix="${name%-mig}"
-    mig_regions+=("${region_prefix}")
-  done < <(gcloud compute instance-groups managed list --format="value(name)" 2>/dev/null)
+MIG_RATE_NAME="" MIG_RATE_REGION="" MIG_UTIL_NAME="" MIG_UTIL_REGION=""
 
-  if [ "${#mig_regions[@]}" -lt 2 ]; then
+load_managed_migs() {
+  local -a names=() regs=()
+  local name region_raw region_short i rate_i=0 util_i=1 def
+
+  while read -r name region_raw; do
+    [[ -n "${name}" && "${name}" == *-mig ]] || continue
+    region_short="${region_raw#*regions/}"
+    region_short="${region_short%%/*}"
+    if [ -z "${region_short}" ] || [ "${region_short}" = "${region_raw}" ]; then
+      region_short="${name%-mig}"
+    fi
+    names+=("${name}")
+    regs+=("${region_short}")
+  done < <(gcloud compute instance-groups managed list --format="value(name,region)" 2>/dev/null)
+
+  if [ "${#names[@]}" -lt 2 ]; then
     return 1
   fi
 
-  if printf '%s\n' "${mig_regions[@]}" | grep -qx "${REGION_1}"; then
-    :
-  else
-    REGION_1="${mig_regions[0]}"
-  fi
-  for region_prefix in "${mig_regions[@]}"; do
-    if [ "${region_prefix}" != "${REGION_1}" ]; then
-      REGION_2="${region_prefix}"
+  def="${DEFAULT_REGION:-${REGION_1:-}}"
+  for i in "${!names[@]}"; do
+    if [ "${regs[$i]}" = "${def}" ] || [ "${names[$i]}" = "${def}-mig" ]; then
+      rate_i=$i
       break
     fi
   done
-  export REGION_1 REGION_2
+  for i in "${!names[@]}"; do
+    if [ "$i" != "$rate_i" ]; then
+      util_i=$i
+      break
+    fi
+  done
+
+  MIG_RATE_NAME="${names[$rate_i]}"
+  MIG_RATE_REGION="${regs[$rate_i]}"
+  MIG_UTIL_NAME="${names[$util_i]}"
+  MIG_UTIL_REGION="${regs[$util_i]}"
+  REGION_1="${MIG_RATE_REGION}"
+  REGION_2="${MIG_UTIL_REGION}"
+  export REGION_1 REGION_2 MIG_RATE_NAME MIG_RATE_REGION MIG_UTIL_NAME MIG_UTIL_REGION
+  info "MIG RATE: ${MIG_RATE_NAME} (${MIG_RATE_REGION})"
+  info "MIG UTIL: ${MIG_UTIL_NAME} (${MIG_UTIL_REGION})"
   return 0
 }
 
 if [ -z "${REGION_2:-}" ]; then
-  if discover_regions_from_migs; then
-    info "Regions from existing *-mig groups"
+  if load_managed_migs; then
+    info "Using MIGs discovered in project"
   elif [ "${REGION_1}" != "us-east1" ]; then
     REGION_2="us-east1"
   else
@@ -133,7 +152,22 @@ create_mig() {
     >/dev/null 2>&1 || true
 }
 
+detach_backend_security_policy() {
+  if ! gcloud compute backend-services describe http-backend --global >/dev/null 2>&1; then
+    return 0
+  fi
+  local policy
+  policy=$(gcloud compute backend-services describe http-backend --global \
+    --format="value(securityPolicy)" 2>/dev/null || true)
+  [ -z "${policy}" ] && return 0
+  info "Detaching security policy before backend edits..."
+  gcloud compute backend-services update http-backend --global --security-policy="" \
+    || gcloud compute backend-services update http-backend --global --no-security-policy \
+    || fail "Cannot detach security policy from http-backend (detach manually in console)"
+}
+
 teardown_lb_for_backend_recreate() {
+  detach_backend_security_policy
   info "Tearing down LB frontends before http-backend recreate..."
   gcloud compute forwarding-rules delete http-lb-forwarding-rule-2 --global --quiet 2>/dev/null || true
   gcloud compute forwarding-rules delete http-lb-forwarding-rule --global --quiet 2>/dev/null || true
@@ -143,15 +177,48 @@ teardown_lb_for_backend_recreate() {
   gcloud compute backend-services delete http-backend --global --quiet 2>/dev/null || true
 }
 
-ensure_http_backend() {
-  local mig1="${REGION_1}-mig"
-  local mig2="${REGION_2}-mig"
-  local scheme port_name backend_count
+set_mig_http_port() {
+  local ig="$1" reg="$2"
+  gcloud compute instance-groups managed set-named-ports "${ig}" \
+    --region="${reg}" --named-ports=http:80 \
+    || gcloud compute instance-groups set-named-ports "${ig}" \
+    --region="${reg}" --named-ports=http:80 \
+    || fail "named port http:80 on ${ig}"
+}
 
-  for r in "${REGION_1}" "${REGION_2}"; do
-    gcloud compute instance-groups managed set-named-ports "${r}-mig" \
-      --region="${r}" --named-ports=http:80 2>/dev/null || true
-  done
+backend_has_ig() {
+  local ig="$1"
+  gcloud compute backend-services describe http-backend --global \
+    --format="value(backends.group)" 2>/dev/null | grep -q "/instanceGroups/${ig}"
+}
+
+attach_or_update_backend() {
+  local ig="$1" reg="$2"
+  shift 2
+  if backend_has_ig "${ig}"; then
+    gcloud compute backend-services update-backend http-backend --global \
+      --instance-group="${ig}" --region="${reg}" "$@"
+  else
+    gcloud compute backend-services add-backend http-backend --global \
+      --instance-group="${ig}" --region="${reg}" "$@"
+  fi
+}
+
+ensure_http_backend() {
+  local scheme port_name backend_count mig1 mig2 reg1 reg2
+
+  load_managed_migs || {
+    fail "Cannot find two *-mig instance groups in project"
+    return 1
+  }
+
+  mig1="${MIG_RATE_NAME}"
+  mig2="${MIG_UTIL_NAME}"
+  reg1="${MIG_RATE_REGION}"
+  reg2="${MIG_UTIL_REGION}"
+
+  set_mig_http_port "${mig1}" "${reg1}"
+  set_mig_http_port "${mig2}" "${reg2}"
 
   if gcloud compute backend-services describe http-backend --global >/dev/null 2>&1; then
     scheme=$(gcloud compute backend-services describe http-backend --global \
@@ -159,14 +226,11 @@ ensure_http_backend() {
     port_name=$(gcloud compute backend-services describe http-backend --global \
       --format="value(portName)" 2>/dev/null)
     backend_count=$(gcloud compute backend-services describe http-backend --global \
-      --format="value(backends.group)" 2>/dev/null | grep -c . || true)
+      --format="value(backends[].balancingMode)" 2>/dev/null | wc -w | tr -d ' ')
 
     if [ "${scheme}" != "EXTERNAL_MANAGED" ] || [ "${port_name}" != "http" ] || [ "${backend_count:-0}" -lt 2 ]; then
       info "http-backend needs fix (scheme=${scheme} portName=${port_name} backends=${backend_count})"
-      gcloud compute backend-services update http-backend --global --security-policy="" 2>/dev/null || true
       teardown_lb_for_backend_recreate
-    else
-      skip "http-backend looks OK — updating backends if needed"
     fi
   fi
 
@@ -176,55 +240,30 @@ ensure_http_backend() {
       --protocol=HTTP --port-name=http \
       --health-checks=http-health-check \
       --enable-logging --logging-sample-rate=1.0 \
-      && ok "http-backend created" || { fail "http-backend create"; return 1; }
+      || { fail "http-backend create"; return 1; }
+    ok "http-backend created"
   fi
 
-  while IFS= read -r group; do
-    [ -z "${group}" ] && continue
-    if echo "${group}" | grep -q "${mig1}"; then continue; fi
-    if echo "${group}" | grep -q "${mig2}"; then continue; fi
-  local ig_name ig_region
-    ig_name=$(echo "${group}" | sed -n 's|.*/instanceGroups/\([^/]*\)|\1|p')
-    ig_region=$(echo "${group}" | sed -n 's|.*/regions/\([^/]*\)/.*|\1|p')
-    [ -n "${ig_name}" ] && [ -n "${ig_region}" ] || continue
-    gcloud compute backend-services remove-backend http-backend --global \
-      --instance-group="${ig_name}" --region="${ig_region}" 2>/dev/null || true
-  done < <(gcloud compute backend-services describe http-backend --global \
-    --format="value(backends.group)" 2>/dev/null)
+  detach_backend_security_policy
 
-  if gcloud compute backend-services describe http-backend --global \
-      --format="value(backends.group)" 2>/dev/null | grep -q "${mig1}"; then
-    gcloud compute backend-services update-backend http-backend --global \
-      --instance-group="${mig1}" --region="${REGION_1}" \
-      --balancing-mode=RATE --max-rate-per-instance=50 --capacity-scaler=1.0 \
-      && ok "backend ${mig1} RATE" || fail "update ${mig1}"
-  elif gcloud compute backend-services add-backend http-backend --global \
-      --instance-group="${mig1}" --region="${REGION_1}" \
-      --balancing-mode=RATE --max-rate-per-instance=50 --capacity-scaler=1.0; then
-    ok "backend ${mig1} RATE"
-  else
-    fail "attach ${mig1}"
-  fi
+  info "Attaching ${mig1} (RATE)..."
+  attach_or_update_backend "${mig1}" "${reg1}" \
+    --balancing-mode=RATE --max-rate-per-instance=50 --capacity-scaler=1.0 \
+    && ok "attached ${mig1} RATE" || { fail "attach ${mig1}"; return 1; }
 
-  if gcloud compute backend-services describe http-backend --global \
-      --format="value(backends.group)" 2>/dev/null | grep -q "${mig2}"; then
-    gcloud compute backend-services update-backend http-backend --global \
-      --instance-group="${mig2}" --region="${REGION_2}" \
-      --balancing-mode=UTILIZATION --max-utilization=0.8 --capacity-scaler=1.0 \
-      && ok "backend ${mig2} UTILIZATION" || fail "update ${mig2}"
-  elif gcloud compute backend-services add-backend http-backend --global \
-      --instance-group="${mig2}" --region="${REGION_2}" \
-      --balancing-mode=UTILIZATION --max-utilization=0.8 --capacity-scaler=1.0; then
-    ok "backend ${mig2} UTILIZATION"
-  else
-    fail "attach ${mig2}"
-  fi
+  info "Attaching ${mig2} (UTILIZATION)..."
+  attach_or_update_backend "${mig2}" "${reg2}" \
+    --balancing-mode=UTILIZATION --max-utilization=0.8 --capacity-scaler=1.0 \
+    && ok "attached ${mig2} UTILIZATION" || { fail "attach ${mig2}"; return 1; }
+
+  gcloud compute backend-services describe http-backend --global \
+    --format="yaml(name,portName,protocol,loadBalancingScheme,backends)" 2>/dev/null || true
 
   info "Waiting for backends to become healthy (up to 6 min)..."
   local healthy=0
   for _ in $(seq 1 36); do
     healthy=0
-    for pair in "${mig1}:${REGION_1}" "${mig2}:${REGION_2}"; do
+    for pair in "${mig1}:${reg1}" "${mig2}:${reg2}"; do
       ig="${pair%%:*}"
       reg="${pair##*:}"
       h=$(gcloud compute backend-services get-health http-backend --global \
@@ -236,10 +275,7 @@ ensure_http_backend() {
     [ "${healthy}" -ge 2 ] && break
     sleep 10
   done
-
-  gcloud compute backend-services describe http-backend --global \
-    --format="yaml(name,portName,protocol,loadBalancingScheme,backends)" 2>/dev/null || true
-  [ "${healthy}" -ge 2 ] && ok "backends healthy" || info "backends may still be warming up — wait and re-check progress"
+  [ "${healthy}" -ge 2 ] && ok "backends healthy" || info "wait 1–2 min then Check my progress (task 3)"
 }
 
 create_mig "${REGION_1}-mig" "${REGION_1}" "${REGION_1}-template"

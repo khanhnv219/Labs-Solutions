@@ -19,6 +19,14 @@ sudo chmod +x gsp215.sh
 
 Script tự sửa `http-backend` (EXTERNAL_MANAGED, `port-name=http`, MIG1 **RATE** 50, MIG2 **UTILIZATION** 0.8) nếu lần chạy trước thiếu backend hoặc còn cấu hình LB cũ.
 
+**Chỉ sửa task 3** (2 MIG chưa gắn vào `http-backend`):
+
+```
+curl -LO raw.githubusercontent.com/khanhnv219/Labs-Solutions/main/Configure%20an%20Application%20Load%20Balancer%20with%20Google%20Cloud%20Armor/gsp215-fix-backend.sh
+chmod +x gsp215-fix-backend.sh
+./gsp215-fix-backend.sh
+```
+
 # 🎉 Woohoo! You Did It! 🎉
 
 Your hard work and determination paid off! 💻
