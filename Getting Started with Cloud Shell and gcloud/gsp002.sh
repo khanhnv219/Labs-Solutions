@@ -7,15 +7,26 @@ BOLD=$(tput bold); RESET=$(tput sgr0)
 
 ok()   { echo "${GREEN}${BOLD}[OK]${RESET} $1"; }
 info() { echo "${CYAN}[..]${RESET} $1"; }
+fail() { echo "${RED}${BOLD}[FAIL]${RESET} $1"; exit 1; }
+
+prompt_if_empty() {
+  local var_name="$1" label="$2" example="${3:-}"
+  local current="${!var_name:-}"
+  [ -n "${current}" ] && return 0
+  local suffix=""
+  [ -n "${example}" ] && suffix=" (e.g. ${example})"
+  read -r -p "${label}${suffix}: " current
+  [ -z "${current}" ] && fail "Required: ${label}"
+  printf -v "${var_name}" '%s' "${current}"
+  export "${var_name}"
+}
 
 echo "${YELLOW}${BOLD}Starting${RESET}" "${GREEN}${BOLD}GSP002${RESET}"
 
 export PROJECT_ID=$(gcloud config get-value project 2>/dev/null)
-export ZONE="${ZONE:-$(gcloud config get-value compute/zone 2>/dev/null)}"
-if [ -z "${ZONE}" ] || [ "${ZONE}" = "(unset)" ]; then
-  export ZONE=$(gcloud compute project-info describe \
-    --format="value(commonInstanceMetadata.items[google-compute-default-zone])" 2>/dev/null)
-fi
+echo
+echo "${YELLOW}${BOLD}Enter value from lab connection details:${RESET}"
+prompt_if_empty ZONE "${CYAN}${BOLD}ZONE${RESET}" "us-central1-a"
 export REGION="${REGION:-${ZONE%-*}}"
 
 gcloud config set compute/region "${REGION}" --quiet

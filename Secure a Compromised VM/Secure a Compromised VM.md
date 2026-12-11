@@ -5,9 +5,6 @@
 ### Run the following Commands in Cloud Shell
 
 ```
-# Optional: export REGION=<lab region> BASTION_IP=<bastion external IP>
-# Script auto-detects bastion-host IP when possible.
-
 curl -LO raw.githubusercontent.com/khanhnv219/Labs-Solutions/main/Secure%20a%20Compromised%20VM/gsp612.sh
 
 sudo chmod +x gsp612.sh

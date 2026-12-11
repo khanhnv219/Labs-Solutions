@@ -5,17 +5,14 @@
 ### ⚙️ Execute the Following Commands in Cloud Shell
 
 ```
-# Nếu Check task 3 lỗi backend: set đúng 2 region backend từ panel lab (REGION + REGION 3):
-# export REGION_1=<region-backend-1>
-# export REGION_2=<region-backend-2>
-# export ZONE=<zone-siege>
-
 curl -LO raw.githubusercontent.com/khanhnv219/Labs-Solutions/main/Configure%20an%20Application%20Load%20Balancer%20with%20Google%20Cloud%20Armor/gsp215.sh
 
 sudo chmod +x gsp215.sh
 
 ./gsp215.sh
 ```
+
+Script sẽ **hỏi** `REGION` (backend 1), `REGION 3` (backend 2) và `ZONE` (siege-vm) từ panel lab — không cần `export` trước (có thể export để bỏ qua prompt).
 
 Script tự sửa `http-backend` (EXTERNAL_MANAGED, `port-name=http`, MIG1 **RATE** 50, MIG2 **UTILIZATION** 0.8) nếu lần chạy trước thiếu backend hoặc còn cấu hình LB cũ.
 

@@ -9,23 +9,27 @@ ok()   { echo "${GREEN}${BOLD}[OK]${RESET} $1"; }
 fail() { echo "${RED}${BOLD}[FAIL]${RESET} $1"; }
 info() { echo "${CYAN}[..]${RESET} $1"; }
 
+prompt_if_empty() {
+  local var_name="$1" label="$2" example="${3:-}"
+  local current="${!var_name:-}"
+  [ -n "${current}" ] && return 0
+  local suffix=""
+  [ -n "${example}" ] && suffix=" (e.g. ${example})"
+  read -r -p "${label}${suffix}: " current
+  [ -z "${current}" ] && fail "Required: ${label}"
+  printf -v "${var_name}" '%s' "${current}"
+  export "${var_name}"
+}
+
 echo "${YELLOW}${BOLD}Starting${RESET}" "${GREEN}${BOLD}GSP612${RESET}"
 
 NETWORK=client-vpc
-export REGION="${REGION:-$(gcloud compute project-info describe \
-  --format='value(commonInstanceMetadata.items[google-compute-default-region])' 2>/dev/null)}"
-export BASTION_IP="${BASTION_IP:-}"
+echo
+echo "${YELLOW}${BOLD}Enter values from lab connection details:${RESET}"
+prompt_if_empty REGION "${CYAN}${BOLD}REGION (my-subnet)${RESET}" "us-central1"
+prompt_if_empty BASTION_IP "${CYAN}${BOLD}Bastion host external IP${RESET}" "34.1.2.3"
 
-if [ -z "${BASTION_IP}" ]; then
-  BASTION_ZONE=$(gcloud compute instances list --filter="name=bastion-host" \
-    --format="value(zone)" 2>/dev/null | head -n1)
-  if [ -n "${BASTION_ZONE}" ]; then
-    BASTION_IP=$(gcloud compute instances describe bastion-host --zone="${BASTION_ZONE}" \
-      --format='get(networkInterfaces[0].accessConfigs[0].natIP)' 2>/dev/null)
-  fi
-fi
-
-info "REGION=${REGION} BASTION_IP=${BASTION_IP:-not set}"
+info "REGION=${REGION} BASTION_IP=${BASTION_IP}"
 
 create_fw() {
   local name="$1"; shift
@@ -48,22 +52,18 @@ create_fw bastion-fw-rule \
 
 ok "CP1 initial firewall rules"
 
-if [ -z "${BASTION_IP}" ]; then
-  fail "Set export BASTION_IP=<bastion external IP from lab panel> then re-run for allow-ssh-from-bastion"
-else
-  create_fw allow-ssh-from-bastion \
-    --network="${NETWORK}" --priority=1000 --direction=INGRESS \
-    --action=ALLOW --target-tags=compromised-vm \
-    --source-ranges="${BASTION_IP}/32" --rules=tcp:22
-  ok "CP2 allow-ssh-from-bastion"
-fi
+create_fw allow-ssh-from-bastion \
+  --network="${NETWORK}" --priority=1000 --direction=INGRESS \
+  --action=ALLOW --target-tags=compromised-vm \
+  --source-ranges="${BASTION_IP}/32" --rules=tcp:22
+ok "CP2 allow-ssh-from-bastion"
 
 if gcloud compute networks subnets describe my-subnet --region="${REGION}" >/dev/null 2>&1; then
   gcloud compute networks subnets update my-subnet \
     --region="${REGION}" --enable-flow-logs \
     && ok "CP3 VPC flow logs on my-subnet" || fail "flow logs"
 else
-  fail "subnet my-subnet not found in region ${REGION}; export REGION=<lab region>"
+  fail "subnet my-subnet not found in region ${REGION} — check REGION from lab panel"
 fi
 
 echo "${RED}${BOLD}Congratulations${RESET}" "${WHITE}${BOLD}for${RESET}" "${GREEN}${BOLD}Completing the Lab !!!${RESET}"

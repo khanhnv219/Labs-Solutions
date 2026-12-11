@@ -1,0 +1,49 @@
+---
+description: Lab gsp*.sh scripts — prompt REGION/ZONE from lab panel; no silent auto-guess
+globs: "**/*.sh"
+alwaysApply: false
+---
+
+# Lab shell scripts (Labs-Solutions)
+
+When creating or updating lab solution scripts (`gsp*.sh`, `arc*.sh`, etc.):
+
+## Lab panel inputs — always prompt
+
+If a script needs values that come from the **Skills Boost / lab connection panel** (e.g. `REGION`, `ZONE`, `REGION 2`, `REGION 3`, bastion IP, second zone), **do not**:
+
+- Rely on the user running `export VAR=...` before `./script.sh`
+- Auto-guess fallbacks (`us-east1`, metadata default, “discover from project” as the primary source)
+
+**Do** ask interactively at the start of the script with `read -p`, citing the lab panel label when helpful. Optional: if `VAR` is already set in the environment, skip that prompt (allows non-interactive re-runs).
+
+### Standard helper (copy into script if needed)
+
+```bash
+# Prompt unless already exported (non-interactive override).
+prompt_if_empty() {
+  local var_name="$1" label="$2" example="${3:-}"
+  local current="${!var_name:-}"
+  [ -n "${current}" ] && return 0
+  local suffix=""
+  [ -n "${example}" ] && suffix=" (e.g. ${example})"
+  read -r -p "${label}${suffix}: " current
+  [ -z "${current}" ] && { echo "Required: ${label}"; exit 1; }
+  printf -v "${var_name}" '%s' "${current}"
+  export "${var_name}"
+}
+```
+
+### UX
+
+- Print a short header: values come from **Lab connection details**
+- Use `tput` / colors consistent with neighboring scripts in the repo
+- After prompts, `echo` the chosen `REGION_1`, `REGION_2`, `ZONE`, … so the user can verify before long operations
+
+### Documentation (`.md`)
+
+- Remove “`export ZONE=`” as the primary flow; say the script will prompt, or that exports are optional overrides only
+
+## GCloud config
+
+After prompts, run `gcloud config set compute/region` and `compute/zone` when the lab expects it. `PROJECT_ID` may still come from `gcloud config get-value project`.

@@ -5,8 +5,6 @@
 ### Run the following Commands in Cloud Shell
 
 ```
-# Optional: export ZONE=<lab zone>
-
 curl -LO raw.githubusercontent.com/khanhnv219/Labs-Solutions/main/Hello%20Node%20Kubernetes/gsp005.sh
 
 sudo chmod +x gsp005.sh

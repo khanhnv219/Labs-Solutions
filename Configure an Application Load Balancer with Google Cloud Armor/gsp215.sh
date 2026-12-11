@@ -12,78 +12,59 @@ fail() { echo "${RED}${BOLD}[FAIL]${RESET} $1"; }
 info() { echo "${CYAN}[..]${RESET} $1"; }
 skip() { echo "${YELLOW}[--]${RESET} $1"; }
 
+prompt_if_empty() {
+  local var_name="$1" label="$2" example="${3:-}"
+  local current="${!var_name:-}"
+  [ -n "${current}" ] && return 0
+  local suffix=""
+  [ -n "${example}" ] && suffix=" (e.g. ${example})"
+  read -r -p "${label}${suffix}: " current
+  [ -z "${current}" ] && { fail "Required: ${label}"; }
+  printf -v "${var_name}" '%s' "${current}"
+  export "${var_name}"
+}
+
 echo "${YELLOW}${BOLD}Starting${RESET}" "${GREEN}${BOLD}GSP215${RESET}"
 
 export PROJECT_ID=$(gcloud config get-value project 2>/dev/null)
 export DEVSHELL_PROJECT_ID="${DEVSHELL_PROJECT_ID:-$PROJECT_ID}"
 info "PROJECT_ID=${PROJECT_ID}"
 
-DEFAULT_REGION=$(gcloud compute project-info describe \
-  --format="value(commonInstanceMetadata.items[google-compute-default-region])" 2>/dev/null || true)
-DEFAULT_ZONE=$(gcloud compute project-info describe \
-  --format="value(commonInstanceMetadata.items[google-compute-default-zone])" 2>/dev/null || true)
+echo
+echo "${YELLOW}${BOLD}Enter values from the lab connection details panel:${RESET}"
+echo
 
-export REGION_1="${REGION_1:-${DEFAULT_REGION:-us-central1}}"
-export ZONE="${ZONE:-${DEFAULT_ZONE:-${REGION_1}-a}}"
+prompt_if_empty REGION_1 "${CYAN}${BOLD}REGION (backend 1)${RESET}" "us-central1"
+prompt_if_empty REGION_2 "${CYAN}${BOLD}REGION 3 (backend 2)${RESET}" "europe-west1"
+prompt_if_empty ZONE "${CYAN}${BOLD}ZONE (siege-vm)${RESET}" "us-central1-a"
+
+gcloud config set compute/region "${REGION_1}" --quiet
+gcloud config set compute/zone "${ZONE}" --quiet
 
 MIG_RATE_NAME="" MIG_RATE_REGION="" MIG_UTIL_NAME="" MIG_UTIL_REGION=""
 
-load_managed_migs() {
-  local -a names=() regs=()
-  local name region_raw region_short i rate_i=0 util_i=1 def
-
-  while read -r name region_raw; do
-    [[ -n "${name}" && "${name}" == *-mig ]] || continue
-    region_short="${region_raw#*regions/}"
-    region_short="${region_short%%/*}"
-    if [ -z "${region_short}" ] || [ "${region_short}" = "${region_raw}" ]; then
-      region_short="${name%-mig}"
-    fi
-    names+=("${name}")
-    regs+=("${region_short}")
-  done < <(gcloud compute instance-groups managed list --format="value(name,region)" 2>/dev/null)
-
-  if [ "${#names[@]}" -lt 2 ]; then
-    return 1
-  fi
-
-  def="${DEFAULT_REGION:-${REGION_1:-}}"
-  for i in "${!names[@]}"; do
-    if [ "${regs[$i]}" = "${def}" ] || [ "${names[$i]}" = "${def}-mig" ]; then
-      rate_i=$i
-      break
-    fi
-  done
-  for i in "${!names[@]}"; do
-    if [ "$i" != "$rate_i" ]; then
-      util_i=$i
-      break
-    fi
-  done
-
-  MIG_RATE_NAME="${names[$rate_i]}"
-  MIG_RATE_REGION="${regs[$rate_i]}"
-  MIG_UTIL_NAME="${names[$util_i]}"
-  MIG_UTIL_REGION="${regs[$util_i]}"
-  REGION_1="${MIG_RATE_REGION}"
-  REGION_2="${MIG_UTIL_REGION}"
-  export REGION_1 REGION_2 MIG_RATE_NAME MIG_RATE_REGION MIG_UTIL_NAME MIG_UTIL_REGION
+set_mig_names_from_regions() {
+  MIG_RATE_NAME="${REGION_1}-mig"
+  MIG_RATE_REGION="${REGION_1}"
+  MIG_UTIL_NAME="${REGION_2}-mig"
+  MIG_UTIL_REGION="${REGION_2}"
+  export MIG_RATE_NAME MIG_RATE_REGION MIG_UTIL_NAME MIG_UTIL_REGION
   info "MIG RATE: ${MIG_RATE_NAME} (${MIG_RATE_REGION})"
   info "MIG UTIL: ${MIG_UTIL_NAME} (${MIG_UTIL_REGION})"
-  return 0
 }
 
-if [ -z "${REGION_2:-}" ]; then
-  if load_managed_migs; then
-    info "Using MIGs discovered in project"
-  elif [ "${REGION_1}" != "us-east1" ]; then
-    REGION_2="us-east1"
-  else
-    REGION_2="us-central1"
-  fi
-fi
-export REGION_2
+set_mig_names_from_regions
 
+verify_mig_exists() {
+  local ig="$1" reg="$2"
+  gcloud compute instance-groups managed describe "${ig}" --region="${reg}" >/dev/null 2>&1 \
+    && ok "found ${ig}" || info "${ig} not yet present — script will create if needed"
+}
+
+verify_mig_exists "${MIG_RATE_NAME}" "${MIG_RATE_REGION}"
+verify_mig_exists "${MIG_UTIL_NAME}" "${MIG_UTIL_REGION}"
+
+echo
 info "REGION_1=${REGION_1} (RATE)  REGION_2=${REGION_2} (UTIL)  ZONE=${ZONE}"
 
 gcloud services enable compute.googleapis.com --quiet >/dev/null 2>&1 || true
@@ -207,10 +188,7 @@ attach_or_update_backend() {
 ensure_http_backend() {
   local scheme port_name backend_count mig1 mig2 reg1 reg2
 
-  load_managed_migs || {
-    fail "Cannot find two *-mig instance groups in project"
-    return 1
-  }
+  set_mig_names_from_regions
 
   mig1="${MIG_RATE_NAME}"
   mig2="${MIG_UTIL_NAME}"

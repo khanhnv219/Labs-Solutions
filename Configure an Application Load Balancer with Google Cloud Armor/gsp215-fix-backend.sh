@@ -3,39 +3,39 @@
 
 set -euo pipefail
 
-RED=$(tput setaf 1); GREEN=$(tput setaf 2); CYAN=$(tput setaf 6); BOLD=$(tput bold); RESET=$(tput sgr0)
+RED=$(tput setaf 1); GREEN=$(tput setaf 2); YELLOW=$(tput setaf 3); CYAN=$(tput setaf 6); BOLD=$(tput bold); RESET=$(tput sgr0)
 ok() { echo "${GREEN}${BOLD}[OK]${RESET} $1"; }
 fail() { echo "${RED}${BOLD}[FAIL]${RESET} $1"; exit 1; }
 info() { echo "${CYAN}[..]${RESET} $1"; }
 
-PROJECT_ID=$(gcloud config get-value project 2>/dev/null)
-DEFAULT_REGION=$(gcloud compute project-info describe \
-  --format="value(commonInstanceMetadata.items[google-compute-default-region])" 2>/dev/null || true)
+prompt_if_empty() {
+  local var_name="$1" label="$2" example="${3:-}"
+  local current="${!var_name:-}"
+  [ -n "${current}" ] && return 0
+  local suffix=""
+  [ -n "${example}" ] && suffix=" (e.g. ${example})"
+  read -r -p "${label}${suffix}: " current
+  [ -z "${current}" ] && fail "Required: ${label}"
+  printf -v "${var_name}" '%s' "${current}"
+  export "${var_name}"
+}
 
-declare -a NAMES=() REGS=()
-while read -r name region_raw; do
-  [[ -n "${name}" && "${name}" == *-mig ]] || continue
-  r="${region_raw#*regions/}"; r="${r%%/*}"
-  [[ -z "$r" || "$r" == "$region_raw" ]] && r="${name%-mig}"
-  NAMES+=("$name"); REGS+=("$r")
-done < <(gcloud compute instance-groups managed list --format="value(name,region)" 2>/dev/null)
+echo "${YELLOW}${BOLD}GSP215 — fix task 3 (http-backend)${RESET}"
+echo "${YELLOW}Values from lab connection details:${RESET}"
+echo
 
-[ "${#NAMES[@]}" -ge 2 ] || fail "Cần ≥2 nhóm *-mig; hiện có ${#NAMES[@]}"
+prompt_if_empty REGION_1 "${CYAN}${BOLD}REGION (backend 1)${RESET}" "us-central1"
+prompt_if_empty REGION_2 "${CYAN}${BOLD}REGION 3 (backend 2)${RESET}" "europe-west1"
 
-rate_i=0; util_i=1
-for i in "${!NAMES[@]}"; do
-  if [ "${REGS[$i]}" = "${DEFAULT_REGION}" ] || [ "${NAMES[$i]}" = "${DEFAULT_REGION}-mig" ]; then
-    rate_i=$i; break
-  fi
-done
-for i in "${!NAMES[@]}"; do
-  [ "$i" != "$rate_i" ] && util_i=$i && break
-done
-
-MIG1="${NAMES[$rate_i]}"; REG1="${REGS[$rate_i]}"
-MIG2="${NAMES[$util_i]}"; REG2="${REGS[$util_i]}"
+MIG1="${REGION_1}-mig"; REG1="${REGION_1}"
+MIG2="${REGION_2}-mig"; REG2="${REGION_2}"
 info "RATE: ${MIG1} @ ${REG1}"
 info "UTIL: ${MIG2} @ ${REG2}"
+
+gcloud compute instance-groups managed describe "${MIG1}" --region="${REG1}" >/dev/null \
+  || fail "Missing ${MIG1} in ${REG1} — complete task 2 first"
+gcloud compute instance-groups managed describe "${MIG2}" --region="${REG2}" >/dev/null \
+  || fail "Missing ${MIG2} in ${REG2} — complete task 2 first"
 
 for pair in "${MIG1}:${REG1}" "${MIG2}:${REG2}"; do
   ig="${pair%%:*}"; reg="${pair##*:}"
