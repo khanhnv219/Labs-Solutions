@@ -36,38 +36,30 @@ RANDOM_BG_COLOR=${BG_COLORS[$RANDOM % ${#BG_COLORS[@]}]}
 
 echo "${RANDOM_BG_COLOR}${RANDOM_TEXT_COLOR}${BOLD}Starting Execution${RESET}"
 
-# Step 1: Get default zone & region
-echo "${BOLD}${BLUE}Getting default zone & region${RESET}"
-export ZONE_1=$(gcloud compute project-info describe \
---format="value(commonInstanceMetadata.items[google-compute-default-zone])")
-
-export REGION_1=$(gcloud compute project-info describe \
---format="value(commonInstanceMetadata.items[google-compute-default-region])")
-
-gcloud config set compute/zone $ZONE_1
-
-gcloud config set compute/region $REGION_1
-
-get_and_export_zones() {
-  echo
-  echo "${YELLOW}${BOLD}Please enter values for the following:${RESET}"
-
-  echo
-  read -p "$(echo -e "${CYAN}${BOLD}Enter ZONE_2 (e.g., us-central1-a): ${RESET}")" ZONE_2
-  export ZONE_2=$ZONE_2
-  REGION_2=$(echo "$ZONE_2" | sed 's/-[a-z]$//')
-  export REGION_2=$REGION_2
-
-  echo
-
-  read -p "$(echo -e "${CYAN}${BOLD}Enter ZONE_3 (e.g., us-central1-b): ${RESET}")" ZONE_3
-  export ZONE_3=$ZONE_3
-  REGION_3=$(echo "$ZONE_3" | sed 's/-[a-z]$//')
-  export REGION_3=$REGION_3
-  echo
+prompt_if_empty() {
+  local var_name="$1" label="$2" example="${3:-}"
+  local current="${!var_name:-}"
+  [ -n "${current}" ] && return 0
+  local suffix=""
+  [ -n "${example}" ] && suffix=" (e.g. ${example})"
+  read -r -p "${label}${suffix}: " current
+  [ -z "${current}" ] && { echo "${RED}Required: ${label}${RESET}"; exit 1; }
+  printf -v "${var_name}" '%s' "${current}"
+  export "${var_name}"
 }
 
-get_and_export_zones
+echo
+echo "${YELLOW}${BOLD}Enter zones from lab connection details (three subnets):${RESET}"
+prompt_if_empty ZONE_1 "${CYAN}${BOLD}ZONE (subnet 1 / us-test-01)${RESET}" "us-central1-a"
+prompt_if_empty ZONE_2 "${CYAN}${BOLD}ZONE_2 (subnet 2 / us-test-02)${RESET}" "europe-west1-b"
+prompt_if_empty ZONE_3 "${CYAN}${BOLD}ZONE_3 (subnet 3 / us-test-03)${RESET}" "asia-east1-a"
+
+export REGION_1=$(echo "${ZONE_1}" | sed 's/-[a-z]$//')
+export REGION_2=$(echo "${ZONE_2}" | sed 's/-[a-z]$//')
+export REGION_3=$(echo "${ZONE_3}" | sed 's/-[a-z]$//')
+
+gcloud config set compute/zone "${ZONE_1}" --quiet
+gcloud config set compute/region "${REGION_1}" --quiet
 
 # Step 2: Create VM us-test-01
 echo "${BOLD}${BLUE}Creating instance us-test-01${RESET}"
@@ -98,6 +90,7 @@ echo "${BOLD}${YELLOW}Creating instance us-test-04${RESET}"
 gcloud compute instances create us-test-04 \
 --subnet subnet-$REGION_1 \
 --zone $ZONE_1 \
+--machine-type=e2-standard-2 \
 --tags ssh,http
 
 # Step 6: Install tools on us-test-01
