@@ -1,15 +1,17 @@
-# Application Load Balancer with Cloud Armor || [GSP215](https://www.cloudskillsboost.google/focuses/1232?parent=catalog) ||
+# Configure an Application Load Balancer with Google Cloud Armor || [GSP215](https://www.skills.google/focuses/1232?parent=catalog) ||
 
 ## 🔑 Solution [here](https://youtu.be/Y7ssd5eBjHQ)
 
 ### ⚙️ Execute the Following Commands in Cloud Shell
 
 ```
-curl -LO raw.githubusercontent.com/khanhnv219/Labs-Solutions/refs/heads/main/Application%20Load%20Balancer%20with%20Cloud%20Armor/gsp215.sh
+# Optional: export REGION_1 REGION_2 ZONE from the lab panel
 
-sudo chmod +x *.sh
+curl -LO raw.githubusercontent.com/khanhnv219/Labs-Solutions/main/Configure%20an%20Application%20Load%20Balancer%20with%20Google%20Cloud%20Armor/gsp215.sh
 
-./*.sh
+sudo chmod +x gsp215.sh
+
+./gsp215.sh
 ```
 
 # 🎉 Woohoo! You Did It! 🎉
