@@ -1,15 +1,15 @@
-# Cloud Run Functions: Qwik Start || [GSP1089](https://www.cloudskillsboost.google/focuses/49757?parent=catalog) ||
+# Cloud Run Functions Qwik Start || [GSP1089](https://www.skills.google/focuses/49757?parent=catalog) ||
 
 ## 🔑 Solution [here](https://youtu.be/4m9uHdxE9vY)
 
 ### ⚙️ Execute the Following Commands in Cloud Shell
 
 ```
-curl -LO raw.githubusercontent.com/khanhnv219/Labs-Solutions/refs/heads/main/Cloud%20Run%20Functions%20Qwik%20Start/gsp1089.sh
+curl -LO raw.githubusercontent.com/khanhnv219/Labs-Solutions/main/Cloud%20Run%20Functions%20Qwik%20Start/gsp1089.sh
 
-sudo chmod +x *.sh
+sudo chmod +x gsp1089.sh
 
-./*.sh
+./gsp1089.sh
 ```
 
 # 🎉 Woohoo! You Did It! 🎉
