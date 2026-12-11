@@ -3,16 +3,16 @@
 ## Solution [here](https://youtu.be/4QDSScBKvwE)
 
 ### Run the following Commands in CloudShell
+
 ```
-export ZONE=
-```
-```
-curl -LO raw.githubusercontent.com/khanhnv219/Labs-Solutions/main/Managing%20Deployments%20Using%20Kubernetes%20Engine/gsp053.sh
+curl -LO https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/refs/heads/main/Managing%20Deployments%20Using%20Kubernetes%20Engine/gsp053.sh
 
 sudo chmod +x gsp053.sh
 
 ./gsp053.sh
 ```
+
+Covers **fortune-app** deployments (scale, rolling update, canary, blue-green). Prompts for **ZONE** (GKE cluster zone).
 
 ### Congratulations 🎉 for completing the Lab !
 

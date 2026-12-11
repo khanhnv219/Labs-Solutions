@@ -1,94 +1,95 @@
-BLACK=`tput setaf 0`
-RED=`tput setaf 1`
-GREEN=`tput setaf 2`
-YELLOW=`tput setaf 3`
-BLUE=`tput setaf 4`
-MAGENTA=`tput setaf 5`
-CYAN=`tput setaf 6`
-WHITE=`tput setaf 7`
+#!/bin/bash
+# GSP053 - Managing Deployments Using Kubernetes Engine
 
-BG_BLACK=`tput setab 0`
-BG_RED=`tput setab 1`
-BG_GREEN=`tput setab 2`
-BG_YELLOW=`tput setab 3`
-BG_BLUE=`tput setab 4`
-BG_MAGENTA=`tput setab 5`
-BG_CYAN=`tput setab 6`
-BG_WHITE=`tput setab 7`
+BLACK=$(tput setaf 0); RED=$(tput setaf 1); GREEN=$(tput setaf 2)
+YELLOW=$(tput setaf 3); CYAN=$(tput setaf 6); WHITE=$(tput setaf 7)
+BOLD=$(tput bold); RESET=$(tput sgr0)
 
-BOLD=`tput bold`
-RESET=`tput sgr0`
-#----------------------------------------------------start--------------------------------------------------#
+ok()   { echo "${GREEN}${BOLD}[OK]${RESET} $1"; }
+fail() { echo "${RED}${BOLD}[FAIL]${RESET} $1"; exit 1; }
+info() { echo "${CYAN}[..]${RESET} $1"; }
 
-echo "${YELLOW}${BOLD}Starting${RESET}" "${GREEN}${BOLD}Execution${RESET}"
+prompt_if_empty() {
+  local var_name="$1" label="$2" example="${3:-}"
+  local current="${!var_name:-}"
+  [ -n "${current}" ] && return 0
+  local suffix=""
+  [ -n "${example}" ] && suffix=" (e.g. ${example})"
+  read -r -p "${label}${suffix}: " current
+  [ -z "${current}" ] && fail "Required: ${label}"
+  printf -v "${var_name}" '%s' "${current}"
+  export "${var_name}"
+}
 
-gcloud config set compute/zone $ZONE
+echo "${YELLOW}${BOLD}Starting${RESET}" "${GREEN}${BOLD}GSP053${RESET}"
 
-gsutil -m cp -r gs://spls/gsp053/orchestrate-with-kubernetes .
+echo
+echo "${YELLOW}${BOLD}Enter value from lab connection details:${RESET}"
+prompt_if_empty ZONE "${CYAN}${BOLD}ZONE (GKE cluster)${RESET}" "us-central1-a"
 
-cd orchestrate-with-kubernetes/kubernetes
+gcloud config set compute/zone "${ZONE}" --quiet
+info "ZONE=${ZONE}"
 
-gcloud container clusters create bootcamp \
-  --machine-type e2-small \
-  --num-nodes 3 \
-  --scopes "https://www.googleapis.com/auth/projecthosting,storage-rw"
+rm -rf kubernetes
+gcloud storage cp -r gs://spls/gsp053/kubernetes . || fail "download kubernetes manifests"
+cd kubernetes || fail "cd kubernetes"
 
-sed -i 's/image: "kelseyhightower\/auth:2.0.0"/image: "kelseyhightower\/auth:1.0.0"/' deployments/auth.yaml
+if ! gcloud container clusters describe bootcamp --zone="${ZONE}" >/dev/null 2>&1; then
+  gcloud container clusters create bootcamp \
+    --zone="${ZONE}" \
+    --machine-type=e2-small \
+    --num-nodes=3 \
+    --scopes="https://www.googleapis.com/auth/projecthosting,storage-rw" \
+    && ok "cluster bootcamp" || fail "cluster create"
+else
+  info "cluster bootcamp exists"
+fi
 
-kubectl create -f deployments/auth.yaml
+gcloud container clusters get-credentials bootcamp --zone="${ZONE}" --quiet
 
-kubectl get deployments
+kubectl create -f deployments/fortune-app-blue.yaml 2>/dev/null || kubectl apply -f deployments/fortune-app-blue.yaml
+kubectl create -f services/fortune-app.yaml 2>/dev/null || kubectl apply -f services/fortune-app.yaml
 
-kubectl get pods
+info "Waiting for fortune-app LoadBalancer IP..."
+for _ in $(seq 1 36); do
+  SVC_IP=$(kubectl get svc fortune-app -o jsonpath='{.status.loadBalancer.ingress[0].ip}' 2>/dev/null || true)
+  [ -n "${SVC_IP}" ] && break
+  sleep 10
+done
 
-kubectl create -f services/auth.yaml
+kubectl get deployments,replicasets,pods,svc/fortune-app
+[ -n "${SVC_IP:-}" ] && curl -s "http://${SVC_IP}/version" && echo
 
-kubectl create -f deployments/hello.yaml
-
-kubectl create -f services/hello.yaml
-
-kubectl create secret generic tls-certs --from-file tls/
-
-kubectl create configmap nginx-frontend-conf --from-file=nginx/frontend.conf
-
-kubectl create -f deployments/frontend.yaml
-
-kubectl create -f services/frontend.yaml
-
-kubectl get services frontend
-
+kubectl scale deployment fortune-app-blue --replicas=5
+sleep 15
+kubectl get pods | grep fortune-app-blue | wc -l
+kubectl scale deployment fortune-app-blue --replicas=3
 sleep 10
+kubectl get pods | grep fortune-app-blue | wc -l
 
-kubectl scale deployment hello --replicas=5
+kubectl set image deployment/fortune-app-blue \
+  fortune-app=us-central1-docker.pkg.dev/qwiklabs-resources/spl-lab-apps/fortune-service:2.0.0
+kubectl set env deployment/fortune-app-blue APP_VERSION=2.0.0 2>/dev/null || true
+sleep 25
+kubectl rollout history deployment/fortune-app-blue
 
-kubectl get pods | grep hello- | wc -l
+kubectl rollout pause deployment/fortune-app-blue
+kubectl rollout resume deployment/fortune-app-blue
+kubectl rollout status deployment/fortune-app-blue --timeout=300s
+kubectl rollout undo deployment/fortune-app-blue
+kubectl rollout status deployment/fortune-app-blue --timeout=300s
 
-kubectl scale deployment hello --replicas=3
+kubectl create -f deployments/fortune-app-canary.yaml 2>/dev/null || kubectl apply -f deployments/fortune-app-canary.yaml
 
-kubectl get pods | grep hello- | wc -l
+kubectl apply -f services/fortune-app-blue-service.yaml
+kubectl create -f deployments/fortune-app-green.yaml 2>/dev/null || kubectl apply -f deployments/fortune-app-green.yaml
+sleep 20
+kubectl apply -f services/fortune-app-green-service.yaml
+sleep 10
+kubectl apply -f services/fortune-app-blue-service.yaml
 
-sed -i 's/image: "kelseyhightower\/auth:1.0.0"/image: "kelseyhightower\/auth:2.0.0"/' deployments/hello.yaml
+[ -n "${SVC_IP:-}" ] && curl -s "http://${SVC_IP}/version" && echo
 
-kubectl get replicaset
-
-kubectl rollout history deployment/hello
-
-kubectl get pods -o jsonpath --template='{range .items[*]}{.metadata.name}{"\t"}{"\t"}{.spec.containers[0].image}{"\n"}{end}'
-
-kubectl rollout resume deployment/hello
-
-kubectl rollout status deployment/hello
-
-kubectl rollout undo deployment/hello
-
-kubectl rollout history deployment/hello
-
-kubectl get pods -o jsonpath --template='{range .items[*]}{.metadata.name}{"\t"}{"\t"}{.spec.containers[0].image}{"\n"}{end}'
-
-kubectl create -f deployments/hello-canary.yaml
-
-kubectl get deployments
+ok "fortune-app lab steps complete"
 
 echo "${RED}${BOLD}Congratulations${RESET}" "${WHITE}${BOLD}for${RESET}" "${GREEN}${BOLD}Completing the Lab !!!${RESET}"
-
-#-----------------------------------------------------end----------------------------------------------------------#
