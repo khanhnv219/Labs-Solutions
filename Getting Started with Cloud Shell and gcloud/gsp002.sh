@@ -1,41 +1,58 @@
-BLACK=`tput setaf 0`
-RED=`tput setaf 1`
-GREEN=`tput setaf 2`
-YELLOW=`tput setaf 3`
-BLUE=`tput setaf 4`
-MAGENTA=`tput setaf 5`
-CYAN=`tput setaf 6`
-WHITE=`tput setaf 7`
+#!/bin/bash
+# GSP002 - Getting Started with Cloud Shell and gcloud
 
-BG_BLACK=`tput setab 0`
-BG_RED=`tput setab 1`
-BG_GREEN=`tput setab 2`
-BG_YELLOW=`tput setab 3`
-BG_BLUE=`tput setab 4`
-BG_MAGENTA=`tput setab 5`
-BG_CYAN=`tput setab 6`
-BG_WHITE=`tput setab 7`
+BLACK=$(tput setaf 0); RED=$(tput setaf 1); GREEN=$(tput setaf 2)
+YELLOW=$(tput setaf 3); CYAN=$(tput setaf 6); WHITE=$(tput setaf 7)
+BOLD=$(tput bold); RESET=$(tput sgr0)
 
-BOLD=`tput bold`
-RESET=`tput sgr0`
-#----------------------------------------------------start--------------------------------------------------#
+ok()   { echo "${GREEN}${BOLD}[OK]${RESET} $1"; }
+info() { echo "${CYAN}[..]${RESET} $1"; }
 
-echo "${YELLOW}${BOLD}Starting${RESET}" "${GREEN}${BOLD}Execution${RESET}"
+echo "${YELLOW}${BOLD}Starting${RESET}" "${GREEN}${BOLD}GSP002${RESET}"
 
-export REGION="${ZONE%-*}"
+export PROJECT_ID=$(gcloud config get-value project 2>/dev/null)
+export ZONE="${ZONE:-$(gcloud config get-value compute/zone 2>/dev/null)}"
+if [ -z "${ZONE}" ] || [ "${ZONE}" = "(unset)" ]; then
+  export ZONE=$(gcloud compute project-info describe \
+    --format="value(commonInstanceMetadata.items[google-compute-default-zone])" 2>/dev/null)
+fi
+export REGION="${REGION:-${ZONE%-*}}"
 
-gcloud config set compute/region $REGION
+gcloud config set compute/region "${REGION}" --quiet
+gcloud config set compute/zone "${ZONE}" --quiet
+info "PROJECT_ID=${PROJECT_ID} ZONE=${ZONE} REGION=${REGION}"
 
-gcloud config set compute/zone $ZONE
+if gcloud compute instances describe gcelab2 --zone="${ZONE}" >/dev/null 2>&1; then
+  info "gcelab2 already exists"
+else
+  gcloud compute instances create gcelab2 \
+    --machine-type=e2-medium \
+    --zone="${ZONE}" \
+    && ok "created gcelab2" || exit 1
+fi
 
-export PROJECT_ID=$(gcloud config get-value project)
+gcloud compute instances add-tags gcelab2 \
+  --zone="${ZONE}" --tags=http-server,https-server --quiet
 
-gcloud compute instances create gcelab2 --machine-type e2-medium --zone $ZONE
+info "Installing nginx on gcelab2..."
+gcloud compute ssh gcelab2 --zone="${ZONE}" --quiet \
+  --command="sudo apt-get update -qq && sudo apt-get install -y nginx -qq" \
+  && ok "nginx installed" || true
 
-gcloud compute instances add-tags gcelab2 --tags http-server,https-server
+if gcloud compute firewall-rules describe default-allow-http >/dev/null 2>&1; then
+  info "default-allow-http exists"
+else
+  gcloud compute firewall-rules create default-allow-http \
+    --direction=INGRESS --priority=1000 --network=default \
+    --action=ALLOW --rules=tcp:80 \
+    --source-ranges=0.0.0.0/0 --target-tags=http-server \
+    && ok "default-allow-http" || exit 1
+fi
 
-gcloud compute firewall-rules create default-allow-http --direction=INGRESS --priority=1000 --network=default --action=ALLOW --rules=tcp:80 --source-ranges=0.0.0.0/0 --target-tags=http-server
+EXTERNAL_IP=$(gcloud compute instances list --filter="name:gcelab2" \
+  --format='value(EXTERNAL_IP)' 2>/dev/null || true)
+if [ -n "${EXTERNAL_IP}" ]; then
+  curl -s --max-time 15 "http://${EXTERNAL_IP}/" | head -c 200 && echo
+fi
 
 echo "${RED}${BOLD}Congratulations${RESET}" "${WHITE}${BOLD}for${RESET}" "${GREEN}${BOLD}Completing the Lab !!!${RESET}"
-
-#-----------------------------------------------------end----------------------------------------------------------#
