@@ -4,7 +4,7 @@
 # is done separately - see the .md guide in this folder.
 # Variables are asked with read -p at runtime; nothing to edit beforehand.
 set -euo pipefail
-echo "gsp517.sh version: fix3-2026-12-11 (Streamlit CORS/XSRF off for Cloud Shell Web Preview)"
+echo "gsp517.sh version: fix4-2026-12-11 (checker-friendly exec-form Dockerfile ENTRYPOINT chef.py)"
 # Never exit silently: report the failing line/command.
 trap 'echo "ERROR: script stopped at line $LINENO: $BASH_COMMAND (exit $?)" >&2' ERR
 
@@ -138,13 +138,17 @@ if ! gcloud artifacts repositories describe "$AR_REPO" --location="$REGION" >/de
     --location="$REGION" --repository-format=Docker || \
     gcloud artifacts repositories describe "$AR_REPO" --location="$REGION" >/dev/null
 fi
-gcloud builds submit --tag "$REGION-docker.pkg.dev/$PROJECT_ID/$AR_REPO/$SERVICE_NAME"
+echo "Dockerfile being built:"
+cat Dockerfile
+# Always rebuild+push (even if repo/image already exist) so the image in
+# Artifact Registry matches the current checker-friendly Dockerfile.
+gcloud builds submit --tag "$REGION-docker.pkg.dev/$PROJECT_ID/$AR_REPO/$SERVICE_NAME:latest"
 echo ">>> Check my progress: Task 4 (Dockerfile / Artifact Registry) <<<"
 
 echo "Task 5: deploying to Cloud Run..."
 gcloud run deploy "$SERVICE_NAME" \
   --port=8080 \
-  --image="$REGION-docker.pkg.dev/$PROJECT_ID/$AR_REPO/$SERVICE_NAME" \
+  --image="$REGION-docker.pkg.dev/$PROJECT_ID/$AR_REPO/$SERVICE_NAME:latest" \
   --allow-unauthenticated \
   --region="$REGION" \
   --platform=managed \
