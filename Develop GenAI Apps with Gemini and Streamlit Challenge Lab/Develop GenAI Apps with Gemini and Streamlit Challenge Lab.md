@@ -38,3 +38,21 @@ localhost:8080), Task 4 (image pushed to Artifact Registry
 `chef-repo`) and Task 5 (Cloud Run service `chef-streamlit-app`).
 Open the printed Cloud Run URL and generate a recipe once before the
 final check.
+
+## Task 3 manual test (if you run the app yourself)
+
+Do **NOT** run `python3 chef.py`: that is Streamlit bare mode, it prints
+`missing ScriptRunContext!` warnings and exits immediately. Run it with
+`streamlit run`, and in Cloud Shell the CORS/XSRF flags are required -
+Web Preview proxies port 8080 from a `*.cloudshell.dev` origin, otherwise
+Streamlit logs `Rejecting WebSocket connection with disallowed Origin or
+Host header` and the page never loads:
+
+```
+export GCP_PROJECT=<PROJECT_ID>
+export GCP_REGION=<REGION>
+streamlit run chef.py --server.port=8080 --server.address=0.0.0.0 --server.headless=true --server.enableCORS=false --server.enableXsrfProtection=false
+```
+
+Then **Web Preview > Preview on port 8080**, generate a recipe once,
+back in the terminal press **Ctrl+C**, and **Check my progress** Task 3.

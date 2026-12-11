@@ -9,4 +9,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY chef.py ./
 
-ENTRYPOINT ["streamlit", "run", "chef.py", "--server.port=8080", "--server.address=0.0.0.0", "--server.headless=true", "--browser.gatherUsageStats=false"]
+# Shell form so Cloud Run $PORT is honoured (defaults to 8080).
+# CORS/XSRF off: Cloud Run / Web Preview proxy origins otherwise get
+# "Rejecting WebSocket connection with disallowed Origin or Host header".
+ENTRYPOINT ["sh", "-c", "exec streamlit run chef.py --server.port=${PORT:-8080} --server.address=0.0.0.0 --server.headless=true --server.enableCORS=false --server.enableXsrfProtection=false --browser.gatherUsageStats=false"]

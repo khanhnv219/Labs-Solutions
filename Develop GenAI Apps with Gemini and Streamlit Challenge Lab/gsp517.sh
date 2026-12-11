@@ -4,7 +4,7 @@
 # is done separately - see the .md guide in this folder.
 # Variables are asked with read -p at runtime; nothing to edit beforehand.
 set -euo pipefail
-echo "gsp517.sh version: fix2-2026-12-11 (Checking APIs, no generative-ai clone)"
+echo "gsp517.sh version: fix3-2026-12-11 (Streamlit CORS/XSRF off for Cloud Shell Web Preview)"
 # Never exit silently: report the failing line/command.
 trap 'echo "ERROR: script stopped at line $LINENO: $BASH_COMMAND (exit $?)" >&2' ERR
 
@@ -105,16 +105,21 @@ echo "pip install done."
 # Re-runs: stop a Streamlit left over from a previous run so port 8080 is free.
 pkill -f "streamlit run chef.py" 2>/dev/null || true
 sleep 1
+# Cloud Shell Web Preview proxies port 8080 from a *.cloudshell.dev origin,
+# so Streamlit rejects the WebSocket ("disallowed Origin or Host header")
+# unless CORS/XSRF checks are off. Do NOT run `python3 chef.py` either:
+# that is bare mode (missing ScriptRunContext warnings) and exits at once.
 nohup streamlit run chef.py \
-  --browser.serverAddress=localhost \
+  --server.port=8080 \
+  --server.address=0.0.0.0 \
+  --server.headless=true \
   --server.enableCORS=false \
-  --server.enableXsrfProtection=false \
-  --server.port 8080 > streamlit.log 2>&1 &
+  --server.enableXsrfProtection=false > streamlit.log 2>&1 &
 STREAMLIT_OK=""
 for i in $(seq 1 30); do
   if curl -fsS http://localhost:8080 >/dev/null 2>&1; then
     STREAMLIT_OK=1
-    echo "Streamlit is responding on http://localhost:8080 (Web Preview port 8080)"
+    echo "Streamlit is responding on http://localhost:8080 - open Web Preview > Preview on port 8080 to test it"
     break
   fi
   sleep 2
