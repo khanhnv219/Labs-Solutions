@@ -1,205 +1,272 @@
-clear
-
 #!/bin/bash
-# Define color variables
+# GSP340 - Build a Data Warehouse with BigQuery: Challenge Lab
+# Marker: fix2-2026-12-12
+#
+# Rewritten for the lab version in the user's session (verified from the
+# user's lab screenshots, 12 Dec 2026):
+#   Task 1: Create dataset `covid` + table `oxford_policy_tracker`
+#           PARTITION BY date, partition_expiration_days = <number in YOUR
+#           Task 1 text> (randomised per instance: 90/360/720/1080/2175...),
+#           schema + data from
+#           bigquery-public-data.covid19_govt_response.oxford_policy_tracker
+#           excluding GBR, BRA, CAN, USA.
+#   Task 2: Create `covid_data.country_area_data` with the schema of
+#           bigquery-public-data.census_bureau_international.country_names_area,
+#           then populate it from that table.
+#   Task 3: Create `covid_data.mobility_data` with the schema of
+#           bigquery-public-data.covid19_google_mobility.mobility_report,
+#           then populate it from that table.
+#   Task 4: DELETE rows from `covid_data.oxford_policy_tracker_by_countries`
+#           WHERE population IS NULL, then WHERE country_area IS NULL.
+#
+# Prompt rule (12 Dec 2026): fixed lab values (dataset/table names, public
+# dataset names) are hardcoded below, NOT prompted. Project ID is
+# auto-detected from gcloud config, NOT prompted. The ONLY prompt is the
+# partition expiration days, which is randomised per lab instance and cannot
+# be detected - copy the number from your Task 1 text.
+#
+# Flow: runs straight through Tasks 1-4 with NO pauses. No pause is needed:
+# Task 4 deletes rows only in the pre-created
+# covid_data.oxford_policy_tracker_by_countries, a different table from
+# Task 1's covid.oxford_policy_tracker, and Tasks 2-3 tables are untouched,
+# so no earlier check is blocked. Check all 4 tasks after the script ends
+# (Task 1 promptly - its partitions carry an expiration).
+#
+# Re-runnable / idempotent: CREATE OR REPLACE + INSERT; safe to run again.
+# Leftover tables from the old fix1 script (e.g. covid_data.pop_data_2019)
+# are harmless - the checker looks at the tables above - and are left alone.
 
-BLACK=`tput setaf 0`
-RED=`tput setaf 1`
-GREEN=`tput setaf 2`
-YELLOW=`tput setaf 3`
-BLUE=`tput setaf 4`
-MAGENTA=`tput setaf 5`
-CYAN=`tput setaf 6`
-WHITE=`tput setaf 7`
+set -euo pipefail
 
-BG_BLACK=`tput setab 0`
-BG_RED=`tput setab 1`
-BG_GREEN=`tput setab 2`
-BG_YELLOW=`tput setab 3`
-BG_BLUE=`tput setab 4`
-BG_MAGENTA=`tput setab 5`
-BG_CYAN=`tput setab 6`
-BG_WHITE=`tput setab 7`
+echo "=== GSP340 fix2-2026-12-12 ==="
 
-BOLD=`tput bold`
-RESET=`tput sgr0`
+err_trap() {
+  local rc=$?
+  echo "ERROR: command failed (exit $rc) near line ${BASH_LINENO[0]}: ${BASH_COMMAND}" >&2
+  echo "Fix the cause above, then re-run ./gsp340.sh (idempotent)." >&2
+  exit "$rc"
+}
+trap err_trap ERR
 
-# Array of color codes excluding black and white
-TEXT_COLORS=($RED $GREEN $YELLOW $BLUE $MAGENTA $CYAN)
-BG_COLORS=($BG_RED $BG_GREEN $BG_YELLOW $BG_BLUE $BG_MAGENTA $BG_CYAN)
+# ---------- fixed lab values (from lab text; not prompted) ----------
+DS1="covid"
+T1="oxford_policy_tracker"
+PRE_DS="covid_data"
+T4_TABLE="oxford_policy_tracker_by_countries"
+SRC_OXFORD="bigquery-public-data.covid19_govt_response.oxford_policy_tracker"
+SRC_CENSUS="bigquery-public-data.census_bureau_international.country_names_area"
+SRC_MOBILITY="bigquery-public-data.covid19_google_mobility.mobility_report"
 
-# Pick random colors
-RANDOM_TEXT_COLOR=${TEXT_COLORS[$RANDOM % ${#TEXT_COLORS[@]}]}
-RANDOM_BG_COLOR=${BG_COLORS[$RANDOM % ${#BG_COLORS[@]}]}
+# ---------- project: auto-detect, do not prompt ----------
+PROJECT_ID="$(gcloud config get-value project 2>/dev/null || true)"
+if [ -z "$PROJECT_ID" ] || [ "$PROJECT_ID" = "(unset)" ]; then
+  PROJECT_ID="${GOOGLE_CLOUD_PROJECT:-${DEVSHELL_PROJECT_ID:-}}"
+fi
+if [ -z "$PROJECT_ID" ]; then
+  read -p "Project ID (auto-detect failed, enter it): " PROJECT_ID
+fi
+if [ -z "$PROJECT_ID" ]; then echo "ERROR: Project ID is required." >&2; exit 1; fi
+echo "Project ID (auto-detected): $PROJECT_ID"
+gcloud config set project "$PROJECT_ID" >/dev/null 2>&1 || true
 
-#----------------------------------------------------start--------------------------------------------------#
+command -v bq >/dev/null 2>&1 || { echo "ERROR: bq CLI not found in this shell." >&2; exit 1; }
+echo "bq CLI: $(command -v bq)"
 
-echo "${RANDOM_BG_COLOR}${RANDOM_TEXT_COLOR}${BOLD}Starting Execution${RESET}"
+# ---------- the only prompt: randomised partition expiration days ----------
+echo "Task 1 partition expiration days is randomised per lab instance."
+echo "Copy the exact number from YOUR Task 1 text (e.g. 2175)."
+EXPIRY_DAYS=""
+while [ -z "$EXPIRY_DAYS" ]; do
+  read -p "Partition expiration days from your Task 1 text: " EXPIRY_DAYS
+  case "$EXPIRY_DAYS" in
+    ""|*[!0-9]*) echo "Please enter a positive integer (digits only)."; EXPIRY_DAYS="" ;;
+  esac
+done
+echo "Using partition_expiration_days=$EXPIRY_DAYS"
 
-# Step 2: Creating BigQuery Schema and Tables
-echo "${BLUE}${BOLD}Creating BigQuery Schema and Tables...${RESET}"
-bq query --use_legacy_sql=false \
+# ---------- helpers ----------
+# LOCATION is set after the covid_data dataset location is detected.
+LOCATION="US"
+
+bq_query() {
+  # $1 = SQL. Dry-run first (validates syntax + table/column existence),
+  # then execute. Prints the SQL so failures are diagnosable.
+  local sql="$1"
+  echo "--- SQL ---"
+  echo "$sql"
+  bq query --use_legacy_sql=false --location="$LOCATION" --project_id="$PROJECT_ID" --dry_run "$sql" >/dev/null
+  echo "--- dry-run OK, executing ---"
+  bq query --use_legacy_sql=false --location="$LOCATION" --project_id="$PROJECT_ID" "$sql"
+}
+
+bq_scalar() {
+  # $1 = SQL returning one row/one column; echoes the value (empty on failure)
+  local out
+  out="$(bq query --use_legacy_sql=false --location="$LOCATION" --project_id="$PROJECT_ID" --format=csv "$1" 2>/dev/null | tail -n 1)" || out=""
+  echo "$out"
+}
+
+dataset_exists() { bq show --project_id="$PROJECT_ID" "$1" >/dev/null 2>&1; }
+table_exists()   { bq show --project_id="$PROJECT_ID" "$1.$2" >/dev/null 2>&1; }
+
+wait_for() {
+  # $1 = description, rest = check command. Polls up to 600s with progress.
+  local desc="$1"; shift
+  local waited=0
+  until "$@" >/dev/null 2>&1; do
+    if [ "$waited" -ge 600 ]; then
+      echo "ERROR: $desc still not visible after 600s. Lab resources may still be provisioning - wait, refresh BigQuery, then re-run ./gsp340.sh." >&2
+      exit 1
+    fi
+    echo "  $desc not visible yet (${waited}s elapsed) - provisioning, retrying in 15s..."
+    sleep 15; waited=$((waited+15))
+  done
+  echo "$desc is ready."
+}
+
+# ---------- API check-first (warn-and-continue) ----------
+echo "--- Checking BigQuery API ---"
+if gcloud services list --enabled --project="$PROJECT_ID" --format='value(config.name)' 2>/dev/null | grep -qx "bigquery.googleapis.com"; then
+  echo "bigquery.googleapis.com already enabled."
+else
+  echo "bigquery.googleapis.com not listed as enabled; trying to enable (warn-and-continue on failure)..."
+  gcloud services enable bigquery.googleapis.com --project="$PROJECT_ID" \
+    || echo "WARNING: could not enable API (serviceusage.services.enable may be denied). Continuing - it is normally pre-enabled in this lab."
+fi
+
+# ---------- wait for pre-created covid_data, detect its location ----------
+echo "--- Waiting for pre-created dataset '$PRE_DS' ---"
+wait_for "dataset $PRE_DS" dataset_exists "$PRE_DS"
+
+DS_LOCATION="$(bq show --format=json --project_id="$PROJECT_ID" "$PRE_DS" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("location","US"))' 2>/dev/null || echo "US")"
+LOCATION="${DS_LOCATION:-US}"
+echo "Dataset $PRE_DS location: $LOCATION (all queries run in this location)"
+
+# ---------- Task 1: partitioned oxford_policy_tracker ----------
+echo "=== Task 1: create $DS1.$T1 partitioned by date, partition_expiration_days=$EXPIRY_DAYS, excluding GBR/BRA/CAN/USA ==="
+bq_query "
+CREATE SCHEMA IF NOT EXISTS \`$PROJECT_ID.$DS1\`
+OPTIONS(location='$LOCATION');
 "
--- Create the dataset if it does not exist
-CREATE SCHEMA IF NOT EXISTS covid
-OPTIONS(
-    description='Dataset for COVID-19 Government Response data'
-);
-
--- Create the table with schema from the source table
-CREATE OR REPLACE TABLE covid.oxford_policy_tracker
+# Step 1 (lab wording): create the table with the source schema, partitioned.
+bq_query "
+CREATE OR REPLACE TABLE \`$PROJECT_ID.$DS1.$T1\`
 PARTITION BY date
 OPTIONS(
-    partition_expiration_days=1445,
-    description='Oxford Policy Tracker table in the COVID-19 dataset with an expiry time of 1445 days.'
-) AS
-SELECT
-    *
-FROM
-    \`bigquery-public-data.covid19_govt_response.oxford_policy_tracker\`
-WHERE
-    alpha_3_code NOT IN ('GBR', 'BRA', 'CAN', 'USA');
-"
-
-bq query --use_legacy_sql=false \
-"
--- Create the dataset if it does not exist
-CREATE SCHEMA IF NOT EXISTS covid_data
-OPTIONS(
-    description='Dataset for country area data from Census Bureau International public dataset'
-);
-
--- Create the table with the schema from the source table
-CREATE OR REPLACE TABLE covid_data.country_area_data
+  partition_expiration_days=$EXPIRY_DAYS,
+  description='oxford_policy_tracker table from the COVID 19 Government Response public dataset, partitioned by date with partition expiration $EXPIRY_DAYS days.'
+)
 AS
-SELECT
-    *
-FROM
-    \`bigquery-public-data.census_bureau_international.country_names_area\`;
+SELECT *
+FROM \`$SRC_OXFORD\`
+WHERE FALSE;
 "
-
-bq query --use_legacy_sql=false \
+# Step 2 (lab wording): populate, excluding GBR/BRA/CAN/USA.
+bq_query "
+INSERT INTO \`$PROJECT_ID.$DS1.$T1\`
+SELECT *
+FROM \`$SRC_OXFORD\`
+WHERE alpha_3_code NOT IN ('GBR','BRA','CAN','USA');
 "
--- Create the dataset if it does not exist
-CREATE SCHEMA IF NOT EXISTS covid_data
-OPTIONS(
-    description='Dataset for COVID-19 related mobility data'
-);
+T1_ROWS="$(bq_scalar "SELECT COUNT(*) FROM \`$PROJECT_ID.$DS1.$T1\`")"
+T1_EXCLUDED="$(bq_scalar "SELECT COUNT(*) FROM \`$PROJECT_ID.$DS1.$T1\` WHERE alpha_3_code IN ('GBR','BRA','CAN','USA')")"
+T1_EXPIRY_MS="$(bq show --format=json --project_id="$PROJECT_ID" "$DS1.$T1" 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("timePartitioning",{}).get("expirationMs",""))' 2>/dev/null || echo "")"
+echo "Task 1 verify: rows=$T1_ROWS, excluded-country rows remaining=$T1_EXCLUDED (expect 0), partition expirationMs=$T1_EXPIRY_MS (expect $((EXPIRY_DAYS*86400000)))"
+if [ "${T1_EXCLUDED:-x}" != "0" ]; then
+  echo "WARNING: excluded-country rows still present or count query failed - inspect $DS1.$T1 before checking Task 1."
+fi
+echo ">>> Task 1 done (check it promptly after the script ends - partitions expire) <<<"
 
--- Create the table with the schema from the source table
-CREATE OR REPLACE TABLE covid_data.mobility_data
+# ---------- Task 2: country_area_data from Census ----------
+echo "=== Task 2: create $PRE_DS.country_area_data from $SRC_CENSUS ==="
+bq_query "
+CREATE OR REPLACE TABLE \`$PROJECT_ID.$PRE_DS.country_area_data\`
 AS
-SELECT
-    *
-FROM
-    \`bigquery-public-data.covid19_google_mobility.mobility_report\`;
+SELECT *
+FROM \`$SRC_CENSUS\`
+WHERE FALSE;
 "
+bq_query "
+INSERT INTO \`$PROJECT_ID.$PRE_DS.country_area_data\`
+SELECT *
+FROM \`$SRC_CENSUS\`;
+"
+T2_SRC="$(bq_scalar "SELECT COUNT(*) FROM \`$SRC_CENSUS\`")"
+T2_DST="$(bq_scalar "SELECT COUNT(*) FROM \`$PROJECT_ID.$PRE_DS.country_area_data\`")"
+echo "Task 2 verify: source rows=$T2_SRC, country_area_data rows=$T2_DST"
+if [ -n "$T2_SRC" ] && [ "$T2_SRC" != "$T2_DST" ]; then
+  echo "WARNING: row counts differ - re-run the script or inspect $PRE_DS.country_area_data before checking Task 2."
+fi
+echo ">>> Task 2 done <<<"
 
-# Step 3: Cleaning Data
-echo "${MAGENTA}${BOLD}Cleaning Data in BigQuery Tables...${RESET}"
-bq query --use_legacy_sql=false \
+# ---------- Task 3: mobility_data from Google COVID19 Mobility ----------
+echo "=== Task 3: create $PRE_DS.mobility_data from $SRC_MOBILITY ==="
+bq_query "
+CREATE OR REPLACE TABLE \`$PROJECT_ID.$PRE_DS.mobility_data\`
+AS
+SELECT *
+FROM \`$SRC_MOBILITY\`
+WHERE FALSE;
 "
-DELETE FROM covid_data.oxford_policy_tracker_by_countries
+bq_query "
+INSERT INTO \`$PROJECT_ID.$PRE_DS.mobility_data\`
+SELECT *
+FROM \`$SRC_MOBILITY\`;
+"
+T3_SRC="$(bq_scalar "SELECT COUNT(*) FROM \`$SRC_MOBILITY\`")"
+T3_DST="$(bq_scalar "SELECT COUNT(*) FROM \`$PROJECT_ID.$PRE_DS.mobility_data\`")"
+echo "Task 3 verify: source rows=$T3_SRC, mobility_data rows=$T3_DST"
+if [ -n "$T3_SRC" ] && [ "$T3_SRC" != "$T3_DST" ]; then
+  echo "WARNING: row counts differ - re-run the script or inspect $PRE_DS.mobility_data before checking Task 3."
+fi
+echo ">>> Task 3 done <<<"
+
+# ---------- Task 4: delete null population / country_area rows ----------
+echo "=== Task 4: delete null population/country_area rows from $PRE_DS.$T4_TABLE ==="
+wait_for "table $PRE_DS.$T4_TABLE" table_exists "$PRE_DS" "$T4_TABLE"
+
+# Verify the columns the lab names actually exist before deleting anything.
+T4_SCHEMA="$(bq show --format=json --project_id="$PROJECT_ID" "$PRE_DS.$T4_TABLE")"
+SCHEMA_JSON="$T4_SCHEMA" python3 - <<'PYEOF'
+import json, os, sys
+names = [f["name"] for f in json.loads(os.environ["SCHEMA_JSON"])["schema"]["fields"]]
+missing = [c for c in ("population", "country_area") if c not in names]
+if missing:
+    sys.exit(f"ERROR: columns {missing} not found in oxford_policy_tracker_by_countries; schema columns: {names}")
+print("Task 4 columns verified: population, country_area present.")
+PYEOF
+
+T4_BEFORE="$(bq_scalar "SELECT COUNT(*) FROM \`$PROJECT_ID.$PRE_DS.$T4_TABLE\`")"
+T4_POP_NULLS="$(bq_scalar "SELECT COUNT(*) FROM \`$PROJECT_ID.$PRE_DS.$T4_TABLE\` WHERE population IS NULL")"
+T4_AREA_NULLS="$(bq_scalar "SELECT COUNT(*) FROM \`$PROJECT_ID.$PRE_DS.$T4_TABLE\` WHERE country_area IS NULL")"
+echo "Task 4 before: rows=$T4_BEFORE, population NULLs=$T4_POP_NULLS, country_area NULLs=$T4_AREA_NULLS"
+
+bq_query "
+DELETE FROM \`$PROJECT_ID.$PRE_DS.$T4_TABLE\`
 WHERE population IS NULL;
 "
+T4_MID="$(bq_scalar "SELECT COUNT(*) FROM \`$PROJECT_ID.$PRE_DS.$T4_TABLE\`")"
+echo "Task 4 after population delete: rows=$T4_MID"
 
-bq query --use_legacy_sql=false \
-"
-DELETE FROM covid_data.oxford_policy_tracker_by_countries
+bq_query "
+DELETE FROM \`$PROJECT_ID.$PRE_DS.$T4_TABLE\`
 WHERE country_area IS NULL;
 "
+T4_AFTER="$(bq_scalar "SELECT COUNT(*) FROM \`$PROJECT_ID.$PRE_DS.$T4_TABLE\`")"
+T4_POP_NULLS_AFTER="$(bq_scalar "SELECT COUNT(*) FROM \`$PROJECT_ID.$PRE_DS.$T4_TABLE\` WHERE population IS NULL")"
+T4_AREA_NULLS_AFTER="$(bq_scalar "SELECT COUNT(*) FROM \`$PROJECT_ID.$PRE_DS.$T4_TABLE\` WHERE country_area IS NULL")"
+echo "Task 4 verify: rows $T4_BEFORE -> $T4_AFTER, population NULLs=$T4_POP_NULLS_AFTER (expect 0), country_area NULLs=$T4_AREA_NULLS_AFTER (expect 0)"
+if [ "${T4_POP_NULLS_AFTER:-x}" != "0" ] || [ "${T4_AREA_NULLS_AFTER:-x}" != "0" ]; then
+  echo "WARNING: null rows remain or count query failed - inspect $PRE_DS.$T4_TABLE before checking Task 4."
+fi
+echo ">>> Task 4 done <<<"
 
-echo
-
-# Function to display a random congratulatory message
-function random_congrats() {
-    MESSAGES=(
-        "${GREEN}Congratulations For Completing The Lab! Keep up the great work!${RESET}"
-        "${CYAN}Well done! Your hard work and effort have paid off!${RESET}"
-        "${YELLOW}Amazing job! You’ve successfully completed the lab!${RESET}"
-        "${BLUE}Outstanding! Your dedication has brought you success!${RESET}"
-        "${MAGENTA}Great work! You’re one step closer to mastering this!${RESET}"
-        "${RED}Fantastic effort! You’ve earned this achievement!${RESET}"
-        "${CYAN}Congratulations! Your persistence has paid off brilliantly!${RESET}"
-        "${GREEN}Bravo! You’ve completed the lab with flying colors!${RESET}"
-        "${YELLOW}Excellent job! Your commitment is inspiring!${RESET}"
-        "${BLUE}You did it! Keep striving for more successes like this!${RESET}"
-        "${MAGENTA}Kudos! Your hard work has turned into a great accomplishment!${RESET}"
-        "${RED}You’ve smashed it! Completing this lab shows your dedication!${RESET}"
-        "${CYAN}Impressive work! You’re making great strides!${RESET}"
-        "${GREEN}Well done! This is a big step towards mastering the topic!${RESET}"
-        "${YELLOW}You nailed it! Every step you took led you to success!${RESET}"
-        "${BLUE}Exceptional work! Keep this momentum going!${RESET}"
-        "${MAGENTA}Fantastic! You’ve achieved something great today!${RESET}"
-        "${RED}Incredible job! Your determination is truly inspiring!${RESET}"
-        "${CYAN}Well deserved! Your effort has truly paid off!${RESET}"
-        "${GREEN}You’ve got this! Every step was a success!${RESET}"
-        "${YELLOW}Nice work! Your focus and effort are shining through!${RESET}"
-        "${BLUE}Superb performance! You’re truly making progress!${RESET}"
-        "${MAGENTA}Top-notch! Your skill and dedication are paying off!${RESET}"
-        "${RED}Mission accomplished! This success is a reflection of your hard work!${RESET}"
-        "${CYAN}You crushed it! Keep pushing towards your goals!${RESET}"
-        "${GREEN}You did a great job! Stay motivated and keep learning!${RESET}"
-        "${YELLOW}Well executed! You’ve made excellent progress today!${RESET}"
-        "${BLUE}Remarkable! You’re on your way to becoming an expert!${RESET}"
-        "${MAGENTA}Keep it up! Your persistence is showing impressive results!${RESET}"
-        "${RED}This is just the beginning! Your hard work will take you far!${RESET}"
-        "${CYAN}Terrific work! Your efforts are paying off in a big way!${RESET}"
-        "${GREEN}You’ve made it! This achievement is a testament to your effort!${RESET}"
-        "${YELLOW}Excellent execution! You’re well on your way to mastering the subject!${RESET}"
-        "${BLUE}Wonderful job! Your hard work has definitely paid off!${RESET}"
-        "${MAGENTA}You’re amazing! Keep up the awesome work!${RESET}"
-        "${RED}What an achievement! Your perseverance is truly admirable!${RESET}"
-        "${CYAN}Incredible effort! This is a huge milestone for you!${RESET}"
-        "${GREEN}Awesome! You’ve done something incredible today!${RESET}"
-        "${YELLOW}Great job! Keep up the excellent work and aim higher!${RESET}"
-        "${BLUE}You’ve succeeded! Your dedication is your superpower!${RESET}"
-        "${MAGENTA}Congratulations! Your hard work has brought great results!${RESET}"
-        "${RED}Fantastic work! You’ve taken a huge leap forward today!${RESET}"
-        "${CYAN}You’re on fire! Keep up the great work!${RESET}"
-        "${GREEN}Well deserved! Your efforts have led to success!${RESET}"
-        "${YELLOW}Incredible! You’ve achieved something special!${RESET}"
-        "${BLUE}Outstanding performance! You’re truly excelling!${RESET}"
-        "${MAGENTA}Terrific achievement! Keep building on this success!${RESET}"
-        "${RED}Bravo! You’ve completed the lab with excellence!${RESET}"
-        "${CYAN}Superb job! You’ve shown remarkable focus and effort!${RESET}"
-        "${GREEN}Amazing work! You’re making impressive progress!${RESET}"
-        "${YELLOW}You nailed it again! Your consistency is paying off!${RESET}"
-        "${BLUE}Incredible dedication! Keep pushing forward!${RESET}"
-        "${MAGENTA}Excellent work! Your success today is well earned!${RESET}"
-        "${RED}You’ve made it! This is a well-deserved victory!${RESET}"
-        "${CYAN}Wonderful job! Your passion and hard work are shining through!${RESET}"
-        "${GREEN}You’ve done it! Keep up the hard work and success will follow!${RESET}"
-        "${YELLOW}Great execution! You’re truly mastering this!${RESET}"
-        "${BLUE}Impressive! This is just the beginning of your journey!${RESET}"
-        "${MAGENTA}You’ve achieved something great today! Keep it up!${RESET}"
-        "${RED}You’ve made remarkable progress! This is just the start!${RESET}"
-    )
-
-    RANDOM_INDEX=$((RANDOM % ${#MESSAGES[@]}))
-    echo -e "${BOLD}${MESSAGES[$RANDOM_INDEX]}"
-}
-
-# Display a random congratulatory message
-random_congrats
-
-echo -e "\n"  # Adding one blank line
-
-cd
-
-remove_files() {
-    # Loop through all files in the current directory
-    for file in *; do
-        # Check if the file name starts with "gsp", "arc", or "shell"
-        if [[ "$file" == gsp* || "$file" == arc* || "$file" == shell* ]]; then
-            # Check if it's a regular file (not a directory)
-            if [[ -f "$file" ]]; then
-                # Remove the file and echo the file name
-                rm "$file"
-                echo "File removed: $file"
-            fi
-        fi
-    done
-}
-
-remove_files
+# ---------- summary ----------
+echo ""
+echo "=== GSP340 fix2-2026-12-12 finished ==="
+echo "Now click 'Check my progress' for each task in the lab page:"
+echo "  Task 1: $DS1.$T1 partitioned by date, partition_expiration_days=$EXPIRY_DAYS, GBR/BRA/CAN/USA excluded (check promptly - partitions expire)"
+echo "  Task 2: $PRE_DS.country_area_data copied from $SRC_CENSUS"
+echo "  Task 3: $PRE_DS.mobility_data copied from $SRC_MOBILITY"
+echo "  Task 4: null population/country_area rows deleted from $PRE_DS.$T4_TABLE"
+echo "If a check fails, re-run ./gsp340.sh (idempotent) and check again; report the verify lines above."

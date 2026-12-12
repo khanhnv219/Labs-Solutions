@@ -1,213 +1,171 @@
-clear
-
 #!/bin/bash
-# Define color variables
+# GSP517 - Develop GenAI Apps with Gemini and Streamlit: Challenge Lab
+# Tasks 2-5, run in Cloud Shell. Task 1 (prompt notebook in Workbench)
+# is done separately - see the .md guide in this folder.
+# Variables are asked with read -p at runtime; nothing to edit beforehand.
+set -euo pipefail
+echo "gsp517.sh version: fix5-2026-12-11 (correct app dir generative-ai/gemini/sample-apps/gemini-streamlit-cloudrun)"
+# Never exit silently: report the failing line/command.
+trap 'echo "ERROR: script stopped at line $LINENO: $BASH_COMMAND (exit $?)" >&2' ERR
 
-BLACK=`tput setaf 0`
-RED=`tput setaf 1`
-GREEN=`tput setaf 2`
-YELLOW=`tput setaf 3`
-BLUE=`tput setaf 4`
-MAGENTA=`tput setaf 5`
-CYAN=`tput setaf 6`
-WHITE=`tput setaf 7`
+DEFAULT_PROJECT="${DEVSHELL_PROJECT_ID:-$(gcloud config get-value project 2>/dev/null || true)}"
+read -p "Project ID [${DEFAULT_PROJECT}]: " PROJECT_ID || true
+PROJECT_ID="${PROJECT_ID:-$DEFAULT_PROJECT}"
 
-BG_BLACK=`tput setab 0`
-BG_RED=`tput setab 1`
-BG_GREEN=`tput setab 2`
-BG_YELLOW=`tput setab 3`
-BG_BLUE=`tput setab 4`
-BG_MAGENTA=`tput setab 5`
-BG_CYAN=`tput setab 6`
-BG_WHITE=`tput setab 7`
+DEFAULT_REGION="$(gcloud compute project-info describe \
+  --format='value(commonInstanceMetadata.items[google-compute-default-region])' 2>/dev/null || true)"
+read -p "Region (lab region, e.g. us-central1) [${DEFAULT_REGION}]: " REGION || true
+REGION="${REGION:-$DEFAULT_REGION}"
 
-BOLD=`tput bold`
-RESET=`tput sgr0`
+if [ -z "$PROJECT_ID" ] || [ -z "$REGION" ]; then
+  echo "Project ID and Region are both required." >&2
+  exit 1
+fi
 
-# Array of color codes excluding black and white
-TEXT_COLORS=($RED $GREEN $YELLOW $BLUE $MAGENTA $CYAN)
-BG_COLORS=($BG_RED $BG_GREEN $BG_YELLOW $BG_BLUE $BG_MAGENTA $BG_CYAN)
-
-# Pick random colors
-RANDOM_TEXT_COLOR=${TEXT_COLORS[$RANDOM % ${#TEXT_COLORS[@]}]}
-RANDOM_BG_COLOR=${BG_COLORS[$RANDOM % ${#BG_COLORS[@]}]}
-
-#----------------------------------------------------start--------------------------------------------------#
-
-echo "${RANDOM_BG_COLOR}${RANDOM_TEXT_COLOR}${BOLD}Starting Execution${RESET}"
-
-# Step 1: Enable Cloud Run API
-echo "${CYAN}${BOLD}Enabling Cloud Run API...${RESET}"
-gcloud services enable run.googleapis.com
-
-# Step 2: Clone the repository
-echo "${GREEN}${BOLD}Cloning Google Cloud generative AI repository...${RESET}"
-git clone https://github.com/GoogleCloudPlatform/generative-ai.git
-
-# Step 3: Navigate to the required directory
-echo "${YELLOW}${BOLD}Navigating to the 'gemini-streamlit-cloudrun' directory...${RESET}"
-cd generative-ai/gemini/sample-apps/gemini-streamlit-cloudrun
-
-# Step 4: Copy chef.py from the cloud storage bucket
-echo "${MAGENTA}${BOLD}Copying 'chef.py' from Google Cloud Storage...${RESET}"
-gsutil cp gs://spls/gsp517/chef.py .
-
-# Step 5: Remove unnecessary files
-echo "${BLUE}${BOLD}Removing existing files: Dockerfile, chef.py, requirements.txt...${RESET}"
-rm -rf Dockerfile chef.py requirements.txt
-
-# Step 6: Download required files (Add specific URLs in wget commands)
-echo "${RED}${BOLD}Downloading required files...${RESET}"
-wget https://raw.githubusercontent.com/Cloud-Wala-Banda/Labs-Solutions/refs/heads/main/Develop%20GenAI%20Apps%20with%20Gemini%20and%20Streamlit%20Challenge%20Lab/chef.py
-
-wget https://raw.githubusercontent.com/Cloud-Wala-Banda/Labs-Solutions/refs/heads/main/Develop%20GenAI%20Apps%20with%20Gemini%20and%20Streamlit%20Challenge%20Lab/Dockerfile
-
-wget https://raw.githubusercontent.com/Cloud-Wala-Banda/Labs-Solutions/refs/heads/main/Develop%20GenAI%20Apps%20with%20Gemini%20and%20Streamlit%20Challenge%20Lab/requirements.txt
-
-# Step 7: Upload chef.py to the Cloud Storage bucket
-echo "${CYAN}${BOLD}Uploading 'chef.py' to Cloud Storage bucket...${RESET}"
-gcloud storage cp chef.py gs://$DEVSHELL_PROJECT_ID-generative-ai/
-
-# Step 8: Set project and region variables
-echo "${GREEN}${BOLD}Setting GCP project and region variables...${RESET}"
-GCP_PROJECT=$(gcloud config get-value project)
-GCP_REGION=$(gcloud compute project-info describe \
---format="value(commonInstanceMetadata.items[google-compute-default-region])")
-
-# Step 9: Create a virtual environment and install dependencies
-echo "${YELLOW}${BOLD}Setting up Python virtual environment...${RESET}"
-python3 -m venv gemini-streamlit
-source gemini-streamlit/bin/activate
-python3 -m  pip install -r requirements.txt
-
-# Step 10: Start Streamlit application
-echo "${MAGENTA}${BOLD}Running Streamlit application in the background...${RESET}"
-nohup streamlit run chef.py \
-  --browser.serverAddress=localhost \
-  --server.enableCORS=false \
-  --server.enableXsrfProtection=false \
-  --server.port 8080 > streamlit.log 2>&1 &
-
-# Step 11: Create Artifact Repository
-echo "${BLUE}${BOLD}Creating Artifact Registry repository...${RESET}"
+# Every alias the lab / chef.py has used across versions.
+export PROJECT="$PROJECT_ID" GCP_PROJECT="$PROJECT_ID" GOOGLE_CLOUD_PROJECT="$PROJECT_ID"
+export GCP_REGION="$REGION" GOOGLE_CLOUD_REGION="$REGION"
+export GOOGLE_CLOUD_LOCATION="global"
 AR_REPO='chef-repo'
-SERVICE_NAME='chef-streamlit-app' 
-gcloud artifacts repositories create "$AR_REPO" --location="$GCP_REGION" --repository-format=Docker
+SERVICE_NAME='chef-streamlit-app'
+REPO_RAW="https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/refs/heads/main/Develop%20GenAI%20Apps%20with%20Gemini%20and%20Streamlit%20Challenge%20Lab"
 
-# Step 12: Submit Cloud Build
-echo "${RED}${BOLD}Submitting Cloud Build...${RESET}"
-gcloud builds submit --tag "$GCP_REGION-docker.pkg.dev/$GCP_PROJECT/$AR_REPO/$SERVICE_NAME"
+echo "Project: $PROJECT_ID  Region: $REGION"
+gcloud config set project "$PROJECT_ID"
 
-# Step 13: Deploy Cloud Run Service
-echo "${CYAN}${BOLD}Deploying Cloud Run service...${RESET}"
+# Qwiklabs pre-enables these APIs and the student account usually has no
+# serviceusage.services.enable permission, so enabling must never be fatal:
+# check what is already enabled, only try the missing ones, and continue
+# with a warning if that fails. A genuinely missing API will surface as a
+# clear error in the build/deploy step that actually needs it.
+echo "Checking APIs..."
+REQUIRED_APIS=(aiplatform.googleapis.com run.googleapis.com \
+  cloudbuild.googleapis.com artifactregistry.googleapis.com)
+ENABLED_APIS="$(gcloud services list --enabled --project="$PROJECT_ID" \
+  --format='value(config.name)' 2>/dev/null || true)"
+MISSING_APIS=()
+for api in "${REQUIRED_APIS[@]}"; do
+  if ! grep -qx "$api" <<<"$ENABLED_APIS"; then
+    MISSING_APIS+=("$api")
+  fi
+done
+if [ "${#MISSING_APIS[@]}" -eq 0 ]; then
+  echo "All required APIs are already enabled."
+else
+  echo "APIs not listed as enabled: ${MISSING_APIS[*]}"
+  echo "Trying to enable them (this may fail in Qwiklabs; continuing either way)..."
+  gcloud services enable "${MISSING_APIS[@]}" --project="$PROJECT_ID" || \
+    echo "Warning: could not enable APIs (no permission in Qwiklabs is normal;" \
+         "they are usually pre-enabled). Continuing..."
+fi
+
+echo "API step done. Continuing to Task 2..."
+
+# Correct lab app directory (user-confirmed 2026-12-11):
+#   ~/generative-ai/gemini/sample-apps/gemini-streamlit-cloudrun
+# Do NOT full git clone GoogleCloudPlatform/generative-ai here: it is a
+# huge repo, the clone takes minutes with little output in Cloud Shell
+# (looks like the script stopped right after the API step). Create the
+# exact directory with mkdir -p instead and download chef.py /
+# Dockerfile / requirements.txt from Labs-Solutions into it below.
+APP_DIR="$HOME/generative-ai/gemini/sample-apps/gemini-streamlit-cloudrun"
+echo "Preparing app folder: $APP_DIR"
+mkdir -p "$APP_DIR"
+cd "$APP_DIR"
+echo "Working directory: $(pwd)"
+
+echo "Downloading updated chef.py / Dockerfile / requirements.txt from Labs-Solutions..."
+# Cache-bust query: raw.githubusercontent serves branch files with
+# Cache-Control max-age=300, which can hand back a stale version.
+CB="?v=$(date +%s)"
+for f in chef.py Dockerfile requirements.txt; do
+  echo "  downloading $f ..."
+  curl -fsSL --retry 3 -o "$f" "$REPO_RAW/$f$CB"
+  echo "  ok: $f ($(wc -c < "$f") bytes)"
+done
+
+echo "Task 2: uploading chef.py to gs://${PROJECT_ID}-generative-ai/ ..."
+if ! gcloud storage cp chef.py "gs://${PROJECT_ID}-generative-ai/"; then
+  echo "Warning: upload failed; bucket may not exist yet. Trying to create it..."
+  gcloud storage buckets create "gs://${PROJECT_ID}-generative-ai" \
+    --project="$PROJECT_ID" --location="$REGION" || true
+  gcloud storage cp chef.py "gs://${PROJECT_ID}-generative-ai/" || \
+    echo "Warning: chef.py upload still failed; continuing, but check Task 2 manually."
+fi
+echo "Task 2 upload step done."
+echo ">>> Check my progress: Task 2 (chef.py) <<<"
+
+echo "Task 3: setting up venv and testing the app locally..."
+echo "Creating venv gemini-streamlit (may take a minute)..."
+python3 -m venv gemini-streamlit
+echo "venv ready."
+# shellcheck disable=SC1091
+source gemini-streamlit/bin/activate
+echo "Installing requirements with pip (may take a few minutes, progress below)..."
+python3 -m pip install -r requirements.txt
+echo "pip install done."
+# Re-runs: stop a Streamlit left over from a previous run so port 8080 is free.
+pkill -f "streamlit run chef.py" 2>/dev/null || true
+sleep 1
+# Cloud Shell Web Preview proxies port 8080 from a *.cloudshell.dev origin,
+# so Streamlit rejects the WebSocket ("disallowed Origin or Host header")
+# unless CORS/XSRF checks are off. Do NOT run `python3 chef.py` either:
+# that is bare mode (missing ScriptRunContext warnings) and exits at once.
+nohup streamlit run chef.py \
+  --server.port=8080 \
+  --server.address=0.0.0.0 \
+  --server.headless=true \
+  --server.enableCORS=false \
+  --server.enableXsrfProtection=false > streamlit.log 2>&1 &
+STREAMLIT_OK=""
+for i in $(seq 1 30); do
+  if curl -fsS http://localhost:8080 >/dev/null 2>&1; then
+    STREAMLIT_OK=1
+    echo "Streamlit is responding on http://localhost:8080 - open Web Preview > Preview on port 8080 to test it"
+    break
+  fi
+  sleep 2
+done
+if [ -z "$STREAMLIT_OK" ]; then
+  echo "Warning: Streamlit did not respond on port 8080 yet; see streamlit.log." \
+       "Continuing to Task 4 - check Task 3 in the lab before relying on it."
+fi
+echo ">>> Check my progress: Task 3 (test application) <<<"
+
+echo "Task 4: checking Artifact Registry repo $AR_REPO in $REGION..."
+echo "Task 4: Artifact Registry repo + Cloud Build (takes several minutes)..."
+if ! gcloud artifacts repositories describe "$AR_REPO" --location="$REGION" >/dev/null 2>&1; then
+  # Tolerate "already exists" (re-run / race): only fail if it still isn't there.
+  gcloud artifacts repositories create "$AR_REPO" \
+    --location="$REGION" --repository-format=Docker || \
+    gcloud artifacts repositories describe "$AR_REPO" --location="$REGION" >/dev/null
+fi
+echo "Task 4 build directory: $(pwd)"
+ls -l
+echo "Dockerfile being built:"
+cat Dockerfile
+# Always rebuild+push (even if repo/image already exist) so the image in
+# Artifact Registry matches the current checker-friendly Dockerfile.
+gcloud builds submit --tag "$REGION-docker.pkg.dev/$PROJECT_ID/$AR_REPO/$SERVICE_NAME:latest"
+echo ">>> Check my progress: Task 4 (Dockerfile / Artifact Registry) <<<"
+
+echo "Task 5: deploying to Cloud Run..."
 gcloud run deploy "$SERVICE_NAME" \
   --port=8080 \
-  --image="$GCP_REGION-docker.pkg.dev/$GCP_PROJECT/$AR_REPO/$SERVICE_NAME" \
+  --image="$REGION-docker.pkg.dev/$PROJECT_ID/$AR_REPO/$SERVICE_NAME:latest" \
   --allow-unauthenticated \
-  --region=$GCP_REGION \
-  --platform=managed  \
-  --project=$GCP_PROJECT \
-  --set-env-vars=GCP_PROJECT=$GCP_PROJECT,GCP_REGION=$GCP_REGION
+  --region="$REGION" \
+  --platform=managed \
+  --project="$PROJECT_ID" \
+  --set-env-vars="GCP_PROJECT=$PROJECT_ID,GCP_REGION=$REGION,PROJECT=$PROJECT_ID,REGION=$REGION,GOOGLE_CLOUD_LOCATION=global"
 
-# Step 14: Get Cloud Run Service URL
-echo "${GREEN}${BOLD}Fetching Cloud Run service URL...${RESET}"
-CLOUD_RUN_URL=$(gcloud run services describe "$SERVICE_NAME" --region="$GCP_REGION" --format='value(status.url)')
-
+CLOUD_RUN_URL="$(gcloud run services describe "$SERVICE_NAME" \
+  --region="$REGION" --format='value(status.url)' 2>/dev/null || true)"
+if [ -z "$CLOUD_RUN_URL" ]; then
+  echo "Warning: could not read the Cloud Run URL; find $SERVICE_NAME in the" \
+       "Cloud Run console for region $REGION."
+fi
 echo
-echo "${YELLOW}${BOLD}Streamlit running at: ${RESET}""http://localhost:8080"
-echo
-echo "${MAGENTA}${BOLD}Cloud Run Service is available at: ${RESET}""$CLOUD_RUN_URL"
-echo
-
-# Function to display a random congratulatory message
-function random_congrats() {
-    MESSAGES=(
-        "${GREEN}Congratulations For Completing The Lab! Keep up the great work!${RESET}"
-        "${CYAN}Well done! Your hard work and effort have paid off!${RESET}"
-        "${YELLOW}Amazing job! You’ve successfully completed the lab!${RESET}"
-        "${BLUE}Outstanding! Your dedication has brought you success!${RESET}"
-        "${MAGENTA}Great work! You’re one step closer to mastering this!${RESET}"
-        "${RED}Fantastic effort! You’ve earned this achievement!${RESET}"
-        "${CYAN}Congratulations! Your persistence has paid off brilliantly!${RESET}"
-        "${GREEN}Bravo! You’ve completed the lab with flying colors!${RESET}"
-        "${YELLOW}Excellent job! Your commitment is inspiring!${RESET}"
-        "${BLUE}You did it! Keep striving for more successes like this!${RESET}"
-        "${MAGENTA}Kudos! Your hard work has turned into a great accomplishment!${RESET}"
-        "${RED}You’ve smashed it! Completing this lab shows your dedication!${RESET}"
-        "${CYAN}Impressive work! You’re making great strides!${RESET}"
-        "${GREEN}Well done! This is a big step towards mastering the topic!${RESET}"
-        "${YELLOW}You nailed it! Every step you took led you to success!${RESET}"
-        "${BLUE}Exceptional work! Keep this momentum going!${RESET}"
-        "${MAGENTA}Fantastic! You’ve achieved something great today!${RESET}"
-        "${RED}Incredible job! Your determination is truly inspiring!${RESET}"
-        "${CYAN}Well deserved! Your effort has truly paid off!${RESET}"
-        "${GREEN}You’ve got this! Every step was a success!${RESET}"
-        "${YELLOW}Nice work! Your focus and effort are shining through!${RESET}"
-        "${BLUE}Superb performance! You’re truly making progress!${RESET}"
-        "${MAGENTA}Top-notch! Your skill and dedication are paying off!${RESET}"
-        "${RED}Mission accomplished! This success is a reflection of your hard work!${RESET}"
-        "${CYAN}You crushed it! Keep pushing towards your goals!${RESET}"
-        "${GREEN}You did a great job! Stay motivated and keep learning!${RESET}"
-        "${YELLOW}Well executed! You’ve made excellent progress today!${RESET}"
-        "${BLUE}Remarkable! You’re on your way to becoming an expert!${RESET}"
-        "${MAGENTA}Keep it up! Your persistence is showing impressive results!${RESET}"
-        "${RED}This is just the beginning! Your hard work will take you far!${RESET}"
-        "${CYAN}Terrific work! Your efforts are paying off in a big way!${RESET}"
-        "${GREEN}You’ve made it! This achievement is a testament to your effort!${RESET}"
-        "${YELLOW}Excellent execution! You’re well on your way to mastering the subject!${RESET}"
-        "${BLUE}Wonderful job! Your hard work has definitely paid off!${RESET}"
-        "${MAGENTA}You’re amazing! Keep up the awesome work!${RESET}"
-        "${RED}What an achievement! Your perseverance is truly admirable!${RESET}"
-        "${CYAN}Incredible effort! This is a huge milestone for you!${RESET}"
-        "${GREEN}Awesome! You’ve done something incredible today!${RESET}"
-        "${YELLOW}Great job! Keep up the excellent work and aim higher!${RESET}"
-        "${BLUE}You’ve succeeded! Your dedication is your superpower!${RESET}"
-        "${MAGENTA}Congratulations! Your hard work has brought great results!${RESET}"
-        "${RED}Fantastic work! You’ve taken a huge leap forward today!${RESET}"
-        "${CYAN}You’re on fire! Keep up the great work!${RESET}"
-        "${GREEN}Well deserved! Your efforts have led to success!${RESET}"
-        "${YELLOW}Incredible! You’ve achieved something special!${RESET}"
-        "${BLUE}Outstanding performance! You’re truly excelling!${RESET}"
-        "${MAGENTA}Terrific achievement! Keep building on this success!${RESET}"
-        "${RED}Bravo! You’ve completed the lab with excellence!${RESET}"
-        "${CYAN}Superb job! You’ve shown remarkable focus and effort!${RESET}"
-        "${GREEN}Amazing work! You’re making impressive progress!${RESET}"
-        "${YELLOW}You nailed it again! Your consistency is paying off!${RESET}"
-        "${BLUE}Incredible dedication! Keep pushing forward!${RESET}"
-        "${MAGENTA}Excellent work! Your success today is well earned!${RESET}"
-        "${RED}You’ve made it! This is a well-deserved victory!${RESET}"
-        "${CYAN}Wonderful job! Your passion and hard work are shining through!${RESET}"
-        "${GREEN}You’ve done it! Keep up the hard work and success will follow!${RESET}"
-        "${YELLOW}Great execution! You’re truly mastering this!${RESET}"
-        "${BLUE}Impressive! This is just the beginning of your journey!${RESET}"
-        "${MAGENTA}You’ve achieved something great today! Keep it up!${RESET}"
-        "${RED}You’ve made remarkable progress! This is just the start!${RESET}"
-    )
-
-    RANDOM_INDEX=$((RANDOM % ${#MESSAGES[@]}))
-    echo -e "${BOLD}${MESSAGES[$RANDOM_INDEX]}"
-}
-
-# Display a random congratulatory message
-random_congrats
-
-echo -e "\n"  # Adding one blank line
-
-cd
-
-remove_files() {
-    # Loop through all files in the current directory
-    for file in *; do
-        # Check if the file name starts with "gsp", "arc", or "shell"
-        if [[ "$file" == gsp* || "$file" == arc* || "$file" == shell* ]]; then
-            # Check if it's a regular file (not a directory)
-            if [[ -f "$file" ]]; then
-                # Remove the file and echo the file name
-                rm "$file"
-                echo "File removed: $file"
-            fi
-        fi
-    done
-}
-
-remove_files
+echo "Cloud Run service: $CLOUD_RUN_URL"
+echo "Open it, generate a recipe once, then:"
+echo ">>> Check my progress: Task 5 (Cloud Run) <<<"
