@@ -1,153 +1,145 @@
-# Prepare Data for Looker Dashboards and Reports: Challenge Lab || [GSP346](https://www.cloudskillsboost.google/focuses/18116?parent=catalog) ||
+# Prepare Data for Looker Dashboards and Reports: Challenge Lab || GSP346
 
-## Solution [here](https://youtu.be/nqm6FQTOICI)
+Lab: https://www.skills.google/course_templates/628/labs/693310
+(focuses/18116, course template 628). Manual last updated 2025-12-10.
 
-### Task 1. Create Looks
+> **fix1-2026-12-12** — previous version left `YOUR LIMIT` / `NAME YOUR
+> LOOK` / `YOUR DASHBOARD NAME` unresolved and had a wrong Task 3 flow.
+> Those values are **randomised per lab instance** (public lab text shows
+> them blank; one public instance used top 10 / top 10 / top 9 and
+> dashboard `Plane and Helicopter Rental Hub Details`, other instances
+> report e.g. top 7 or top 10 for Look #4 and `...Hub Data`). Always read
+> the numbers/name off **your** lab page after Start Lab.
+>
+> This is a **Looker-UI-only** lab — no GCP project, no Cloud Shell,
+> nothing for `gcloud` to create. `gsp346.sh` in this folder is an
+> interactive checklist helper (run it in any terminal beside Looker):
+> it prompts for your instance's top-N values + dashboard name, prints
+> the exact Look titles, then walks each task with pauses. It never asks
+> for your Looker password.
 
-#### Look #1: Most heliports by state
+## Setup
 
-1. In the **Looker navigation menu**, click **Explore**.
-2. Under **FAA**, click ****Airports****.
-3. Under **Airports** > **Dimensions**, click **City**.
-4. Under **Airports** > **Dimensions**, click **State**.
-5. Under **Airports** > **Measures**, click **Count**.
-6. Under **Airports** > **Dimensions**, click on the **Filter** button next to the **Facility Type**.
-7. In the **filter window**, set the **filter** to: is equal to **`HELIPORT`**.
-8. On the **Data tab**, change **Row limit** to **YOUR LIMIT**
-9. Click **Run**
-10. Click on **Airports Count** to sort the values in **descending order**.
-11. Click the arrow next to **Visualization** to expand the window.
-12. Change **visualization** type to **Table**.
-13. Click **Run**.
-14. Click on the **settings gear** icon next to **Run**, and select **Save** > **As a Look**.
-15. Title the **NAME YOUR LOOK**.
-16. Click **Save**.
+1. **Start Lab** → **Open Looker**.
+2. Log in with the Lab Details **Username / Password** in the
+   **Email / Password** fields. Do not use your Skills/Google account.
+3. Note from your lab page: Look #1 top-N, Look #2 top-N, Look #4 row
+   limit, and the Task 2 dashboard name. Titles follow the pattern:
+   - `Top <N1> Cities With Most Heliports`
+   - `Facility Type Breakdown for Top <N2> States`
+   - `Top <N4> Airports With Smallest Average Distance`
+   - Dashboard e.g. `Plane and Helicopter Rental Hub Details`
 
-#### Look #2: Facility type breakdown
+Run the helper (optional but recommended):
 
-1. In the **Looker navigation menu**, click **Explore**.
-2. Under **FAA**, click **Airports**.
-3. Under **Airports** > **Dimensions**, click **State**.
-4. Under **Airports** > **Measures**, click **Count**.
-5. Under **Airports** > **Dimensions**, click on the **Pivot button** next to the **Facility Type**.
-6. On the **Data tab**, change **Row limit** to **YOUR LIMIT**
-7. Click on **Airports Facility Type** to sort the values in **descending order**.
-8. Click the arrow next to **Visualization** to expand the window.
-9. Change **visualization** type to **Table**.
-10. Click **Run**.
-11. Click on the **settings gear** icon next to **Run**, and select **Save** > **As a Look**.
-12. Title the **NAME YOUR LOOK**.
-13. Click **Save**.
-
-#### Look #3: Percentage cancelled
-
-1. In the **Looker navigation menu**, **click** **Explore**.
-2. Under **FAA**, click **Flights**.
-3. Under **Aircraft Origin** > **Dimensions**, click **City**.
-4. Under **Aircraft Origin** > **Dimensions**, click **State**.
-5. Under **Flights Details** > **Measures**, click **Cancelled Count**.
-6. Under **Flights** > **Measures**, click **Count**.
-7. Under **Flights** > **Measures**, click on the **Filter** button next to the **Count**.
-8. In the **filter window**, set the **filter** to: Flights Count **is greater than `10000`**.
-9. Click **Run**.
-10. Next to **Custom Fields**, click **+ Add**. Select **Table Calculation**.
-11. Copy or Paste the following in **Expression field**:
+```bash
+curl -LO https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/main/Prepare%20Data%20for%20Looker%20Dashboards%20and%20Reports%20Challenge%20Lab/gsp346.sh
+grep -m1 "fix1-2026-12-12" gsp346.sh   # verify new version (raw cache!)
+chmod +x gsp346.sh && ./gsp346.sh
 ```
-${flights.cancelled_count}/${flights.count}
-```
-12. Name The Calculation **`Percentage of Flights Cancelled`**
-13. Click **Default Formatting** to change the format to **Percent (3)**
-14. Click on **Percent Cancelled** to sort the values in **descending order**.
-15. Hover over the **Flights Count column**, and click the **gear icon** that appears on the right side.
-16. Click **Hide from Visualization**.
-17. Hover over the **Cancelled Count column**, and click the **gear icon** that appears on the right side.
-18. Click **Hide from Visualization**.
-19. Change **visualization** type to **Table**.
-20. Click **Run**.
-21. Click on the **settings gear** icon next to **Run**, and select **Save** > **As a Look**.
-22. Title the type or paste the following:
-```
-States and Cities with Highest Percentage of Cancellations: Flights over 10,000
-```
-23. Click **Save**.
 
-#### Look #4: Smallest average distance
+## Task 1. Create Looks
 
-1. In the **Looker navigation menu**, click **Explore**.
-2. Under **FAA**, click **Flights**.
-3. Under **Flights** > **Dimensions**, click **Origin and Destination**.
-4. Next to **Custom Fields**, click **+ Add**. Select **Custom Measure**.
-5. In Field to **Measure**, type or  paste the following
-```
-Average Distance
-```
-6. Name The Custom Measure: **`Average Distance (Miles)`**
-7. Click **Save**.
-8. Hover over the **Average Distance (Miles) column**, and click the **gear icon** that appears on the right side.
-9. Click **Filter**.
-10. In the **filter window**, set the filter to: **Average Distance (Miles) is greater than `0`**
-11. Click on **Average Distance (Miles)** to sort the values in **Ascending order**.
-12. On the **Data tab**, change **Row limit** to **YOUR LIMIT**.
-13. Click the arrow next to **Visualization** to expand the window.
-14. Change **visualization** type to **Table**.
-15. Click **Run**.
-16. Click on the **settings gear** icon next to **Run**, and select **Save** > **As a Look**.
-17. Title the **NAME YOUR LOOK**.
-18. Click **Save**.
+### Look #1: Most heliports by state — `Top <N1> Cities With Most Heliports`
 
-### Task 2. Merge results
+1. **Explore** → **FAA** → **Airports**.
+2. Dimensions: **City**, **State**. Measures: **Count**.
+3. Filter button next to **Facility Type** → is equal to `HELIPORT`
+   (filter only — Facility Type must not be a column).
+4. Row limit = `<N1>`, **Run**.
+5. Click **Airports Count** header until **descending** (largest first;
+   clicking cycles asc/desc/none — verify visually).
+6. Visualization = **Table**, Run. Gear (next to Run) → **Save → As a
+   Look**, exact title above, save to My folder.
 
-1. In the **Looker navigation menu**, click **Explore**.
-2. Under **FAA**, click **Flights**.
-3. Under **Aircraft Origin** > **Dimensions**, click **City**.
-4. Under **Aircraft Origin** > **Dimensions**, click **State**.
-5. Under **Aircraft Origin** > **Dimensions**, click **Code**.
-6. Under **Flights** > **Measures**, click **Count**.
-7. On the **Data tab**, change **Row limit** to `10`
-8. Click **Run**.
-9. In the top right pane of the **Explore** for your **primary query**, click **Settings (Settings/gear)**.
-10. Click **Merge Results**. This will open the Choose an **Explore window**.
-11. In the Choose an **Explore window**, click **Airports**.
-12. In the **All Fields pane**, click **City**, **State** and **Code**.
-13. Under **Airports** > **Dimensions**, click on the **Filter** button next to the **Control Tower (Yes / No)**.
-14. In the **filter window**, set the **filter** to: **Airports Control Tower (Yes / No)** is **Yes**.
-15. Under **Airports** > **Dimensions**, click on the **Filter** button next to the **Is Major (Yes / No)**.
-16. In the **filter window**, set the **filter** to: **Airports Is Major (Yes / No)** is **Yes**.
-17. Under **Airports** > **Dimensions**, click on the **Filter** button next to the **Joint Use (Yes / No)**.
-18. In the **filter window**, set the **filter** to: **Airports Joint Use (Yes / No)** is **Yes**.
-19. Click **Run** to see the results of the source query.
-20. Click **Save** to merge the query into your primary query.
-21. Click **Run** to view the results of your merged results.
-22. Click the arrow next to **Visualization** to expand the window.
-23. Change **visualization** type to **Bar**.
-24. Click **Run**.
-25. In the top right pane of the Explore for your **Merged Results**, click the **gear icon**.
-26. Click **Save to Dashboard**.
-27. For **Title**, type or  paste
-```
-Busiest, Major Joint-Use Airports with Control Towers
-```
-28. Click **New Dashboard**.
-29. For the **dashboard name**, type **YOUR DASHBOARD NAME** and click **OK**
-30. Click **Save to Dashboard**.
+### Look #2: Facility type breakdown — `Facility Type Breakdown for Top <N2> States`
 
-### Task 3: Save looks to a dashboard
+1. Fresh **Explore** → **FAA** → **Airports**.
+2. Dimensions: **State**. Measures: **Count**.
+3. **Pivot** button next to **Facility Type** (pivot, not filter).
+4. Row limit = `<N2>`, Run.
+5. Sort **Airports Count descending** (click a count header under a
+   facility-type pivot column; confirm biggest counts in first row).
+6. Visualization = **Table**, Run. Gear → Save → As a Look, exact title.
 
-1. In the **Looker navigation menu**, click **Folders**.
-2. Select **My folder**.
-> You should see the Looks you just created.
-3. Click on the **YOUR DASHBOARD NAME**.
-4. Click on the **settings gear** icon next to **Run**, and select **Save** > **To an existing dashboard**.
-5. Select the **dashbo**ard you **previously created**
-6. Click **Add Look to Dashboard**.
-7. For each of the **Looks you created**, add them to the **YOUR DASHBOARD NAME**.
+### Look #3: Percentage cancelled — `States and Cities with Highest Percentage of Cancellations: Flights over 10,000`
 
-### Congratulations 🎉 for completing the Lab !
+1. **Explore** → **FAA** → **Flights**.
+2. **Aircraft Origin** dimensions: **City**, **State**.
+3. **Flights Details** measures: **Cancelled Count**; **Flights**
+   measures: **Count**.
+4. Filter on **Flights Count** → is greater than `10000`. Run.
+5. **Custom Fields → + Add → Table Calculation**:
+   - Expression: `${flights.cancelled_count}/${flights.count}`
+   - Name: `Percentage of Flights Cancelled`
+   - Formatting: **Percent (3)** (required for grading)
+6. Sort **Percentage of Flights Cancelled descending**.
+7. Hide both helpers: hover **Flights Count** header → gear → **Hide
+   from Visualization**; same for **Cancelled Count**. Exactly 3 visible
+   columns remain.
+8. Visualization = **Table**, Run. Gear → Save → As a Look, exact title.
 
-##### *You Have Successfully Demonstrated Your Skills And Determination.*
+### Look #4: Smallest average distance — `Top <N4> Airports With Smallest Average Distance`
 
-#### *Well done!*
+1. **Explore** → **FAA** → **Flights**.
+2. Dimensions: **Origin and Destination**.
+3. **Custom Fields → + Add → Custom Measure**:
+   - Field to measure: **Distance** (select the field; don't type
+     "Average Distance" as free text)
+   - Type: **Average**, Name: `Average Distance (Miles)` → Save.
+4. Filter **Average Distance (Miles)** is greater than `0`.
+5. Sort it **ascending** (smallest first). Row limit = `<N4>`.
+6. Visualization = **Table**, Run (2 visible columns). Gear → Save → As
+   a Look, exact title.
 
-#### Don't Forget to Join the [Telegram Channel](https://t.me/cloudwalabanda) & [Discussion group](https://t.me/cloudwalabandachats)
+**▶ Check my progress: Create Looks**
 
-# [Cloud Wala Banda](https://www.youtube.com/@cloudwalabanda)
+## Task 2. Merge results — `Busiest, Major Joint-Use Airports with Control Towers`
+
+Primary query:
+
+1. **Explore** → **FAA** → **Flights**.
+2. **Aircraft Origin**: **City**, **State**, **Code**; **Flights**
+   measures: **Count**. Row limit `10`, sort **Flights Count
+   descending**, Run.
+
+Merge:
+
+3. Gear/settings (top-right of Explore) → **Merge Results** → choose
+   **Airports**; add **City**, **State**, **Code**.
+4. Three filters in this Airports source query, all **Yes**:
+   **Control Tower (Yes / No)**, **Is Major (Yes / No)**,
+   **Joint Use (Yes / No)**.
+5. Run source query → **Save** (merge). Verify merge keys:
+   Aircraft Origin City↔Airports City, State↔State, Code↔Code.
+6. Run merged results, Visualization = **Bar**, Run.
+7. Gear → **Save to Dashboard**: Title
+   `Busiest, Major Joint-Use Airports with Control Towers`, **New
+   Dashboard** named exactly as on your lab page (e.g.
+   `Plane and Helicopter Rental Hub Details`) → Save to Dashboard.
+
+**▶ Check my progress: Merge Results**
+
+## Task 3. Save looks to a dashboard
+
+For **each** of the four Looks: **Folders → My folder** → open the Look
+→ gear → **Save → To an existing dashboard** → select your Task 2
+dashboard → **Add Look to Dashboard**.
+
+Then open the dashboard and verify **5 tiles**: the 4 Looks + the merged
+bar chart, exactly one of each (remove duplicate tiles in Edit mode if
+you added one twice — duplicates can fail the grader).
+
+**▶ Check my progress: Save Looks to a Dashboard**
+
+## Troubleshooting (grader is picky; reviews report false failures)
+
+- Exact titles incl. your instance's N; no extra spaces.
+- Sort direction actually applied before saving (re-open the Look and
+  check first row), row limits set, Table viz for Looks, Bar for merged.
+- Look #2: Facility Type is a **pivot**; Look #1: it is only a filter.
+- Look #3: Percent (3), both count columns hidden, filter `>10000`.
+- Look #4: custom measure is **Average of Distance**, named
+  `Average Distance (Miles)`, filter `>0`, ascending.
+- If a Look already exists with the right title, edit/re-save it instead
+  of creating a second copy.
