@@ -1,6 +1,6 @@
 # Monitor and Log with Google Cloud Observability: Challenge Lab || GSP338 ||
 
-Updated 2026-12-12 (`fix1-2026-12-12`) for the current lab version
+Updated 2026-12-12 (`fix2-2026-12-12`) for the current lab version
 (Manual Last Updated October 27, 2026). The script runs straight
 through Tasks 1-5 with no pause after each task; it prints a final
 summary listing every task to check. The only prompts are at the
@@ -27,7 +27,7 @@ chmod +x gsp338.sh
 Verify you got the current version first:
 
 ```
-grep -n "fix1-2026-12-12" gsp338.sh
+grep -n "fix2-2026-12-12" gsp338.sh
 ```
 
 Prompts (press Enter to accept auto-detected defaults):

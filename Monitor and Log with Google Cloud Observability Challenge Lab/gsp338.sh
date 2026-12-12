@@ -1,13 +1,13 @@
 #!/bin/bash
 # GSP338 - Monitor and Log with Google Cloud Observability: Challenge Lab
-# Version marker: fix1-2026-12-12
+# Version marker: fix2-2026-12-12
 # Runs straight through Tasks 1-5 (no pause after each task). The only
 # prompts are at the start, for values that are only visible after
 # Start Lab (log-based metric name, alert threshold). Press Enter to
 # accept auto-detected defaults where offered.
 
 echo "=== GSP338 Monitor and Log with Google Cloud Observability: Challenge Lab ==="
-echo "Version: fix1-2026-12-12"
+echo "Version: fix2-2026-12-12"
 
 set -Ee -o pipefail
 trap 'echo "ERROR at line $LINENO: $BASH_COMMAND (exit $?)" >&2' ERR
@@ -202,30 +202,47 @@ grep -nE 'MY_PROJECT_ID|MY_GCE_INSTANCE|PROJECT_ID=|INSTANCE_ID=|ZONE=' "$WORKDI
 # rest of the lab's script (Go install + app) untouched.
 python3 - "$WORKDIR/original-startup.sh" "$WORKDIR/patched-startup.sh" "$PROJECT_ID" "$INSTANCE_ID" "$ZONE" <<'PYEOF'
 import re, sys
-src = open(sys.argv[1]).read()
+src_path, out_path = sys.argv[1], sys.argv[2]
 project, instance_id, zone = sys.argv[3], sys.argv[4], sys.argv[5]
-values = {
-    "MY_PROJECT_ID": project, "PROJECT_ID": project,
-    "GOOGLE_CLOUD_PROJECT": project, "GCP_PROJECT": project,
-    "MY_GCE_INSTANCE_ID": instance_id, "INSTANCE_ID": instance_id,
-    "GCE_INSTANCE_ID": instance_id,
-    "MY_GCE_INSTANCE_ZONE": zone, "ZONE": zone, "GCE_ZONE": zone,
-    "MY_ZONE": zone, "REGION": zone.rsplit("-", 1)[0],
-}
+src = open(src_path).read()
 if not src.strip():
-    open(sys.argv[2], "w").write("")  # signal: use fallback script
+    open(out_path, "w").write("")  # signal: use fallback script
     sys.exit(0)
-for var, val in values.items():
-    src = re.sub(rf'(?m)^(\s*(?:export\s+)?{var}=).*$', rf'\g<1>"{val}"', src)
+
+# 1) Literal placeholders only -- never rewrite other lines.
+src = src.replace("[REPLACE-WITH-PROJECT_ID]", project)
+src = src.replace("[REPLACE-WITH-INSTANCE-ID]", instance_id)
+src = src.replace("[REPLACE-WITH-ZONE]", zone)
+
+# 2) MY_* single-line assignments: rewrite the value only when the line is a
+#    simple assignment (no command substitution, no line continuation).
+#    Generic PROJECT_ID=/ZONE= lines are left untouched: the lab script
+#    computes them itself, and ZONE= is a multi-line $(...) whose first
+#    line must never be replaced on its own (that orphaned its --format
+#    continuation line and broke bash -n in fix1).
+my_values = {
+    "MY_PROJECT_ID": project,
+    "MY_GCE_INSTANCE_ID": instance_id,
+    "MY_GCE_INSTANCE_ZONE": zone,
+}
+lines = src.split("\n")
+for i, line in enumerate(lines):
+    m = re.match(r'^(\s*export\s+)(MY_PROJECT_ID|MY_GCE_INSTANCE_ID|MY_GCE_INSTANCE_ZONE)=(.*)$', line)
+    if not m:
+        continue
+    rest = m.group(3)
+    if "$(" in rest or rest.rstrip().endswith("\\"):
+        continue  # not a simple assignment; leave byte-identical
+    lines[i] = f'{m.group(1)}{m.group(2)}="{my_values[m.group(2)]}"'
+src = "\n".join(lines)
+
+# 3) Ops Agent block, inserted once, right before the 'go run' line.
 block = f'''
-# --- GSP338 fix1-2026-12-12: env vars + Ops Agent for custom metrics ---
+# --- GSP338 fix2-2026-12-12: env vars + Ops Agent for custom metrics ---
 export MY_PROJECT_ID="{project}"
 export MY_GCE_INSTANCE_ID="{instance_id}"
 export MY_GCE_INSTANCE_ZONE="{zone}"
-export PROJECT_ID="{project}"
 export GOOGLE_CLOUD_PROJECT="{project}"
-export INSTANCE_ID="{instance_id}"
-export ZONE="{zone}"
 if ! systemctl is-active --quiet google-cloud-ops-agent 2>/dev/null; then
   curl -sSO https://dl.google.com/cloudagents/add-google-cloud-ops-agent-repo.sh || true
   bash add-google-cloud-ops-agent-repo.sh --also-install || true
@@ -233,11 +250,13 @@ fi
 systemctl start google-cloud-ops-agent 2>/dev/null || service google-cloud-ops-agent start 2>/dev/null || true
 # --- end GSP338 fix ---
 '''
-m = re.search(r'(?m)^.*\bgo\s+run\b.*$', src)
-if m:
-    src = src[:m.start()] + block + src[m.start():]
-else:
-    src = src.rstrip() + "\n" + block + '''
+if "GSP338 fix2-2026-12-12" not in src:
+    m = re.search(r'(?m)^.*\bgo\s+run\b.*$', src)
+    if m:
+        src = src[:m.start()] + block + src[m.start():]
+        print(f"Ops Agent block inserted before line: {m.group(0).strip()}")
+    else:
+        src = src.rstrip() + "\n" + block + '''
 # Fallback run (original script had no 'go run' line)
 mkdir -p /work/go/video /work/go/cache
 export GOPATH=/work/go GOCACHE=/work/go/cache
@@ -251,11 +270,22 @@ if [ -f /work/go/video/main.go ]; then
   go run main.go
 fi
 '''
+        print("No 'go run' anchor found; Ops Agent block + fallback run appended.")
+else:
+    print("Ops Agent block already present (rerun); skipping insertion.")
+
 if not src.startswith("#!"):
     src = "#!/bin/bash\n" + src
-open(sys.argv[2], "w").write(src)
+if "[REPLACE-WITH-" in src:
+    print("ERROR: unreplaced placeholder remains in patched script.", file=sys.stderr)
+    sys.exit(1)
+open(out_path, "w").write(src)
 print("Patched startup script written.")
 PYEOF
+
+echo "--- Diff original vs patched startup script (intended changes only) ---"
+diff -u "$WORKDIR/original-startup.sh" "$WORKDIR/patched-startup.sh" | head -80 || true
+echo "--- end diff ---"
 
 if [[ ! -s "$WORKDIR/patched-startup.sh" ]]; then
   warn "No usable original startup script; building a full replacement."
@@ -295,7 +325,11 @@ s = open(p).read().replace("__PROJECT_ID__", sys.argv[2]).replace("__INSTANCE_ID
 open(p, "w").write(s)
 PYEOF
 fi
-bash -n "$WORKDIR/patched-startup.sh" || die "Patched startup script has a bash syntax error; not applying it."
+if ! bash -n "$WORKDIR/patched-startup.sh"; then
+  echo "First 10 lines of patched startup script:"
+  head -10 "$WORKDIR/patched-startup.sh" | cat -n
+  die "Patched startup script has a bash syntax error; not applying it."
+fi
 grep -nE 'MY_PROJECT_ID=|MY_GCE_INSTANCE_ID=|MY_GCE_INSTANCE_ZONE=' "$WORKDIR/patched-startup.sh" | head -5 || true
 
 STATUS="$(gcloud compute instances describe "$INSTANCE_NAME" --project="$PROJECT_ID" --zone="$ZONE" --format='value(status)' 2>/dev/null || true)"
@@ -665,4 +699,4 @@ If a check fails, wait 5-10 minutes and re-check before changing
 anything - Monitoring/log metric data lags behind resource creation.
 Re-running this script is safe (idempotent).
 EOF_SUMMARY
-echo "=== GSP338 fix1-2026-12-12 done ==="
+echo "=== GSP338 fix2-2026-12-12 done ==="
