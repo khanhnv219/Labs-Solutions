@@ -1,48 +1,45 @@
 #!/bin/bash
 # GSP341 - Create ML Models with BigQuery ML: Challenge Lab
 # Lab version: Manual Last Updated June 18, 2026 (skills.google, focuses/14294)
-# Marker: fix1-2026-12-12
+# Marker: fix2-2026-12-12
 #
 # Runs straight through Tasks 1-4 with NO pause: no task deletes or changes
 # a resource that an earlier task needs for its check (all three models stay
 # in the ecommerce dataset), so every "Check my progress" can be clicked at
 # the end. See the guide .md for the pause justification.
-echo "=== GSP341 Create ML Models with BigQuery ML - fix1-2026-12-12 ==="
+echo "=== GSP341 Create ML Models with BigQuery ML - fix2-2026-12-12 ==="
 
 set -u
 set -o pipefail
 trap 'echo "[ERROR] line $LINENO: $BASH_COMMAND (exit $?)" >&2' ERR
 
 # ---------------------------------------------------------------- inputs ---
-DEFAULT_PROJECT="$(gcloud config get-value project 2>/dev/null || true)"
-read -r -p "Project ID [${DEFAULT_PROJECT}]: " PROJECT_ID
-PROJECT_ID="${PROJECT_ID:-$DEFAULT_PROJECT}"
+PROJECT_ID="$(gcloud config get-value project 2>/dev/null || true)"
+if [ -z "$PROJECT_ID" ]; then
+  read -r -p "Project ID (auto-detect failed): " PROJECT_ID
+fi
 if [ -z "$PROJECT_ID" ]; then
   echo "[ERROR] Project ID is empty. Start the lab, open Cloud Shell, and re-run." >&2
   exit 1
 fi
+echo "Project ID (auto-detected): $PROJECT_ID"
 
-read -r -p "Dataset ID (checker expects 'ecommerce') [ecommerce]: " DATASET
-DATASET="${DATASET:-ecommerce}"
+# Fixed lab values (no prompts): dataset ecommerce, source
+# data-to-insights.ecommerce.web_analytics is in US.
+DATASET="ecommerce"
+LOCATION="US"
 
-read -r -p "BigQuery location (source data-to-insights.ecommerce is US) [US]: " LOCATION
-LOCATION="${LOCATION:-US}"
-
-# Evaluation window is explicit in the lab guide note (Task 1): May 1 - Jun 30, 2017.
-read -r -p "Evaluation window start YYYYMMDD [20170501]: " EVAL_START
-EVAL_START="${EVAL_START:-20170501}"
-read -r -p "Evaluation window end YYYYMMDD [20170630]: " EVAL_END
-EVAL_END="${EVAL_END:-20170630}"
-
-# Prediction window: guide says only "the last 1 month (out of 12 months)".
-# The web_analytics data runs 20160801-20170801, so the last month is July 2017.
-read -r -p "Prediction window start YYYYMMDD [20170701]: " PREDICT_START
-PREDICT_START="${PREDICT_START:-20170701}"
-read -r -p "Prediction window end YYYYMMDD [20170801]: " PREDICT_END
-PREDICT_END="${PREDICT_END:-20170801}"
-
+# Fixed windows from the lab text. Dataset spans 12 months (Aug 2016-Jul 2017):
+# train first 9 months, evaluate months 10-11 (May-Jun 2017), predict the
+# last month (July 2017). PREDICT window is deliberately separate from the
+# TRAIN window - fix1 let the predict window be entered as the train window
+# (20160801-20170430), which the Task 4 checker rejects.
 TRAIN_START="20160801"
 TRAIN_END="20170430"
+EVAL_START="20170501"
+EVAL_END="20170630"
+PREDICT_START="20170701"
+PREDICT_END="20170731"
 
 echo "Project : $PROJECT_ID"
 echo "Dataset : $DATASET (location $LOCATION)"
@@ -428,6 +425,52 @@ FROM
 ORDER BY predicted_will_buy_on_return_visit DESC;
 SQL
 
+
+# Task 4 verification count: same ML.PREDICT input, counts prediction rows.
+render_sql "$WORKDIR/07_predict_count.sql" <<'SQL'
+SELECT
+  COUNT(*) AS prediction_rows,
+  COUNTIF(predicted_will_buy_on_return_visit = 1) AS predicted_buyers
+FROM
+  ML.PREDICT(MODEL `__PROJECT__.__DATASET__.finalized_classification_model`, (
+    WITH all_visitor_stats AS (
+      SELECT
+        fullvisitorid,
+        IF(COUNTIF(totals.transactions > 0 AND totals.newVisits IS NULL) > 0, 1, 0) AS will_buy_on_return_visit
+      FROM `data-to-insights.ecommerce.web_analytics`
+      GROUP BY fullvisitorid
+    )
+    SELECT
+      CONCAT(fullvisitorid, CAST(visitId AS STRING)) AS unique_session_id,
+      will_buy_on_return_visit,
+      MAX(CAST(h.eCommerceAction.action_type AS INT64)) AS latest_ecommerce_progress,
+      IFNULL(totals.bounces, 0) AS bounces,
+      IFNULL(totals.timeOnSite, 0) AS time_on_site,
+      IFNULL(totals.pageviews, 0) AS pageviews,
+      trafficSource.source,
+      trafficSource.medium,
+      channelGrouping,
+      device.deviceCategory,
+      IFNULL(geoNetwork.country, '') AS country
+    FROM `data-to-insights.ecommerce.web_analytics`,
+      UNNEST(hits) AS h
+    JOIN all_visitor_stats USING (fullvisitorid)
+    WHERE totals.newVisits = 1
+      AND date BETWEEN '__PREDICT_START__' AND '__PREDICT_END__'
+    GROUP BY
+      unique_session_id,
+      will_buy_on_return_visit,
+      bounces,
+      time_on_site,
+      totals.pageviews,
+      trafficSource.source,
+      trafficSource.medium,
+      channelGrouping,
+      device.deviceCategory,
+      country
+  ));
+SQL
+
 # ------------------------------------------------------------------ Task 1 --
 step "Task 1. Create dataset '$DATASET' and model customer_classification_model"
 if bq show --project_id="$PROJECT_ID" --format=json "$PROJECT_ID:$DATASET" >"$WORKDIR/dataset.json" 2>/dev/null; then
@@ -471,14 +514,34 @@ show_roc_auc "$OUTDIR/04_evaluate_improved.out"
 echo "Compare: improved roc_auc (Task 3) should be higher than baseline roc_auc (Task 2)."
 
 # ------------------------------------------------------------------ Task 4 --
-step "Task 4. Train finalized_classification_model and predict July 2017 new visitors"
+step "Task 4. Train finalized_classification_model and predict July 2017 new visitors ($PREDICT_START-$PREDICT_END)"
 dry_run_sql "train finalized_classification_model" "$WORKDIR/05_train_finalized.sql"
 run_sql "Task 4: train finalized_classification_model" \
   "$WORKDIR/05_train_finalized.sql" "$OUTDIR/05_train_finalized.out"
 require_model "finalized_classification_model"
 dry_run_sql "predict with finalized_classification_model" "$WORKDIR/06_predict_finalized.sql"
-run_sql "Task 4: ML.PREDICT finalized_classification_model ($PREDICT_START-$PREDICT_END)" \
-  "$WORKDIR/06_predict_finalized.sql" "$OUTDIR/06_predict_finalized.out"
+PREDICT_JOB_ID="gsp341_task4_predict_$(date +%Y%m%d%H%M%S)"
+echo "--- Task 4: ML.PREDICT finalized_classification_model ($PREDICT_START-$PREDICT_END), job_id=$PREDICT_JOB_ID"
+timeout 1800 bq query \
+  --project_id="$PROJECT_ID" \
+  --location="$LOCATION" \
+  --use_legacy_sql=false \
+  --max_rows=100 \
+  --job_id="$PREDICT_JOB_ID" \
+  "$(cat "$WORKDIR/06_predict_finalized.sql")" >"$OUTDIR/06_predict_finalized.out" 2>&1 || {
+  echo "[ERROR] ML.PREDICT failed. Last lines:" >&2
+  tail -n 30 "$OUTDIR/06_predict_finalized.out" >&2 || true
+  exit 1
+}
+cat "$OUTDIR/06_predict_finalized.out"
+echo "    verifying predict job $PREDICT_JOB_ID ..."
+bq show -j --project_id="$PROJECT_ID" --format=prettyjson "$PREDICT_JOB_ID" 2>/dev/null | grep -E '"state"|"errorResult"' || echo "    (bq show -j lookup skipped/failed; query exit code was 0)"
+run_sql "Task 4 verify: prediction row count ($PREDICT_START-$PREDICT_END)" \
+  "$WORKDIR/07_predict_count.sql" "$OUTDIR/07_predict_count.out"
+echo "--- Task 4 predict SQL (if the checker still shows 0, paste this into the"
+echo "    BigQuery Console query editor, Run, then Check my progress again) ---"
+cat "$WORKDIR/06_predict_finalized.sql"
+echo "--- end predict SQL ---"
 if grep -qi "predicted_will_buy_on_return_visit" "$OUTDIR/06_predict_finalized.out" 2>/dev/null; then
   echo "    prediction output contains predicted_will_buy_on_return_visit."
 else
@@ -508,4 +571,4 @@ echo "If Task 2 or Task 3 does not clear on the first click despite the roc_auc"
 echo "values above, wait 1-2 minutes and click again (grader lag is reported"
 echo "for this lab); if it still fails, re-run this script (it is idempotent)"
 echo "and check again. See the guide .md troubleshooting section."
-echo "=== GSP341 fix1-2026-12-12 DONE ==="
+echo "=== GSP341 fix2-2026-12-12 DONE ==="

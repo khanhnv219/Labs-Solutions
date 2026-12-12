@@ -3,7 +3,7 @@
 - Lab: https://www.skills.google/course_templates/626/labs/612212
 - Catalog page: https://www.skills.google/focuses/14294
 - Lab version used for this solution: **Manual Last Updated June 18, 2026** (Lab Last Tested June 18, 2026)
-- Script marker: `fix1-2026-12-12`
+- Script marker: `fix2-2026-12-12`
 
 > Lưu ý: bản lab cũ (dataset `bq_dataset`, model Austin bike trips) đã bị Google thay hẳn.
 > Bản hiện tại là bài toán phân loại khách e-commerce: dự đoán khách mới có quay lại mua hàng hay không
@@ -15,13 +15,13 @@ Start Lab bằng tài khoản student (cửa sổ Incognito), mở Cloud Shell, 
 
 ```bash
 curl -LO "https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/main/Create%20ML%20Models%20with%20BigQuery%20ML%20Challenge%20Lab/gsp341.sh"
-grep -n "fix1-2026-12-12" gsp341.sh
+grep -n "fix2-2026-12-12" gsp341.sh
 bash gsp341.sh
 ```
 
 Script hỏi các giá trị chỉ thấy sau khi Start Lab bằng `read -p` (Enter để lấy mặc định tự dò):
 Project ID, Dataset ID (`ecommerce`), Location (`US`), cửa sổ evaluate (`20170501`–`20170630`),
-cửa sổ predict (`20170701`–`20170801`). Không cần sửa file trước khi chạy.
+cửa sổ predict (`20170701`–`20170731`). Không cần sửa file trước khi chạy.
 
 ## Script làm gì (chạy thẳng, không pause)
 
@@ -30,7 +30,7 @@ cửa sổ predict (`20170701`–`20170801`). Không cần sửa file trước k
 | Task 1 | Tạo dataset `ecommerce` (US) nếu chưa có; train `customer_classification_model` (logistic_reg, features `bounces`, `time_on_site`; train `20160801`–`20170430`) bằng đúng query trong guide |
 | Task 2 | `ML.EVALUATE` model Task 1 trên dữ liệu chưa thấy `20170501`–`20170630` (đúng lưu ý trong guide), in `roc_auc` + xếp loại chất lượng |
 | Task 3 | Train `improved_customer_classification_model` thêm features: `latest_ecommerce_progress` (mức checkout), `trafficSource.source/medium` + `channelGrouping` (nguồn traffic), `device.deviceCategory`, `country`, `pageviews`; rồi `ML.EVALUATE` trên cùng cửa sổ `20170501`–`20170630` để so `roc_auc` |
-| Task 4 | Train `finalized_classification_model` bằng đúng query trong guide; `ML.PREDICT` cho khách mới trong tháng cuối của dữ liệu (`20170701`–`20170801`), sắp xếp theo `predicted_will_buy_on_return_visit` giảm dần |
+| Task 4 | Train `finalized_classification_model` bằng đúng query trong guide; `ML.PREDICT` cho khách mới trong tháng cuối của dữ liệu (`20170701`–`20170731`), sắp xếp theo `predicted_will_buy_on_return_visit` giảm dần |
 
 Chi tiết kỹ thuật:
 
@@ -69,7 +69,7 @@ models have been evaluated" — trạng thái cuối lab (cả hai model đều 
 
 - **Project ID**: tự dò từ `gcloud config`, prompt cho sửa — đúng project của lab session.
 - **Location `US`**: guide không ghi location; dữ liệu nguồn `data-to-insights.ecommerce` ở US nên dataset/model phải ở US mới train được. Nếu dataset `ecommerce` đã tồn tại ở location khác, script cảnh báo.
-- **Cửa sổ predict**: guide chỉ nói "the last 1 month (out of 12 months)", không ghi ngày cụ thể. Dữ liệu `web_analytics` chạy `20160801`–`20170801`, tháng cuối là 7/2017 nên script mặc định `20170701`–`20170801` (prompt cho sửa, ví dụ `20170731` nếu muốn strictly tháng 7).
+- **Cửa sổ predict**: guide chỉ nói "the last 1 month (out of 12 months)", không ghi ngày cụ thể. Dữ liệu gồm 12 tháng (8/2016–7/2017): train 9 tháng đầu (`20160801`–`20170430`), evaluate tháng 10–11 (`20170501`–`20170630`), predict tháng cuối (`20170701`–`20170731`). Từ fix2 các cửa sổ này hardcode, không prompt nữa — bản fix1 cho nhập cửa sổ predict nên có trường hợp predict chạy nhầm cửa sổ train `20160801`–`20170430` và checker Task 4 báo 0 điểm dù query chạy thành công.
 - **Cách grader ghi nhận evaluate/predict**: không kiểm chứng được nếu không Start Lab. Script chạy đúng các query `ML.EVALUATE`/`ML.PREDICT` với model và cửa sổ ngày như guide yêu cầu, và in `roc_auc` để đối chiếu (kỳ vọng: baseline ~0.72, improved ~0.91 theo trải nghiệm học viên — chỉ để tham khảo, không phải cam kết).
 
 ## Kết quả kỳ vọng
@@ -78,3 +78,10 @@ models have been evaluated" — trạng thái cuối lab (cả hai model đều 
 - Task 2: `ML.EVALUATE` trên `20170501`–`20170630` trả `roc_auc` của baseline.
 - Task 3: model improved có thêm các feature ở trên, `roc_auc` cao hơn baseline rõ rệt.
 - Task 4: `finalized_classification_model` tồn tại, query predict tháng 7/2017 trả danh sách khách mới kèm `predicted_will_buy_on_return_visit`.
+
+
+## Task 4 không qua dù ML.PREDICT chạy thành công (fix2)
+
+- Kiểm tra cửa sổ ngày trong query predict: phải là `date BETWEEN '20170701' AND '20170731'` (tháng cuối), không phải cửa sổ train `20160801`–`20170430`. Job chạy DONE và có cột `predicted_will_buy_on_return_visit` vẫn bị checker từ chối nếu sai cửa sổ.
+- Không cần train lại: model `ecommerce.finalized_classification_model` đã có thì chỉ chạy lại query predict tháng 7/2017 (script fix2 in sẵn SQL này ở cuối Task 4, hoặc chạy lại toàn bộ script — các bước train dùng `CREATE OR REPLACE MODEL` nên chạy lại an toàn).
+- Nếu chạy bằng `bq` vẫn 0 điểm: dán cùng SQL predict vào BigQuery Console, bấm Run, chờ kết quả hiện, rồi bấm Check my progress Task 4 lại.
