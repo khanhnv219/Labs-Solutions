@@ -6,7 +6,7 @@
 set -Eeuo pipefail
 trap 'echo "ERROR: script stopped at line $LINENO: $BASH_COMMAND" >&2' ERR
 
-echo "=== GSP355 solution fix1-2026-12-12 ==="
+echo "=== GSP355 solution fix2-2026-12-12 ==="
 echo "Values that only appear after Start Lab are asked with read -p below."
 echo "Press Enter to accept a detected default shown in [brackets]."
 echo
@@ -117,6 +117,7 @@ wal_level = logical
 max_worker_processes = 10
 max_replication_slots = 10
 max_wal_senders = 10
+wal_sender_timeout = 0
 listen_addresses = '*'
 EOF_CONF
   echo "Appended pglogical settings to postgresql.conf."
@@ -137,19 +138,42 @@ WAL_LEVEL="$(sudo -u postgres psql -tAc "SHOW wal_level")"
 echo "shared_preload_libraries = $PRELOAD"
 echo "wal_level = $WAL_LEVEL"
 printf '%s' "$PRELOAD" | grep -q pglogical || { echo "FATAL: pglogical not loaded after restart" >&2; exit 1; }
+[ "$WAL_LEVEL" = "logical" ] || { echo "FATAL: wal_level=$WAL_LEVEL, must be logical" >&2; exit 1; }
+# PostgreSQL security releases (14.24+/15.19+/16.15+/17.11+/18.6+, CVE-2026-6471)
+# add output_plugin_libraries, default 'pgoutput, test_decoding' only.
+# pglogical_output is refused ("may not be used as an output plugin") unless
+# listed. Parameter does not exist on older releases - setting it there
+# stops the server starting, so only set it when the server knows it.
+OUT_PLUGINS="$(sudo -u postgres psql -tAc "SELECT current_setting('output_plugin_libraries', true)" || true)"
+echo "output_plugin_libraries = ${OUT_PLUGINS:-<parameter not present on this release>}"
+if [ -n "$OUT_PLUGINS" ] && ! printf '%s' "$OUT_PLUGINS" | grep -q pglogical_output; then
+  echo "Adding pglogical_output to output_plugin_libraries..."
+  echo "output_plugin_libraries = 'pgoutput, test_decoding, pglogical_output'" | sudo tee -a "$CONF_DIR/postgresql.conf" >/dev/null
+  sudo -u postgres psql -tAc "SELECT pg_reload_conf()" >/dev/null
+  sleep 2
+  OUT_PLUGINS="$(sudo -u postgres psql -tAc "SELECT current_setting('output_plugin_libraries', true)")"
+  echo "output_plugin_libraries now = $OUT_PLUGINS"
+  printf '%s' "$OUT_PLUGINS" | grep -q pglogical_output || { echo "FATAL: pglogical_output still not allowed" >&2; exit 1; }
+fi
+sudo -u postgres psql -c "SHOW max_replication_slots" -c "SHOW max_wal_senders" -c "SHOW max_worker_processes" -c "SHOW wal_sender_timeout"
 
 # Migration user (create or update password), replication role.
 sudo -u postgres psql -v ON_ERROR_STOP=1 \
   -v mig_user="$MIGRATION_USER" -v mig_pass="$MIGRATION_PASSWORD" <<'SQL_USER'
 SELECT format('CREATE USER %I PASSWORD %L', :'mig_user', :'mig_pass')
 WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = :'mig_user') \gexec
-SELECT format('ALTER USER %I WITH PASSWORD %L REPLICATION', :'mig_user', :'mig_pass') \gexec
+SELECT format('ALTER USER %I WITH PASSWORD %L LOGIN REPLICATION SUPERUSER', :'mig_user', :'mig_pass') \gexec
 ALTER DATABASE orders OWNER TO :"mig_user";
 SQL_USER
 echo "Migration user $MIGRATION_USER ready (replication)."
 
-# Extension + grants in postgres and orders.
-for DB in postgres orders; do
+# Extension + grants in EVERY non-template database. DMS migrates all
+# databases except template0/template1 - configuring only postgres+orders
+# fails with "failed to sync all databases" if the VM also has e.g.
+# gmemegen_db (same VM image as the DMS lab GSP918).
+ALL_DBS="$(sudo -u postgres psql -tAc "SELECT datname FROM pg_database WHERE datistemplate=false AND datallowconn ORDER BY datname")"
+echo "Databases DMS will migrate:"; printf '  %s\n' $ALL_DBS
+for DB in $ALL_DBS; do
   echo "Configuring database: $DB"
   sudo -u postgres psql -d "$DB" -v ON_ERROR_STOP=1 -v mig_user="$MIGRATION_USER" <<'SQL_GRANT'
 CREATE EXTENSION IF NOT EXISTS pglogical;
@@ -158,22 +182,26 @@ GRANT ALL ON SCHEMA public TO :"mig_user";
 GRANT SELECT ON ALL TABLES IN SCHEMA public TO :"mig_user";
 GRANT ALL ON ALL TABLES IN SCHEMA public TO :"mig_user";
 GRANT SELECT ON ALL SEQUENCES IN SCHEMA public TO :"mig_user";
+GRANT USAGE ON SCHEMA pglogical TO PUBLIC;
 GRANT USAGE ON SCHEMA pglogical TO :"mig_user";
+GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO :"mig_user";
 GRANT ALL ON SCHEMA pglogical TO :"mig_user";
 GRANT SELECT ON ALL TABLES IN SCHEMA pglogical TO :"mig_user";
 SQL_GRANT
 done
 
-# Table ownership in orders to the migration user (shell loop keeps quoting simple).
-for TBL in $(sudo -u postgres psql -d orders -tAc \
-  "SELECT relname FROM pg_class WHERE relkind='r' AND relnamespace='public'::regnamespace"); do
-  echo "  owner: public.$TBL -> $MIGRATION_USER"
-  sudo -u postgres psql -d orders -v ON_ERROR_STOP=1 \
-    -c "ALTER TABLE public.\"$TBL\" OWNER TO \"$MIGRATION_USER\";"
+# Table/sequence ownership in every migrated DB to the migration user.
+for DB in $ALL_DBS; do
+  for TBL in $(sudo -u postgres psql -d "$DB" -tAc "SELECT relname FROM pg_class WHERE relkind IN ('r','S') AND relnamespace='public'::regnamespace"); do
+    echo "  owner: $DB.public.$TBL -> $MIGRATION_USER"
+    sudo -u postgres psql -d "$DB" -v ON_ERROR_STOP=1 -c "ALTER TABLE public.\"$TBL\" OWNER TO \"$MIGRATION_USER\";" 2>/dev/null || sudo -u postgres psql -d "$DB" -v ON_ERROR_STOP=1 -c "ALTER SEQUENCE public.\"$TBL\" OWNER TO \"$MIGRATION_USER\";"
+  done
 done
 
-# Ensure every table in orders.public has a primary key (DMS requirement).
-sudo -u postgres psql -d orders <<'SQL_PK'
+# Ensure every table in every migrated DB has a primary key (DMS requirement).
+for DB in $ALL_DBS; do
+echo "Primary keys in database: $DB"
+sudo -u postgres psql -d "$DB" <<'SQL_PK'
 DO $$
 DECLARE
   tbl_rec RECORD;
@@ -223,18 +251,30 @@ BEGIN
   END LOOP;
 END $$;
 SQL_PK
+done
 
-MISSING="$(sudo -u postgres psql -d orders -tAc "
+MISSING=""
+for DB in $ALL_DBS; do
+  M="$(sudo -u postgres psql -d "$DB" -tAc "
   SELECT string_agg(c.relname, ', ')
   FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
   WHERE c.relkind='r' AND n.nspname='public'
     AND NOT EXISTS (SELECT 1 FROM pg_constraint con
                     WHERE con.conrelid=c.oid AND con.contype='p')")"
+  [ -n "$M" ] && MISSING="$MISSING $DB:[$M]"
+done
 if [ -n "$MISSING" ]; then
-  echo "FATAL: tables still without PK: $MISSING" >&2
+  echo "FATAL: tables still without PK:$MISSING" >&2
   exit 1
 fi
-echo "All orders tables have a primary key."
+echo "All tables in all migrated databases have a primary key."
+echo "=== Source verification (check before creating DMS job) ==="
+sudo -u postgres psql -c "SELECT rolname, rolsuper, rolreplication, rolcanlogin FROM pg_roles WHERE rolname='$MIGRATION_USER'"
+for DB in $ALL_DBS; do
+  echo "-- $DB --"
+  sudo -u postgres psql -d "$DB" -tAc "SELECT 'pglogical extension: ' || coalesce((SELECT extversion FROM pg_extension WHERE extname='pglogical'),'MISSING')"
+done
+sudo -u postgres psql -c "SELECT slot_name, plugin, active FROM pg_replication_slots"
 echo "VM preparation done."
 EOF_SETUP
 
