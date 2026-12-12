@@ -1,6 +1,6 @@
 # Deploy and Manage Apigee X: Challenge Lab || [GSP349](https://www.skills.google/course_templates/661/labs/613017) ||
 
-Created 2026-12-12 (`fix1-2026-12-12`) against the current lab guide
+Created 2026-12-12 (`fix2-2026-12-12`) against the current lab guide
 (manual last updated July 30, 2026): 5 tasks — (1) add `staging`
 environment + `staging-group`, (2) access routing via provisioning
 wizard, (3) NAT address `apigee-nat-ip`, (4) Cloud Armor policy
@@ -14,20 +14,21 @@ to build in this lab; `hello-world` in `eval` is pre-deployed.
 Values that only appear after **Start Lab** (Project ID, region) are
 asked by the script with `read -p` at runtime — nothing to edit before
 running. Fixed lab names: `eval` / `eval-group` (existing), `staging` /
-`staging-group`, hostname `staging.example.com`, instance
-`eval-instance`, NAT `apigee-nat-ip`, policy `protect-apigee`.
+`staging-group`, hostname `staging.example.com`, runtime instance (auto-detected from the Apigee API; usually
+`eval-instance` — note `api-portal` in the lab text is only a naming
+example, not a real instance), NAT `apigee-nat-ip`, policy `protect-apigee`.
 
 ### Run in Cloud Shell
 
 ```bash
 curl -fsSL -o gsp349.sh "https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/main/Deploy%20and%20Manage%20Apigee%20X%20Challenge%20Lab/gsp349.sh?v=$(date +%s)"
-grep -n "fix1-2026" gsp349.sh
+grep -n "fix2-2026" gsp349.sh
 chmod +x gsp349.sh
 ./gsp349.sh
 ```
 
 > GitHub raw can serve a cached copy for a few minutes after a push.
-> If `grep` does not show `fix1-2026-12-12`, wait or download from the
+> If `grep` does not show `fix2-2026-12-12`, wait or download from the
 > commit-specific URL given when the update was reported.
 
 ### Hybrid flow
@@ -38,7 +39,7 @@ chmod +x gsp349.sh
   `cloudkms`); enabling is warn-and-continue because Qwiklabs student
   accounts usually lack `serviceusage.services.enable` and the APIs are
   pre-enabled.
-- Polls the Apigee org / `eval-instance` every 30s with elapsed time
+- Polls the Apigee org every 30s and auto-detects/validates the runtime instance from the API (one instance = used automatically; never type a name like `api-portal` from the naming example) with elapsed time
   (provisioning can take a long while; watch the lab timer).
 - Task 1 via Apigee API (idempotent — detects existing resources):
   environment `staging` with `apiProxyType=PROGRAMMABLE`,
@@ -70,7 +71,7 @@ chmod +x gsp349.sh
 
 **Phase 2 (automatic) — Tasks 3, 4, 5**
 
-- Task 3: creates NAT address **`apigee-nat-ip`** on `eval-instance`
+- Task 3: creates NAT address **`apigee-nat-ip`** on the auto-detected runtime instance (re-validated before Task 3; a 404 instance stops immediately instead of polling)
   via the Apigee API if missing, polls until it has an IP, activates
   it (`:activate`), polls until state `ACTIVE`.
   `>>> Check my progress: Task 3 <<<`
@@ -85,7 +86,7 @@ chmod +x gsp349.sh
   `curl -i https://<IP>.nip.io/hello-world?doc=/bin/ls` should return
   403 once rules propagate (a few minutes; not required for the check).
   `>>> Check my progress: Task 4 <<<`
-- Task 5: attaches **`staging`** to `eval-instance` via the Apigee API
+- Task 5: attaches **`staging`** to the same validated runtime instance via the Apigee API
   if not already attached, polls the long-running operation and then
   the attachment list (can take several minutes).
   `>>> Check my progress: Task 5 <<<`

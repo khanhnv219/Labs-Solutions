@@ -5,11 +5,13 @@
 #   Task 2  access routing                          (MANUAL provisioning wizard)
 #   Task 3  NAT address apigee-nat-ip + activate    (Apigee API, polled)
 #   Task 4  Cloud Armor protect-apigee, RCE rule    (gcloud, idempotent)
-#   Task 5  attach staging to eval-instance         (Apigee API, polled)
+#   Task 5  attach staging to runtime instance      (Apigee API, polled)
+# fix2: instance auto-detected from Apigee API and validated.
+#       api-portal in the lab text is only a naming example, not a real instance.
 set -Eeuo pipefail
 trap 'echo "ERROR: script stopped at line $LINENO: $BASH_COMMAND" >&2' ERR
 
-echo "=== GSP349 solution fix1-2026-12-12 ==="
+echo "=== GSP349 solution fix2-2026-12-12 ==="
 echo "Values that only appear after Start Lab are asked with read -p below."
 echo "Press Enter to accept a detected default shown in [brackets]."
 echo "Watch the lab timer: org provisioning and Task 5 attachment are slow."
@@ -34,10 +36,10 @@ read -rp "Region shown on lab page (org/instance region) [$DEF_REGION]: " REGION
 REGION="${REGION:-$DEF_REGION}"
 echo "Region: ${REGION:-<not set - only used for display/backend lookup>}"
 
-INSTANCE_NAME="eval-instance"
-read -rp "Runtime instance name [$INSTANCE_NAME]: " _inst || true
-INSTANCE_NAME="${_inst:-$INSTANCE_NAME}"
-echo "Instance: $INSTANCE_NAME"
+# Instance NOT prompted here: fix1 prompt had no validation, so a name
+# from the lab naming example (api-portal) could 404 every Task 3/5 call.
+# Real instance is auto-detected below; env preset honoured only if validated.
+INSTANCE_NAME="${INSTANCE_NAME:-}"
 
 # ---------- APIs: check first, never stop on enable permission ----------
 step "Checking APIs (Qwiklabs usually pre-enables these)"
@@ -106,8 +108,80 @@ PY
 
 show_resp() { head -c 600 "$RESP_FILE" 2>/dev/null; echo; }
 
+# list_instance_names: one name per line via GET /organizations/{org}/instances
+list_instance_names() {
+  local code
+  code="$(api GET "/instances")"
+  if [ "$code" != "200" ]; then
+    echo "WARNING: list instances -> HTTP $code" >&2
+    show_resp >&2
+    return 1
+  fi
+  python3 - "$RESP_FILE" <<'PYEOF' 2>/dev/null || true
+import json, sys
+try:
+    d = json.load(open(sys.argv[1]))
+except Exception:
+    sys.exit(0)
+items = d.get("instances", []) if isinstance(d, dict) else []
+for it in items:
+    if isinstance(it, dict) and it.get("name"):
+        print(str(it["name"]).rsplit("/", 1)[-1])
+PYEOF
+}
+
+# resolve_instance: validated INSTANCE_NAME.
+# 1 instance -> auto; multiple -> prefer eval-instance else validated prompt;
+# preset honoured only if in real list; none yet -> return 1.
+resolve_instance() {
+  local names count chosen
+  names="$(list_instance_names || true)"
+  names="$(printf '%s\n' "$names" | sed '/^[[:space:]]*$/d')"
+  [ -z "$names" ] && return 1
+  echo "Apigee instances in org $PROJECT_ID:"
+  printf '%s\n' "$names" | sed 's/^/  - /'
+  count="$(printf '%s\n' "$names" | wc -l | tr -d ' ')"
+  if [ -n "${INSTANCE_NAME:-}" ]; then
+    if printf '%s\n' "$names" | grep -qx "$INSTANCE_NAME"; then
+      echo "Instance (validated): $INSTANCE_NAME"; return 0
+    fi
+    warn "Instance '$INSTANCE_NAME' does NOT exist in this org (see list above). Ignoring it."
+    INSTANCE_NAME=""
+  fi
+  if [ "$count" = "1" ]; then
+    INSTANCE_NAME="$names"; echo "Instance auto-detected (only one): $INSTANCE_NAME"; return 0
+  fi
+  if printf '%s\n' "$names" | grep -qx "eval-instance"; then
+    INSTANCE_NAME="eval-instance"; echo "Instance auto-detected (preferred): $INSTANCE_NAME"; return 0
+  fi
+  while true; do
+    read -rp "Runtime instance name (must be one of the list above): " chosen || true
+    if printf '%s\n' "$names" | grep -qx "$chosen"; then
+      INSTANCE_NAME="$chosen"; echo "Instance (validated): $INSTANCE_NAME"; return 0
+    fi
+    echo "ERROR: '$chosen' is not in the instance list above. Try again." >&2
+  done
+}
+
+# require_instance: before Tasks 3/5, abort clearly if none exists.
+require_instance() {
+  if [ -n "${INSTANCE_NAME:-}" ]; then
+    local code
+    code="$(api GET "/instances/$INSTANCE_NAME")"
+    [ "$code" = "200" ] && return 0
+    warn "Instance '$INSTANCE_NAME' check -> HTTP $code; re-detecting from API..."
+    INSTANCE_NAME=""
+  fi
+  resolve_instance && return 0
+  echo "ERROR: no Apigee runtime instance found in org $PROJECT_ID yet." >&2
+  echo "Eval org/instance may still be provisioning (wizard step 3). Wait, then:" >&2
+  echo "  gcloud apigee instances list --organization=$PROJECT_ID" >&2
+  echo "then re-run this script (idempotent; Tasks 1-2 skipped if done)." >&2
+  exit 1
+}
+
 # ---------- Wait for org / instance provisioning ----------
-step "Waiting for Apigee org + $INSTANCE_NAME provisioning"
+step "Waiting for Apigee org provisioning + detecting runtime instance"
 echo "A colleague started wizard step 3; provisioning may still be running."
 echo "Polling every 30s (up to ~30 min). Do Task 2 wizard only after this."
 START_TS=$(date +%s)
@@ -116,22 +190,25 @@ for i in $(seq 1 60); do
   CODE="$(api GET "")"
   ORG_STATE="$(json_get "$RESP_FILE" state)"
   [ -z "$ORG_STATE" ] && ORG_STATE="$(json_get "$RESP_FILE" provisioningState)"
-  CODE_I="$(api GET "/instances/$INSTANCE_NAME")"
-  INST_STATE="$(json_get "$RESP_FILE" state)"
-  ELAPSED=$(( $(date +%s) - START_TS ))
-  echo "  [$((ELAPSED/60))m$((ELAPSED%60))s] org http=$CODE state=${ORG_STATE:-?}  instance http=$CODE_I state=${INST_STATE:-?}"
-  if [ "$CODE" = "200" ] && { [ "$INST_STATE" = "ACTIVE" ] || [ "$ORG_STATE" = "ACTIVE" ]; }; then
-    ORG_OK=1; echo "Org/instance is ACTIVE."; break
+  INST_STATE="?"; CODE_I="?"
+  [ -z "$INSTANCE_NAME" ] && { resolve_instance || true; }
+  if [ -n "$INSTANCE_NAME" ]; then
+    CODE_I="$(api GET "/instances/$INSTANCE_NAME")"
+    INST_STATE="$(json_get "$RESP_FILE" state)"
   fi
-  # Org reachable is enough to start Task 1 even if instance still warming.
-  if [ "$CODE" = "200" ] && [ "$i" -ge 4 ]; then
+  ELAPSED=$(( $(date +%s) - START_TS ))
+  echo "  [$((ELAPSED/60))m$((ELAPSED%60))s] org http=$CODE state=${ORG_STATE:-?} instance=${INSTANCE_NAME:-<none yet>} http=$CODE_I state=${INST_STATE:-?}"
+  if [ "$CODE" = "200" ] && [ -n "$INSTANCE_NAME" ] && { [ "$INST_STATE" = "ACTIVE" ] || [ "$ORG_STATE" = "ACTIVE" ]; }; then
+    ORG_OK=1; echo "Org/instance is ACTIVE. Instance: $INSTANCE_NAME"; break
+  fi
+  if [ "$CODE" = "200" ] && [ -n "$INSTANCE_NAME" ] && [ "$i" -ge 4 ]; then
     ORG_OK=1
     warn "Org reachable but instance state=${INST_STATE:-unknown}; continuing to Task 1, will re-check before Tasks 3/5."
     break
   fi
   sleep 30
 done
-[ -n "$ORG_OK" ] || warn "Org not confirmed ACTIVE yet; continuing anyway - if Task 1 fails, wait for wizard step 3 and re-run this script (it is idempotent)."
+[ -n "$ORG_OK" ] || warn "Org/instance not confirmed ACTIVE yet; continuing anyway - Tasks 3/5 re-validate instance and abort clearly if none exists. If Task 1 fails, wait for wizard step 3 and re-run (idempotent)."
 
 # ---------- Task 1: staging environment + staging-group ----------
 step "Task 1: staging environment + staging-group (staging.example.com)"
@@ -219,6 +296,7 @@ fi
 echo "Backend service: ${BACKEND_SERVICE:-<unknown>}"
 
 # ---------- Task 3: NAT address ----------
+require_instance
 step "Task 3: create + activate NAT address apigee-nat-ip on $INSTANCE_NAME"
 CODE="$(api GET "/instances/$INSTANCE_NAME/natAddresses/apigee-nat-ip")"
 if [ "$CODE" = "200" ]; then
@@ -226,6 +304,12 @@ if [ "$CODE" = "200" ]; then
 else
   CODE="$(api POST "/instances/$INSTANCE_NAME/natAddresses" '{"name":"apigee-nat-ip"}')"
   echo "Create NAT address -> HTTP $CODE"; show_resp
+  if [ "$CODE" = "404" ]; then
+    echo "ERROR: instance '$INSTANCE_NAME' not found (HTTP 404) - stopping, not polling." >&2
+    echo "Actual instances:" >&2; list_instance_names >&2 || true
+    echo "Re-run this script; it auto-detects the real instance (idempotent)." >&2
+    exit 1
+  fi
 fi
 
 # Poll until NAT address exists with an IP / non-creating state, then activate
@@ -234,6 +318,14 @@ for i in $(seq 1 40); do
   NAT_STATE="$(json_get "$RESP_FILE" state)"
   NAT_IP="$(json_get "$RESP_FILE" ipAddress)"
   echo "  NAT poll $i: http=$CODE state=${NAT_STATE:-?} ip=${NAT_IP:-?}"
+  if [ "$CODE" = "404" ]; then
+    INST_CODE="$(api GET "/instances/$INSTANCE_NAME")"
+    if [ "$INST_CODE" = "404" ]; then
+      echo "ERROR: instance '$INSTANCE_NAME' not found (HTTP 404) - stopping NAT poll." >&2
+      echo "Actual instances:" >&2; list_instance_names >&2 || true; exit 1
+    fi
+    echo "  NAT address not visible yet (instance exists), continuing to poll..."
+  fi
   [ "$CODE" = "200" ] && [ -n "$NAT_IP" ] && break
   [ "$NAT_STATE" = "ACTIVE" ] && break
   sleep 15
@@ -245,7 +337,14 @@ for i in $(seq 1 40); do
   CODE="$(api GET "/instances/$INSTANCE_NAME/natAddresses/apigee-nat-ip")"
   NAT_STATE="$(json_get "$RESP_FILE" state)"
   NAT_IP="$(json_get "$RESP_FILE" ipAddress)"
-  echo "  NAT activation poll $i: state=${NAT_STATE:-?} ip=${NAT_IP:-?}"
+  echo "  NAT activation poll $i: http=$CODE state=${NAT_STATE:-?} ip=${NAT_IP:-?}"
+  if [ "$CODE" = "404" ]; then
+    INST_CODE="$(api GET "/instances/$INSTANCE_NAME")"
+    if [ "$INST_CODE" = "404" ]; then
+      echo "ERROR: instance '$INSTANCE_NAME' not found (HTTP 404) - stopping." >&2
+      list_instance_names >&2 || true; exit 1
+    fi
+  fi
   [ "$NAT_STATE" = "ACTIVE" ] && break
   sleep 15
 done
@@ -339,6 +438,7 @@ fi
 check_marker "Task 4 - Create and attach the Cloud Armor policy"
 
 # ---------- Task 5: attach staging to instance ----------
+require_instance
 step "Task 5: attach staging environment to $INSTANCE_NAME"
 CODE="$(api GET "/instances/$INSTANCE_NAME/attachments")"
 if [ "$CODE" = "200" ] && grep -q '"staging"' "$RESP_FILE"; then
