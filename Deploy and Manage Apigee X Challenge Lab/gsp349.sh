@@ -6,12 +6,12 @@
 #   Task 3  NAT address apigee-nat-ip + activate    (Apigee API, polled)
 #   Task 4  Cloud Armor protect-apigee, RCE rule    (gcloud, idempotent)
 #   Task 5  attach staging to runtime instance      (Apigee API, polled)
-# fix2: instance auto-detected from Apigee API and validated.
+# fix2/fix3: instance auto-detected via REST API (gcloud has no apigee instances command) from Apigee API and validated.
 #       api-portal in the lab text is only a naming example, not a real instance.
 set -Eeuo pipefail
 trap 'echo "ERROR: script stopped at line $LINENO: $BASH_COMMAND" >&2' ERR
 
-echo "=== GSP349 solution fix2-2026-12-12 ==="
+echo "=== GSP349 solution fix3-2026-12-12 ==="
 echo "Values that only appear after Start Lab are asked with read -p below."
 echo "Press Enter to accept a detected default shown in [brackets]."
 echo "Watch the lab timer: org provisioning and Task 5 attachment are slow."
@@ -175,7 +175,7 @@ require_instance() {
   resolve_instance && return 0
   echo "ERROR: no Apigee runtime instance found in org $PROJECT_ID yet." >&2
   echo "Eval org/instance may still be provisioning (wizard step 3). Wait, then:" >&2
-  echo "  gcloud apigee instances list --organization=$PROJECT_ID" >&2
+  echo "  curl -s -H \"Authorization: Bearer \$(gcloud auth print-access-token)\" https://apigee.googleapis.com/v1/organizations/$PROJECT_ID/instances" >&2
   echo "then re-run this script (idempotent; Tasks 1-2 skipped if done)." >&2
   exit 1
 }

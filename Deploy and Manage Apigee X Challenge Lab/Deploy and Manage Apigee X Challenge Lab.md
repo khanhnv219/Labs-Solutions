@@ -1,6 +1,6 @@
 # Deploy and Manage Apigee X: Challenge Lab || [GSP349](https://www.skills.google/course_templates/661/labs/613017) ||
 
-Created 2026-12-12 (`fix2-2026-12-12`) against the current lab guide
+Created 2026-12-12 (`fix3-2026-12-12`) against the current lab guide
 (manual last updated July 30, 2026): 5 tasks — (1) add `staging`
 environment + `staging-group`, (2) access routing via provisioning
 wizard, (3) NAT address `apigee-nat-ip`, (4) Cloud Armor policy
@@ -22,13 +22,13 @@ example, not a real instance), NAT `apigee-nat-ip`, policy `protect-apigee`.
 
 ```bash
 curl -fsSL -o gsp349.sh "https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/main/Deploy%20and%20Manage%20Apigee%20X%20Challenge%20Lab/gsp349.sh?v=$(date +%s)"
-grep -n "fix2-2026" gsp349.sh
+grep -n "fix3-2026" gsp349.sh
 chmod +x gsp349.sh
 ./gsp349.sh
 ```
 
 > GitHub raw can serve a cached copy for a few minutes after a push.
-> If `grep` does not show `fix2-2026-12-12`, wait or download from the
+> If `grep` does not show `fix3-2026-12-12`, wait or download from the
 > commit-specific URL given when the update was reported.
 
 ### Hybrid flow
