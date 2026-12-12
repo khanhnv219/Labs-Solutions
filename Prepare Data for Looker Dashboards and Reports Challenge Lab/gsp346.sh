@@ -1,6 +1,6 @@
 #!/bin/bash
 # GSP346 - Prepare Data for Looker Dashboards and Reports: Challenge Lab
-# fix1-2026-12-12
+# fix2-2026-12-12 (fix1 + Look #4 exact Origin and Destination field path)
 #
 # This is a Looker-UI-only lab: there is no GCP project / Cloud Shell and
 # no gcloud API that creates Looks, so this script cannot (and must not)
@@ -15,7 +15,7 @@
 set -Eeuo pipefail
 trap 'echo "ERROR: script stopped at line $LINENO: $BASH_COMMAND" >&2' ERR
 
-echo "=== GSP346 solution fix1-2026-12-12 ==="
+echo "=== GSP346 solution fix2-2026-12-12 ==="
 echo "Looker UI lab - run this in any terminal next to the Looker tab."
 echo "First: Start Lab -> Open Looker -> log in with the Lab Details"
 echo "Username/Password (Email/Password fields). Never type that password here."
@@ -121,7 +121,15 @@ pause "Look #3 saved?"
 step "Task 1, Look #4: $LOOK4"
 cat <<EOF
 1. Explore -> FAA -> Flights.
-2. Flights > Dimensions: Origin and Destination.
+2. All Fields panel -> Flights group -> Dimensions ->
+   Origin and Destination. This is ONE dimension showing full route
+   names (e.g. SPOKANE INTL to FAIRCHILD AFB). If hidden, search
+   "Origin and Destination" in the field picker and pick the result
+   under the Flights group.
+   WARNING: do NOT use Flights Details > Origin plus
+   Flights Details > Destination instead - those show airport codes
+   (GEG / SKA) and the grader checks the query fields, so the Look
+   fails even if the Average Distance values match.
 3. Custom Fields -> + Add -> Custom Measure:
      Field to measure: Distance   (search/select the Distance field)
      Measure type:     Average
@@ -131,10 +139,15 @@ cat <<EOF
 4. Filter on Average Distance (Miles): is greater than 0
    (hover its column header -> gear -> Filter, or filter button).
 5. Sort Average Distance (Miles) ASCENDING (smallest first, >0).
-6. Row limit = $N4. Visualization type = Table. Run.
+6. Row limit = $N4 (follows YOUR instance title, e.g. Top 8 -> 8;
+   the lab sample image may show 10 rows from a Top 10 instance -
+   ignore the image count). Visualization type = Table. Run.
    Visible columns: Origin and Destination | Average Distance (Miles).
 7. Gear -> Save -> As a Look -> title exactly:
    $LOOK4
+   Keep only ONE Look with this title: overwrite/re-save it and
+   delete any older duplicate (especially a wrong one built from
+   Flights Details Origin/Destination codes).
 EOF
 check_marker "Create Looks"
 pause "Clicked Check my progress for Task 1? (If it fails, see guide troubleshooting; do not redo saved Looks blindly.)"

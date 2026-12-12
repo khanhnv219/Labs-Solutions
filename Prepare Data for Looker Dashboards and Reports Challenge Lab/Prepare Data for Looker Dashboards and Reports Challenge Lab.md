@@ -3,6 +3,10 @@
 Lab: https://www.skills.google/course_templates/628/labs/693310
 (focuses/18116, course template 628). Manual last updated 2025-12-10.
 
+> **fix2-2026-12-12** — Look #4: exact field path for the single
+> **Flights → Dimensions → Origin and Destination** dimension, plus a
+> warning not to substitute Flights Details Origin + Destination codes.
+>
 > **fix1-2026-12-12** — previous version left `YOUR LIMIT` / `NAME YOUR
 > LOOK` / `YOUR DASHBOARD NAME` unresolved and had a wrong Task 3 flow.
 > Those values are **randomised per lab instance** (public lab text shows
@@ -34,7 +38,7 @@ Run the helper (optional but recommended):
 
 ```bash
 curl -LO https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/main/Prepare%20Data%20for%20Looker%20Dashboards%20and%20Reports%20Challenge%20Lab/gsp346.sh
-grep -m1 "fix1-2026-12-12" gsp346.sh   # verify new version (raw cache!)
+grep -m1 "fix2-2026-12-12" gsp346.sh   # verify new version (raw cache!)
 chmod +x gsp346.sh && ./gsp346.sh
 ```
 
@@ -82,15 +86,32 @@ chmod +x gsp346.sh && ./gsp346.sh
 ### Look #4: Smallest average distance — `Top <N4> Airports With Smallest Average Distance`
 
 1. **Explore** → **FAA** → **Flights**.
-2. Dimensions: **Origin and Destination**.
+2. In the **All Fields** panel, open the **Flights** group →
+   **Dimensions** → **Origin and Destination**. This is a *single*
+   dimension that shows full route names, e.g.
+   `SPOKANE INTL to FAIRCHILD AFB`. If you cannot see it, search
+   `Origin and Destination` in the field picker and pick the result
+   under the **Flights** group.
+   - ⚠️ Do **NOT** use **Flights Details → Origin** plus
+     **Flights Details → Destination** instead. Those two separate
+     dimensions show airport codes (e.g. `GEG` / `SKA`), and the
+     grader checks the query fields — the Look fails even when the
+     Average Distance values happen to match.
 3. **Custom Fields → + Add → Custom Measure**:
    - Field to measure: **Distance** (select the field; don't type
      "Average Distance" as free text)
    - Type: **Average**, Name: `Average Distance (Miles)` → Save.
 4. Filter **Average Distance (Miles)** is greater than `0`.
-5. Sort it **ascending** (smallest first). Row limit = `<N4>`.
-6. Visualization = **Table**, Run (2 visible columns). Gear → Save → As
-   a Look, exact title.
+5. Sort it **ascending** (smallest first). Row limit = `<N4>` from
+   *your* instance title (e.g. `Top 8 ...` → row limit `8`). The lab's
+   sample image may show 10 rows because it came from a Top 10
+   instance — your row limit follows your instance's N, not the image.
+6. Visualization = **Table**, Run (2 visible columns:
+   **Origin and Destination** | **Average Distance (Miles)**). Gear →
+   Save → As a Look, exact title. Keep only **one** Look with this
+   title: overwrite/re-save the existing one, and delete any older
+   duplicate (especially a wrong one built from Flights Details
+   Origin/Destination codes).
 
 **▶ Check my progress: Create Looks**
 
@@ -139,7 +160,10 @@ you added one twice — duplicates can fail the grader).
   check first row), row limits set, Table viz for Looks, Bar for merged.
 - Look #2: Facility Type is a **pivot**; Look #1: it is only a filter.
 - Look #3: Percent (3), both count columns hidden, filter `>10000`.
-- Look #4: custom measure is **Average of Distance**, named
-  `Average Distance (Miles)`, filter `>0`, ascending.
+- Look #4: dimension is the single **Flights → Origin and
+  Destination** (full names), *not* Flights Details Origin +
+  Destination (codes); custom measure is **Average of Distance**,
+  named `Average Distance (Miles)`, filter `>0`, ascending, row
+  limit = your instance's N.
 - If a Look already exists with the right title, edit/re-save it instead
   of creating a second copy.
