@@ -1,92 +1,111 @@
-# GSP340 - Build a Data Warehouse with BigQuery: Challenge Lab
+# GSP340 — Build a Data Warehouse with BigQuery: Challenge Lab
 
-Marker: `fix2-2026-12-12`
+Solution script: `gsp340.sh` (marker `fix2-2026-12-12`, commit `055fde3c`).
+The script runs straight through all four tasks with no pause between tasks.
+The only value it prompts for is the partition expiration days from the
+Task 1 text of your own lab instance. Fixed lab values (dataset and table
+names, public datasets) are used directly, and the project ID is
+auto-detected from the Cloud Shell gcloud configuration.
 
-Rewritten for the lab version verified from the user's lab session
-(screenshots, 12 Dec 2026). The earlier fix1 targeted a different lab
-variant (`consolidate_covid_tracker_data`, `pop_data_2019`, missing-data
-query) and does not match this lab's Tasks 2-4.
+## Run the script
 
-## Tasks (current lab)
-
-1. **Create a table partitioned by date.** Create dataset `covid` and table
-   `oxford_policy_tracker` in it, partitioned by `date`, with partition
-   expiration set to the number of days stated in *your* Task 1 text
-   (randomised per instance: 90, 360, 720, 1080, 2175, ...). The table
-   initially uses the schema of
-   `bigquery-public-data.covid19_govt_response.oxford_policy_tracker`, then
-   is populated from that table excluding GBR, BRA, CAN and USA.
-   Use `partition_expiration_days=<N>` in the table OPTIONS - table-level
-   `expiration_timestamp` or dataset `default_table_expiration_days` do
-   not satisfy this check.
-2. **Create a new table for country area data.** Create
-   `covid_data.country_area_data` initially using the schema of
-   `bigquery-public-data.census_bureau_international.country_names_area`
-   (Census Bureau International public dataset), then add the data from
-   `country_names_area`.
-3. **Create a new table for mobility record data.** Create
-   `covid_data.mobility_data` initially using the schema of
-   `bigquery-public-data.covid19_google_mobility.mobility_report`
-   (Google COVID 19 Mobility public dataset), then add the data from
-   `mobility_report`.
-4. **Delete null population and country area data.** Delete from
-   `covid_data.oxford_policy_tracker_by_countries` where `population` is
-   null, then delete where `country_area` is null.
-
-## Run it (Cloud Shell)
+Run in Cloud Shell after starting the lab:
 
 ```bash
-curl -fsSL -o gsp340.sh "https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/<COMMIT>/Build%20a%20Data%20Warehouse%20with%20BigQuery%20Challenge%20Lab/gsp340.sh"
+curl -fsSL -o gsp340.sh "https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/055fde3c942db79051151c1d711c6d91ba17aeb7/Build%20a%20Data%20Warehouse%20with%20BigQuery%20Challenge%20Lab/gsp340.sh"
 grep -n "fix2-2026-12-12" gsp340.sh
 chmod +x gsp340.sh
 ./gsp340.sh
 ```
 
-Replace `<COMMIT>` with the fix2 commit hash (the commit-specific URL
-avoids stale GitHub raw cache; grep must print the marker before running).
+The grep must print the `fix2-2026-12-12` marker before you run the script.
+When prompted, enter the partition expiration days from your Task 1 text
+(for the 12 Dec 2026 instance this was 2175). After the script finishes,
+click **Check my progress** for each task. Check Task 1 early, because its
+partition carries an expiry.
 
-## What the script does
+## Task 1 — Partitioned Oxford policy tracker table
 
-- **Project ID is auto-detected** from `gcloud config` and printed - not
-  prompted. Fixed lab values (dataset/table names, public dataset names)
-  are hardcoded from the lab text - not prompted. The **only prompt** is
-  the partition expiration days, because that number is randomised per
-  instance and cannot be detected: copy it from your Task 1 text
-  (e.g. `2175`).
-- API check-first: enables `bigquery.googleapis.com` only if missing, and
-  warns-and-continues if the student account cannot enable APIs.
-- Waits (with progress, up to 600s) for the pre-created `covid_data`
-  dataset and later for `oxford_policy_tracker_by_countries`, per the
-  lab note that resources may still be provisioning. Detects the
-  `covid_data` location and runs all queries there.
-- Every SQL statement is dry-run validated, printed, then executed.
-- Task 1: two steps mirroring the lab wording - create the partitioned
-  table with the source schema (`WHERE FALSE`), then INSERT excluding
-  GBR/BRA/CAN/USA. Verifies row count, zero excluded-country rows, and
-  reads back `timePartitioning.expirationMs`.
-- Tasks 2-3: same two-step copy (create with source schema, then INSERT),
-  verifies destination row count equals source row count.
-- Task 4: verifies `population` and `country_area` columns exist, prints
-  null counts before, runs the two DELETEs in lab order, verifies both
-  null counts are 0 afterwards.
-- **No pauses**: the script runs straight through Tasks 1-4. Task 4
-  deletes rows only in the pre-created
-  `covid_data.oxford_policy_tracker_by_countries`, a different table from
-  Task 1's `covid.oxford_policy_tracker`, and Tasks 2-3 tables are
-  untouched, so no earlier check is blocked. Click **Check my progress**
-  for all 4 tasks after the script finishes - Task 1 promptly, because
-  its partitions carry an expiration.
-- Idempotent: safe to re-run after a failure. Leftover tables from the
-  old fix1 script (e.g. `covid_data.pop_data_2019`) are harmless and are
-  left untouched.
+- Create dataset `covid`.
+- Create table `oxford_policy_tracker`, partitioned by `date`, using the
+  schema of `bigquery-public-data.covid19_govt_response.oxford_policy_tracker`.
+- Load data from the same public table, excluding country codes GBR, BRA,
+  CAN and USA.
+- Set `partition_expiration_days=<days>` in the table OPTIONS, using the
+  number of days given in your Task 1 text. Use exactly
+  `partition_expiration_days`; `expiration_timestamp` or a dataset-level
+  default table expiration does not satisfy the checker.
 
-## If a check fails
+## Task 2 — Country area data
 
-- Task 1: confirm the expiry number you entered matches your Task 1 text
-  exactly, and that the script's verify line shows
-  `excluded-country rows remaining=0` and the expected `expirationMs`
-  (days x 86400000). Re-run and check promptly.
-- Tasks 2-3: compare the verify row counts (source vs destination).
-- Task 4: verify line must show both null counts = 0.
-- Still failing: re-run `./gsp340.sh` (idempotent), then check again and
-  report the verify lines.
+- Create table `country_area_data` in dataset `covid_data`, initially with
+  the schema of `country_names_area` from the Census Bureau International
+  public dataset:
+  `bigquery-public-data.census_bureau_international.country_names_area`.
+- Add the country area data from that public table into
+  `covid_data.country_area_data`.
+- Verify the row count of `country_area_data` matches the source table.
+
+## Task 3 — Mobility record data
+
+- Create table `mobility_data` in dataset `covid_data`, initially with the
+  schema of `mobility_report` from the Google COVID-19 Mobility public
+  dataset: `bigquery-public-data.covid19_google_mobility.mobility_report`.
+- Add the mobility record data from that public table into
+  `covid_data.mobility_data`.
+- Verify the row count of `mobility_data` matches the source table.
+
+## Task 4 — Delete null population and country area rows
+
+Run against `covid_data.oxford_policy_tracker_by_countries`:
+
+```sql
+DELETE FROM covid_data.oxford_policy_tracker_by_countries
+WHERE population IS NULL;
+
+DELETE FROM covid_data.oxford_policy_tracker_by_countries
+WHERE country_area IS NULL;
+```
+
+Verify afterwards that the counts of rows with null `population` and null
+`country_area` are both 0.
+
+## Dynamic variants — read this before reusing the solution
+
+GSP340 is a **dynamic task**: parts of the lab are randomised per
+instance, and different lab versions carry different task sets. When a new
+variant appears, add support for it alongside the existing version — never
+replace or delete the description of an older variant, because a later
+instance may serve that older variant again.
+
+Known variations:
+
+- **Partition expiration days (Task 1)** are randomised per instance.
+  Values seen so far: 90, 360, 720, 1080 and 2175. Always copy the number
+  from the Task 1 text of the instance you are running; never hardcode a
+  value from a previous instance.
+- **Current task-set variant** (the one this guide and `gsp340.sh` fix2
+  implement): Task 2 copies Census `country_names_area` into
+  `covid_data.country_area_data`; Task 3 copies COVID-19 Mobility
+  `mobility_report` into `covid_data.mobility_data`; Task 4 deletes null
+  `population` / `country_area` rows from
+  `covid_data.oxford_policy_tracker_by_countries`.
+- **Older, different task-set variant** (recorded so it is recognised if
+  it reappears): Task 2 updated a `consolidate_covid_tracker_data` table
+  with mobility data, Task 3 ran a missing-data query, and Task 4 copied a
+  `pop_data_2019` table. This variant does not match the current lab text;
+  it is kept documented here as a known alternate version. If your lab
+  text shows those table names, the fix2 script will not match your
+  instance — add a branch for that variant instead of overwriting this one.
+
+## Notes
+
+- `RequestsDependencyWarning` messages from the `bq` CLI (urllib3 /
+  charset_normalizer version mismatch) are harmless Cloud Shell warnings.
+  They do not fail queries or affect checking; only a BigQuery `ERROR`
+  result matters.
+- The pre-created `covid_data` resources may still be provisioning when
+  the lab starts. If they are not visible yet, wait a short time and
+  reload; the script also waits for the Task 4 table to exist.
+- Check Task 1 soon after the script finishes because its partition has
+  an expiry.
