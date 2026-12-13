@@ -1,6 +1,6 @@
 # Develop Serverless Applications on Cloud Run: Challenge Lab || GSP328 ||
 
-Updated 2026-12-12 (`fix1-2026-12-12`) for the current lab version
+Updated 2026-12-13 (`fix2-2026-12-13`) for the current lab version
 (manual last updated 2026-11-20). The old script in this folder was
 broken against the current lab:
 
@@ -31,11 +31,11 @@ Start the lab, open Cloud Shell, then:
 ```
 curl -LO https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/refs/heads/main/Develop%20Serverless%20Applications%20on%20Cloud%20Run%20Challenge%20Lab/gsp328.sh
 chmod +x gsp328.sh
-grep -m1 "fix1-2026-12-12" gsp328.sh
+grep -m1 "fix2-2026-12-13" gsp328.sh
 ./gsp328.sh
 ```
 
-The grep must print the `fix1-2026-12-12` marker; if it prints nothing
+The grep must print the `fix2-2026-12-13` marker; if it prints nothing
 you got a cached old copy — re-download with a cache-buster:
 `curl -L -o gsp328.sh "https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/refs/heads/main/Develop%20Serverless%20Applications%20on%20Cloud%20Run%20Challenge%20Lab/gsp328.sh?x=$RANDOM"`.
 
@@ -125,3 +125,38 @@ should display billing data from the private service.
   to the billing service is handled by the frontend's service account.
 - If a check fails right after a step, wait 30s and retry once
   (activity-tracking lag), then re-run `./gsp328.sh`.
+
+
+## fix2 (2026-12-13): Task 5 readiness + resume
+
+`prod-api-billing/index.js` has **no `GET /` route** (it is commented out;
+routes are `POST /`, `GET /billing`, `GET /billing/:ref`). Polling `GET /`
+therefore returns Express `404 Cannot GET /` on a perfectly healthy service —
+fix1 burned 180s on that and stopped before Task 6. Verified live 13/12/2026:
+`billing-prod-service-923` Ready=True, authenticated `GET /` -> Express 404,
+unauthenticated -> 403, and **Task 5 Check my progress passed** with that
+deployment.
+
+fix2 readiness for Task 5: authenticated `GET /billing` (expects 200), or
+service `Ready=True` plus any authenticated app response that is not
+401/403. On failure it prints the IAM policy and last 20 log lines.
+
+Re-runs resume: if the private billing service exists and the public one is
+already deleted, Tasks 1-3 and the pause are skipped; an already-Ready
+`billing-prod-service` with image `billing-prod-api:0.1` is not rebuilt or
+redeployed, so a re-run goes straight to Task 6 (frontend SA +
+`roles/run.invoker` on the prod billing service) and Task 7 (frontend prod
+deploy with `BILLING_URL` + frontend SA).
+
+Manual Task 5 verification:
+
+```bash
+gcloud run services describe billing-prod-service-923 --region us-east1 \
+  --format='value(status.conditions[0].status,status.url)'
+PROD_BILLING_URL=$(gcloud run services describe billing-prod-service-923 \
+  --region us-east1 --format='value(status.url)')
+curl -s -o /dev/null -w '%{http_code}\n' \
+  -H "Authorization: Bearer $(gcloud auth print-identity-token --audiences=$PROD_BILLING_URL)" \
+  $PROD_BILLING_URL/billing
+gcloud run services logs read billing-prod-service-923 --region us-east1 --limit 20
+```

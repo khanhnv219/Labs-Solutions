@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # GSP328 - Develop Serverless Applications on Cloud Run: Challenge Lab
-# fix1-2026-12-12
+# fix2-2026-12-13
 #
 # Current lab version (manual last updated 2026-11-20):
 # - Starter files come from gs://<PROJECT_ID>-assets/pet-theory (public
@@ -10,6 +10,14 @@
 # - No run/platform config (fully managed is the default now).
 # - Images stay on gcr.io, as the lab tables require.
 #
+# fix2 (13 Dec 2026): prod-api-billing has NO GET / route (commented out in
+# index.js; routes are POST /, GET /billing, GET /billing/:ref), so polling
+# GET / returns Express 404 "Cannot GET /" on a healthy service. Task 5
+# readiness now polls authenticated GET /billing and accepts Ready=True plus
+# any authenticated app response that is not 401/403. Re-runs detect the
+# Task 3 end-state (private service exists, public service deleted) and
+# resume at Task 4 without the pause or redeploys.
+#
 # Pause policy (12 Dec 2026 rule): this script runs straight through and
 # pauses exactly ONCE - before Task 3 deletes the public billing service,
 # because Task 1 cannot be checked after that deletion. Every other task
@@ -18,7 +26,7 @@
 set -Eeuo pipefail
 trap 'echo "ERROR at line $LINENO: $BASH_COMMAND (exit $?)" >&2' ERR
 
-echo "GSP328 fix1-2026-12-12"
+echo "GSP328 fix2-2026-12-13"
 echo "Develop Serverless Applications on Cloud Run: Challenge Lab"
 
 log() { echo; echo "== $* =="; }
@@ -79,6 +87,73 @@ wait_http() {
     sleep 10
   done
   echo "WARN: $label did not return HTTP 200 within ${timeout_s}s (last HTTP ${code:-none})." >&2
+  return 1
+}
+
+service_ready() {
+  # service_ready NAME -> 0 if Cloud Run Ready condition is True
+  local name="$1" json=""
+  json="$(gcloud run services describe "$name" --project "$PROJECT_ID" \
+    --region "$REGION" --format=json 2>/dev/null || true)"
+  [[ -n "$json" ]] || return 1
+  python3 -c '
+import json, sys
+try:
+    d = json.load(sys.stdin)
+    conds = d.get("status", {}).get("conditions", [])
+    ready = [c for c in conds if c.get("type") == "Ready"]
+    sys.exit(0 if ready and ready[0].get("status") == "True" else 1)
+except Exception:
+    sys.exit(1)
+' <<<"$json"
+}
+
+service_image() {
+  gcloud run services describe "$1" --project "$PROJECT_ID" --region "$REGION" \
+    --format='value(spec.template.spec.containers[0].image)' 2>/dev/null || true
+}
+
+dump_service_debug() {
+  # dump_service_debug NAME
+  local name="$1"
+  echo "--- IAM policy for $name ---"
+  gcloud run services get-iam-policy "$name" --project "$PROJECT_ID" \
+    --region "$REGION" 2>/dev/null || echo "(could not read IAM policy)"
+  echo "--- Last 20 log lines for $name ---"
+  gcloud run services logs read "$name" --project "$PROJECT_ID" \
+    --region "$REGION" --limit 20 2>/dev/null || echo "(could not read logs)"
+}
+
+wait_billing_prod() {
+  # wait_billing_prod URL LABEL TIMEOUT_SECONDS
+  # prod-api-billing routes: POST /, GET /billing, GET /billing/:ref.
+  # GET / is commented out in index.js, so GET / returns Express 404 on a
+  # healthy service. Pass on: authenticated GET /billing == 200, OR service
+  # Ready=True and an authenticated app response that is not 401/403.
+  local url="$1" label="$2" timeout_s="$3"
+  local start=$SECONDS code="" token=""
+  while (( SECONDS - start < timeout_s )); do
+    token="$(identity_token "$url")"
+    code="$(curl -s -o /tmp/gsp328-curl.out -w '%{http_code}' \
+      -H "Authorization: Bearer $token" "$url/billing" || true)"
+    if [[ "$code" == "200" ]]; then
+      echo "$label responded HTTP 200 on GET /billing after $((SECONDS - start))s: $url/billing"
+      head -c 300 /tmp/gsp328-curl.out || true
+      echo
+      return 0
+    fi
+    if [[ "$code" != "401" && "$code" != "403" && "$code" != "000" && -n "$code" ]] \
+       && service_ready "$BILLING_PROD_SERVICE"; then
+      echo "$label is Ready=True and the app answered authenticated GET /billing with HTTP $code"
+      echo "(app is serving; a non-401/403 app response counts as ready for this service)."
+      head -c 300 /tmp/gsp328-curl.out || true
+      echo
+      return 0
+    fi
+    echo "$label not ready yet (GET /billing HTTP ${code:-none}, elapsed $((SECONDS - start))s)..."
+    sleep 10
+  done
+  echo "WARN: $label did not become ready within ${timeout_s}s (last GET /billing HTTP ${code:-none})." >&2
   return 1
 }
 
@@ -194,6 +269,14 @@ for api in run.googleapis.com cloudbuild.googleapis.com iam.googleapis.com stora
   fi
 done
 
+# Resume detection: Task 3 end-state = private billing exists, public gone.
+RESUME=0
+if service_exists "$PRIVATE_BILLING_SERVICE" && ! service_exists "$PUBLIC_BILLING_SERVICE"; then
+  RESUME=1
+  echo "Resume mode: $PRIVATE_BILLING_SERVICE exists and $PUBLIC_BILLING_SERVICE is already deleted."
+  echo "Tasks 1-3 were completed in an earlier run - skipping them (no pause, no redeploy)."
+fi
+
 log "Download the Pet Theory starter files"
 cd "$HOME"
 LAB07="$HOME/pet-theory/lab07"
@@ -224,6 +307,20 @@ else
 fi
 have_code || die "starter code incomplete under $LAB07 (expected unit-api-billing, staging-frontend-billing, staging-api-billing, prod-api-billing, prod-frontend-billing)"
 
+if [[ "$RESUME" == "1" ]]; then
+  log "Tasks 1-3 already done (resume) - reusing existing services"
+  FRONTEND_STAGING_URL=""
+  if service_exists "$FRONTEND_STAGING_SERVICE"; then
+    FRONTEND_STAGING_URL="$(service_url "$FRONTEND_STAGING_SERVICE")"
+  fi
+  BILLING_URL="$(service_url "$PRIVATE_BILLING_SERVICE")"
+  SERVICE_URL="$BILLING_URL"
+  export BILLING_URL SERVICE_URL
+  echo "BILLING_URL=$BILLING_URL"
+  service_ready "$PRIVATE_BILLING_SERVICE" \
+    && echo "$PRIVATE_BILLING_SERVICE Ready=True." \
+    || echo "WARN: $PRIVATE_BILLING_SERVICE Ready condition is not True yet; continuing."
+else
 # ------------------------------------------------------------------ Task 1
 log "Task 1. Enable a public service ($PUBLIC_BILLING_SERVICE)"
 build_image "$LAB07/unit-api-billing" "billing-staging-api:0.1"
@@ -275,6 +372,8 @@ echo "SERVICE_URL=$SERVICE_URL"
 wait_http "$BILLING_URL" yes "Task 3 private billing service" 180 \
   || die "Task 3 private service not responding to an authenticated request; check IAM/logs, then re-run."
 
+fi
+
 # ------------------------------------------------------------------ Task 4
 log "Task 4. Create a billing service account ($BILLING_SA)"
 ensure_sa "$BILLING_SA" "Billing Service Cloud Run"
@@ -282,14 +381,21 @@ BILLING_SA_EMAIL="$SA_EMAIL"
 
 # ------------------------------------------------------------------ Task 5
 log "Task 5. Deploy the billing service ($BILLING_PROD_SERVICE)"
-build_image "$LAB07/prod-api-billing" "billing-prod-api:0.1"
-deploy_service "$BILLING_PROD_SERVICE" "billing-prod-api:0.1" --no-allow-unauthenticated \
-  --service-account "$BILLING_SA_EMAIL"
+if service_exists "$BILLING_PROD_SERVICE" && service_ready "$BILLING_PROD_SERVICE" \
+   && [[ "$(service_image "$BILLING_PROD_SERVICE")" == *"billing-prod-api:0.1"* ]]; then
+  echo "$BILLING_PROD_SERVICE already deployed (billing-prod-api:0.1) and Ready=True - skipping build/deploy."
+else
+  build_image "$LAB07/prod-api-billing" "billing-prod-api:0.1"
+  deploy_service "$BILLING_PROD_SERVICE" "billing-prod-api:0.1" --no-allow-unauthenticated \
+    --service-account "$BILLING_SA_EMAIL"
+fi
 PROD_BILLING_URL="$(service_url "$BILLING_PROD_SERVICE")"
 export PROD_BILLING_URL
 echo "PROD_BILLING_URL=$PROD_BILLING_URL"
-wait_http "$PROD_BILLING_URL" yes "Task 5 production billing service" 180 \
-  || die "Task 5 production billing service not responding to an authenticated request; check IAM/logs, then re-run."
+if ! wait_billing_prod "$PROD_BILLING_URL" "Task 5 production billing service" 120; then
+  dump_service_debug "$BILLING_PROD_SERVICE"
+  die "Task 5 production billing service not ready (see IAM policy + logs above); fix, then re-run (script resumes)."
+fi
 
 # ------------------------------------------------------------------ Task 6
 log "Task 6. Frontend service account ($FRONTEND_SA)"
@@ -313,12 +419,19 @@ done
 
 # ------------------------------------------------------------------ Task 7
 log "Task 7. Redeploy the frontend service ($FRONTEND_PROD_SERVICE)"
-build_image "$LAB07/prod-frontend-billing" "frontend-prod:0.1"
-# Table says unauthenticated (public UI); the frontend calls the private
-# billing service with its own service-account identity via BILLING_URL.
-deploy_service "$FRONTEND_PROD_SERVICE" "frontend-prod:0.1" --allow-unauthenticated \
-  --service-account "$FRONTEND_SA_EMAIL" \
-  --set-env-vars "BILLING_URL=$PROD_BILLING_URL"
+if service_exists "$FRONTEND_PROD_SERVICE" && service_ready "$FRONTEND_PROD_SERVICE" \
+   && [[ "$(service_image "$FRONTEND_PROD_SERVICE")" == *"frontend-prod:0.1"* ]] \
+   && gcloud run services describe "$FRONTEND_PROD_SERVICE" --project "$PROJECT_ID" \
+        --region "$REGION" --format=json 2>/dev/null | grep -q "$PROD_BILLING_URL"; then
+  echo "$FRONTEND_PROD_SERVICE already deployed (frontend-prod:0.1, BILLING_URL matches) and Ready=True - skipping build/deploy."
+else
+  build_image "$LAB07/prod-frontend-billing" "frontend-prod:0.1"
+  # Table says unauthenticated (public UI); the frontend calls the private
+  # billing service with its own service-account identity via BILLING_URL.
+  deploy_service "$FRONTEND_PROD_SERVICE" "frontend-prod:0.1" --allow-unauthenticated \
+    --service-account "$FRONTEND_SA_EMAIL" \
+    --set-env-vars "BILLING_URL=$PROD_BILLING_URL"
+fi
 FRONTEND_PROD_URL="$(service_url "$FRONTEND_PROD_SERVICE")"
 wait_http "$FRONTEND_PROD_URL" no "Task 7 production frontend" 180 \
   || die "Task 7 frontend not responding; check Cloud Run logs, then re-run."
@@ -356,8 +469,9 @@ Open the production frontend in your browser: $FRONTEND_PROD_URL
 It should display billing data fetched from the private billing service.
 
 If a check fails, wait 30s and retry once (activity tracking lag), then
-re-run ./gsp328.sh - it is idempotent. Note: a re-run redeploys the
-Task 1 public service and pauses again before deleting it in Task 3.
+re-run ./gsp328.sh - it resumes: when the private billing service exists
+and the public one is deleted, Tasks 1-3 and the pause are skipped, and
+already-Ready Task 5/7 services are not redeployed.
 
 For your own shell session, the lab's variables were:
   export BILLING_URL=$BILLING_URL
