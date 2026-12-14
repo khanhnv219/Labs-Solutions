@@ -1,6 +1,6 @@
 #!/bin/bash
 # GSP323 Prepare Data for ML APIs on Google Cloud: Challenge Lab
-# VERSION: fix1-2026-12-14
+# VERSION: fix2-2026-12-14
 # Aligned with focuses/11044 (Manual Last Updated August 17, 2026): Dataflow
 # GCS_Text_to_BigQuery from gs://spls/gsp323, Managed Apache Spark SparkPageRank,
 # Speech-to-Text on task3.flac, Natural Language entities on the Odin sentence.
@@ -8,7 +8,7 @@
 # with validation; Project ID and region are auto-detected and printed.
 set -uo pipefail
 
-VERSION_MARKER="fix1-2026-12-14"
+VERSION_MARKER="fix2-2026-12-14"
 log()  { echo "[gsp323] $*"; }
 warn() { echo "[gsp323][WARN] $*" >&2; }
 die()  { echo "[gsp323][ERROR] $*" >&2; exit 1; }
@@ -63,6 +63,30 @@ ensure_api() {
 }
 
 cli_has() { local cmd="$1" pat="${2:-}"; if [ -n "$pat" ]; then $cmd --help 2>/dev/null | grep -q "$pat"; else $cmd --help >/dev/null 2>&1; fi; }
+
+# IAM grant with --condition=None first (required in non-interactive mode
+# when the project policy already contains conditional bindings); if the
+# installed gcloud rejects that flag, retry once without it. Real stderr
+# is captured and printed per failed attempt; prints which route
+# succeeded. Returns non-zero on failure so callers keep warn-and-continue.
+grant_with_condition_fallback() { # label command...
+  local label="$1"; shift
+  local grant_err=""
+  if grant_err="$("$@" --condition=None 2>&1 >/dev/null)"; then
+    log "$label: granted (--condition=None route)."
+    return 0
+  fi
+  if grep -qiE 'unrecognized arguments|no such option|unknown flag|invalid choice.*--condition|--condition.*(not|invalid)' <<<"$grant_err"; then
+    log "$label: installed gcloud rejects --condition; retrying without the flag..."
+    if grant_err="$("$@" 2>&1 >/dev/null)"; then
+      log "$label: granted (fallback route without --condition)."
+      return 0
+    fi
+  fi
+  warn "$label: grant FAILED. gcloud stderr:"
+  echo "$grant_err" >&2
+  return 1
+}
 
 storage_cp() { # src dst [content-type]
   local src="$1" dst="$2" ct="${3:-}"
@@ -221,7 +245,7 @@ main() {
     log "IAM ok: $compute_sa has roles/storage.admin"
   else
     warn "Compute SA lacks roles/storage.admin; attempting to add"
-    gcloud projects add-iam-policy-binding "$PROJECT_ID" --member="serviceAccount:$compute_sa" --role="roles/storage.admin" --condition=None >/dev/null 2>&1 \
+    grant_with_condition_fallback "IAM grant roles/storage.admin" gcloud projects add-iam-policy-binding "$PROJECT_ID" --member="serviceAccount:$compute_sa" --role="roles/storage.admin" \
       || warn "Could not add storage.admin. Continuing; Dataflow/Spark will surface any real error."
   fi
 
