@@ -23,7 +23,7 @@
 # Reruns are resume-safe: an existing engine, existing IAM bindings
 # and a passing agent query are detected and skipped, never redone.
 set -uo pipefail
-SCRIPT_VERSION="fix1-2026-12-14"
+SCRIPT_VERSION="fix2-2026-12-14"
 echo "manage-and-audit-agent-access.sh version: ${SCRIPT_VERSION}"
 trap 'echo "ERROR: script stopped at line $LINENO: $BASH_COMMAND (exit $?)" >&2' ERR
 
@@ -581,16 +581,39 @@ print('\n'.join(roles) if roles else '(no project-level bindings for this princi
 }
 project_has_role() { project_bindings_for_principal | grep -qx "$1"; }
 
+# Project IAM grant with --condition=None first (required in
+# non-interactive mode when the project policy already contains
+# conditional bindings); if the installed gcloud rejects that flag,
+# retry once without it. Real stderr is captured to
+# $HOME/agent-access-iam.err and printed per failed attempt; prints
+# which route succeeded.
+grant_project_role_with_condition_fallback() { # role
+  local role="$1"
+  if gcloud projects add-iam-policy-binding "$PROJECT_ID" \
+       --member="$PRINCIPAL" --role="$role" --condition=None --quiet >/dev/null 2>"$HOME/agent-access-iam.err"; then
+    log "Granted $role (project, --condition=None route)."
+    return 0
+  fi
+  if grep -qiE 'unrecognized arguments|no such option|unknown flag|invalid choice.*--condition|--condition.*(not|invalid)' "$HOME/agent-access-iam.err" 2>/dev/null; then
+    log "Installed gcloud rejects --condition; retrying $role grant without the flag..."
+    if gcloud projects add-iam-policy-binding "$PROJECT_ID" \
+         --member="$PRINCIPAL" --role="$role" --quiet >/dev/null 2>"$HOME/agent-access-iam.err"; then
+      log "Granted $role (project, fallback route without --condition)."
+      return 0
+    fi
+  fi
+  warn "gcloud grant failed for $role. gcloud stderr:"
+  cat "$HOME/agent-access-iam.err" >&2
+  return 1
+}
+
 grant_project_role() { # role
   local role="$1"
   if project_has_role "$role"; then log "Resume: project role $role already granted."; return 0; fi
   log "Granting project role $role to agent principal..."
-  if gcloud projects add-iam-policy-binding "$PROJECT_ID" \
-       --member="$PRINCIPAL" --role="$role" --quiet >/dev/null 2>"$HOME/agent-access-iam.err"; then
-    log "Granted $role (project)."
+  if grant_project_role_with_condition_fallback "$role"; then
     return 0
   fi
-  warn "gcloud grant failed for $role: $(tail -2 "$HOME/agent-access-iam.err" 2>/dev/null)"
   if grep -qi "invalid" "$HOME/agent-access-iam.err" 2>/dev/null; then
     warn "The principal may be wrong. Copy the exact principal:// value from"
     warn "Console > Agent Runtime > your agent > Identity tab."
@@ -599,8 +622,7 @@ grant_project_role() { # role
       read -p "Paste the agent principal (principal://...): " p
     done
     PRINCIPAL="$p"; save_state
-    gcloud projects add-iam-policy-binding "$PROJECT_ID" \
-      --member="$PRINCIPAL" --role="$role" --quiet >/dev/null || return 1
+    grant_project_role_with_condition_fallback "$role" || return 1
     log "Granted $role (project) with corrected principal."
     return 0
   fi
@@ -632,13 +654,20 @@ grant_dataset_role() { # role
   if dataset_has_role "$role"; then log "Resume: dataset role $role already granted."; return 0; fi
   log "Granting dataset role $role on ${DATASET} to agent principal..."
   if [ "$BQ_IAM_ROUTE" = "bq-cli" ]; then
+    # BigQuery dataset IAM does not support IAM Conditions and bq has no
+    # --condition flag, so no --condition=None here (unlike project IAM).
     if bq add-iam-policy-binding --member="$PRINCIPAL" --role="$role" \
          "${PROJECT_ID}:${DATASET}" >/dev/null 2>"$HOME/agent-access-iam.err"; then
       log "Granted $role (dataset, via bq CLI)."; return 0
     fi
-    warn "bq dataset grant failed: $(tail -2 "$HOME/agent-access-iam.err" 2>/dev/null); trying REST fallback."
+    warn "bq dataset grant failed. bq stderr:"
+    cat "$HOME/agent-access-iam.err" >&2
+    warn "Trying REST fallback."
   fi
-  # REST fallback: getIamPolicy -> append binding -> setIamPolicy.
+  # REST fallback: read-modify-write (getIamPolicy -> merge the member
+  # into the existing role binding, or append a new binding -> POST
+  # setIamPolicy with the full policy incl. etag), so existing dataset
+  # bindings are preserved, never overwritten.
   api_call GET "https://bigquery.googleapis.com/bigquery/v2/projects/${PROJECT_ID}/datasets/${DATASET}:getIamPolicy?options.requestedPolicyVersion=3"
   [ "$HTTP_CODE" = "200" ] || { warn "Dataset getIamPolicy HTTP $HTTP_CODE"; return 1; }
   local new_policy
