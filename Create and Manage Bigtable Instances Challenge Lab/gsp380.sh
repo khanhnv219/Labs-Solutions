@@ -1,6 +1,6 @@
 #!/bin/bash
 # GSP380 Create and Manage Bigtable Instances: Challenge Lab
-# marker: fix1-2026-12-14
+# marker: fix2-2026-12-14
 # Tasks: 1 instance+autoscaling | 2 tables+Dataflow imports+questions |
 #        3 replication cluster c2 | 4 backup+restore | 5 delete all
 # Resume-safe: rerun skips finished steps. Pauses once before Task 5 deletes.
@@ -23,6 +23,30 @@ help_has() { # $1..$n-1 = command words, $n = flag/subcommand string to grep
   local needle="${!#}"; local cmd=("${@:1:$#-1}")
   "${cmd[@]}" --help 2>/dev/null | grep -q -- "$needle"
 }
+# fix2: some SDK versions spell the instance flag --instances on list commands
+# (live failure 14/12: `instances tables list --instance=` rejected). Detect the
+# spelling each subcommand actually accepts from its --help text.
+detect_instance_flag() { # $@ = subcommand words; echoes --instances or --instance
+  local help_out
+  help_out="$("$@" --help 2>/dev/null)"
+  if printf '%s' "$help_out" | grep -qE -- '--instances([^a-zA-Z0-9_-]|$)'; then echo "--instances"
+  elif printf '%s' "$help_out" | grep -qE -- '--instance([^a-zA-Z0-9_-]|$)'; then echo "--instance"
+  else echo "--instance"; fi
+}
+detect_all_instance_flags() {
+  TABLES_LIST_FLAG="$(detect_instance_flag gcloud bigtable instances tables list)"
+  TABLES_DESCRIBE_FLAG="$(detect_instance_flag gcloud bigtable instances tables describe)"
+  TABLES_CREATE_FLAG="$(detect_instance_flag gcloud bigtable instances tables create)"
+  TABLES_DELETE_FLAG="$(detect_instance_flag gcloud bigtable instances tables delete)"
+  CLUSTERS_LIST_FLAG="$(detect_instance_flag gcloud bigtable clusters list)"
+  CLUSTERS_DESCRIBE_FLAG="$(detect_instance_flag gcloud bigtable clusters describe)"
+  CLUSTERS_CREATE_FLAG="$(detect_instance_flag gcloud bigtable clusters create)"
+  CLUSTERS_UPDATE_FLAG="$(detect_instance_flag gcloud bigtable clusters update)"
+  BACKUPS_DESCRIBE_FLAG="$(detect_instance_flag gcloud bigtable backups describe)"
+  BACKUPS_CREATE_FLAG="$(detect_instance_flag gcloud bigtable backups create)"
+  BACKUPS_DELETE_FLAG="$(detect_instance_flag gcloud bigtable backups delete)"
+  log "CLI instance-flag spellings: tables-list=${TABLES_LIST_FLAG} tables-describe=${TABLES_DESCRIBE_FLAG} tables-create=${TABLES_CREATE_FLAG} tables-delete=${TABLES_DELETE_FLAG} clusters-list=${CLUSTERS_LIST_FLAG} clusters-describe=${CLUSTERS_DESCRIBE_FLAG} clusters-create=${CLUSTERS_CREATE_FLAG} clusters-update=${CLUSTERS_UPDATE_FLAG} backups-describe=${BACKUPS_DESCRIBE_FLAG} backups-create=${BACKUPS_CREATE_FLAG} backups-delete=${BACKUPS_DELETE_FLAG}"
+}
 check_cli() {
   command -v gcloud >/dev/null || die "gcloud not found. Run this in Cloud Shell."
   local ok=1
@@ -41,6 +65,7 @@ check_cli() {
     warn "REST fallback if edition is rejected: POST https://bigtableadmin.googleapis.com/v2/projects/\$PROJECT_ID/instances with edition=ENTERPRISE, clusters[0].defaultStorageType=SSD (Authorization: Bearer \$(gcloud auth print-access-token))"
   fi
   [ "$ok" = "1" ] || warn "Some gcloud subcommands missing; script will stop at the first one it needs. REST base: https://bigtableadmin.googleapis.com/v2/projects/\$PROJECT_ID/instances/$INSTANCE"
+  detect_all_instance_flags
 }
 
 # ---------- project / zone (panel values are authoritative) ----------
@@ -109,19 +134,19 @@ poll_instance_ready() { # $1 timeout secs
   done
   warn "Instance not READY in $1s. Diagnostics:"
   gcloud bigtable instances describe "$INSTANCE" 2>&1 | tail -n 30
-  gcloud bigtable clusters list --instance="$INSTANCE" 2>&1 | tail -n 20
+  gcloud bigtable clusters list "${CLUSTERS_LIST_FLAG}=$INSTANCE" 2>&1 | tail -n 20
   return 1
 }
 poll_cluster_ready() { # $1 cluster, $2 timeout
   local deadline=$((SECONDS + $2)) state=""
   while [ $SECONDS -lt $deadline ]; do
-    state="$(gcloud bigtable clusters describe "$1" --instance="$INSTANCE" --format='value(state)' 2>/dev/null)"
+    state="$(gcloud bigtable clusters describe "$1" "${CLUSTERS_DESCRIBE_FLAG}=$INSTANCE" --format='value(state)' 2>/dev/null)"
     log "cluster $1 state: ${state:-<unknown>}"
     [ "$state" = "READY" ] && return 0
     sleep 15
   done
   warn "Cluster $1 not READY in $2s. Diagnostics:"
-  gcloud bigtable clusters describe "$1" --instance="$INSTANCE" 2>&1 | tail -n 30
+  gcloud bigtable clusters describe "$1" "${CLUSTERS_DESCRIBE_FLAG}=$INSTANCE" 2>&1 | tail -n 30
   return 1
 }
 job_state() { # $1 job name -> prints state of newest matching job
@@ -149,39 +174,67 @@ poll_job() { # $1 job name, $2 timeout
 poll_backup_ready() { # $1 timeout
   local deadline=$((SECONDS + $1)) state=""
   while [ $SECONDS -lt $deadline ]; do
-    state="$(gcloud bigtable backups describe "$BACKUP" --instance="$INSTANCE" --cluster="$C1" --format='value(state)' 2>/dev/null)"
+    state="$(gcloud bigtable backups describe "$BACKUP" "${BACKUPS_DESCRIBE_FLAG}=$INSTANCE" --cluster="$C1" --format='value(state)' 2>/dev/null)"
     log "backup state: ${state:-<unknown>}"
     [ "$state" = "READY" ] && return 0
     sleep 15
   done
   warn "Backup not READY in $1s. Diagnostics:"
-  gcloud bigtable backups describe "$BACKUP" --instance="$INSTANCE" --cluster="$C1" 2>&1 | tail -n 20
+  gcloud bigtable backups describe "$BACKUP" "${BACKUPS_DESCRIBE_FLAG}=$INSTANCE" --cluster="$C1" 2>&1 | tail -n 20
   return 1
 }
-table_exists() { gcloud bigtable instances tables list --instance="$INSTANCE" --format='value(name)' 2>/dev/null | grep -qx "projects/$PROJECT_ID/instances/$INSTANCE/tables/$1"; }
-poll_table() { # $1 table, $2 timeout
+table_exists() { # $1 table; 0 = exists, 1 = not yet. CLI argument errors fail fast:
+  # print real stderr, flip the list flag spelling once, then describe fallback.
+  local out err rc
+  err="$(mktemp)"
+  if out="$(gcloud bigtable instances tables list "${TABLES_LIST_FLAG}=$INSTANCE" --format='value(name)' 2>"$err")"; then
+    printf '%s\n' "$out" | grep -qx "projects/$PROJECT_ID/instances/$INSTANCE/tables/$1"; rc=$?
+    rm -f "$err"; return $rc
+  fi
+  warn "tables list failed (flag ${TABLES_LIST_FLAG}); stderr:"; sed 's/^/ /' "$err" >&2
+  if grep -qi 'unrecognized arguments' "$err"; then
+    if [ "$TABLES_LIST_FLAG" = "--instances" ]; then TABLES_LIST_FLAG="--instance"; else TABLES_LIST_FLAG="--instances"; fi
+    warn "switching tables-list flag to ${TABLES_LIST_FLAG} and retrying immediately (no 300s poll on a CLI error)"
+    if out="$(gcloud bigtable instances tables list "${TABLES_LIST_FLAG}=$INSTANCE" --format='value(name)' 2>"$err")"; then
+      printf '%s\n' "$out" | grep -qx "projects/$PROJECT_ID/instances/$INSTANCE/tables/$1"; rc=$?
+      rm -f "$err"; return $rc
+    fi
+    warn "tables list still failing; stderr:"; sed 's/^/ /' "$err" >&2
+  fi
+  if gcloud bigtable instances tables describe "$1" "${TABLES_DESCRIBE_FLAG}=$INSTANCE" >/dev/null 2>"$err"; then
+    log "table $1 exists (tables-describe fallback route)"
+    rm -f "$err"; return 0
+  fi
+  if grep -qi 'unrecognized arguments' "$err"; then
+    warn "tables describe also rejected flag ${TABLES_DESCRIBE_FLAG}; stderr:"; sed 's/^/ /' "$err" >&2
+    rm -f "$err"
+    die "cannot verify table $1: gcloud rejected both flag spellings (see stderr above)"
+  fi
+  rm -f "$err"; return 1
+}
+poll_table() { # $1 table, $2 timeout (genuine propagation delay only; CLI errors fail fast in table_exists)
   local deadline=$((SECONDS + $2))
   while [ $SECONDS -lt $deadline ]; do
     table_exists "$1" && { log "table $1 exists"; return 0; }
     sleep 15
   done
   warn "Table $1 did not appear in $2s. Current tables:"
-  gcloud bigtable instances tables list --instance="$INSTANCE" 2>&1 | tail -n 10
+  gcloud bigtable instances tables list "${TABLES_LIST_FLAG}=$INSTANCE" 2>&1 | tail -n 10
   return 1
 }
 
 # ---------- Task 1 ----------
 ensure_autoscaling() { # $1 cluster
   local cur
-  cur="$(gcloud bigtable clusters describe "$1" --instance="$INSTANCE" --format='value(autoscalingConfig.autoscalingLimits.minNodes,autoscalingConfig.autoscalingLimits.maxNodes,autoscalingConfig.autoscalingTargets.cpuUtilizationPercent)' 2>/dev/null)"
+  cur="$(gcloud bigtable clusters describe "$1" "${CLUSTERS_DESCRIBE_FLAG}=$INSTANCE" --format='value(autoscalingConfig.autoscalingLimits.minNodes,autoscalingConfig.autoscalingLimits.maxNodes,autoscalingConfig.autoscalingTargets.cpuUtilizationPercent)' 2>/dev/null)"
   if [ "$cur" = "1	5	60" ] || [ "$cur" = "1 5 60" ]; then
     log "cluster $1 autoscaling already 1-5 nodes @60% CPU; skipping update"; return 0
   fi
   log "cluster $1 autoscaling now: '${cur:-none}' -> setting 1-5 @60"
-  gcloud bigtable clusters update "$1" --instance="$INSTANCE" \
+  gcloud bigtable clusters update "$1" "${CLUSTERS_UPDATE_FLAG}=$INSTANCE" \
     --autoscaling-min-nodes=1 --autoscaling-max-nodes=5 --autoscaling-cpu-target=60 --quiet \
     || die "autoscaling update failed for $1"
-  gcloud bigtable clusters describe "$1" --instance="$INSTANCE" \
+  gcloud bigtable clusters describe "$1" "${CLUSTERS_DESCRIBE_FLAG}=$INSTANCE" \
     --format='value(autoscalingConfig.autoscalingLimits.minNodes,autoscalingConfig.autoscalingLimits.maxNodes,autoscalingConfig.autoscalingTargets.cpuUtilizationPercent)' \
     | sed 's/^/[gsp380] read-back min\/max\/cpu: /'
 }
@@ -216,7 +269,7 @@ ensure_table() { # $1 table, $2 families csv
   if table_exists "$1"; then
     log "table $1 exists; verifying column families"
     local fams
-    fams="$(gcloud bigtable instances tables describe "$1" --instance="$INSTANCE" --format='value(columnFamilies)' 2>/dev/null)"
+    fams="$(gcloud bigtable instances tables describe "$1" "${TABLES_DESCRIBE_FLAG}=$INSTANCE" --format='value(columnFamilies)' 2>/dev/null)"
     log "table $1 columnFamilies read-back: ${fams:-<unreadable>}"
     local f; IFS=',' read -ra _f <<< "$2"
     for f in "${_f[@]}"; do
@@ -224,7 +277,7 @@ ensure_table() { # $1 table, $2 families csv
     done
     return 0
   fi
-  gcloud bigtable instances tables create "$1" --instance="$INSTANCE" --project="$PROJECT_ID" \
+  gcloud bigtable instances tables create "$1" "${TABLES_CREATE_FLAG}=$INSTANCE" --project="$PROJECT_ID" \
     --column-families="$2" --quiet || die "table create failed: $1"
   poll_table "$1" 300 || die "table $1 not visible after create"
 }
@@ -289,10 +342,10 @@ EOF
 # ---------- Task 3 ----------
 task3() {
   log "=== Task 3: replication cluster $C2 in $ZONE2, autoscaling matches c1 ==="
-  if gcloud bigtable clusters describe "$C2" --instance="$INSTANCE" >/dev/null 2>&1; then
+  if gcloud bigtable clusters describe "$C2" "${CLUSTERS_DESCRIBE_FLAG}=$INSTANCE" >/dev/null 2>&1; then
     log "cluster $C2 exists; resuming"
   else
-    gcloud bigtable clusters create "$C2" --instance="$INSTANCE" --zone="$ZONE2" --quiet \
+    gcloud bigtable clusters create "$C2" "${CLUSTERS_CREATE_FLAG}=$INSTANCE" --zone="$ZONE2" --quiet \
       || die "cluster $C2 create failed (zone $ZONE2 available?)"
   fi
   poll_cluster_ready "$C2" 900 || die "cluster $C2 not READY"
@@ -302,15 +355,15 @@ task3() {
 # ---------- Task 4 ----------
 task4() {
   log "=== Task 4: backup $BACKUP (7d) -> restore $RESTORED ==="
-  if gcloud bigtable backups describe "$BACKUP" --instance="$INSTANCE" --cluster="$C1" >/dev/null 2>&1; then
+  if gcloud bigtable backups describe "$BACKUP" "${BACKUPS_DESCRIBE_FLAG}=$INSTANCE" --cluster="$C1" >/dev/null 2>&1; then
     log "backup $BACKUP exists; resuming"
   else
-    gcloud bigtable backups create "$BACKUP" --instance="$INSTANCE" --cluster="$C1" \
+    gcloud bigtable backups create "$BACKUP" "${BACKUPS_CREATE_FLAG}=$INSTANCE" --cluster="$C1" \
       --table="PersonalizedProducts" --retention-period=7d --quiet \
       || die "backup create failed"
   fi
   poll_backup_ready 900 || die "backup not READY"
-  gcloud bigtable backups describe "$BACKUP" --instance="$INSTANCE" --cluster="$C1" \
+  gcloud bigtable backups describe "$BACKUP" "${BACKUPS_DESCRIBE_FLAG}=$INSTANCE" --cluster="$C1" \
     --format='value(state,expireTime)' | sed 's/^/[gsp380] read-back backup state\/expire: /'
   if table_exists "$RESTORED"; then
     log "restored table $RESTORED exists; skipping restore"
@@ -329,16 +382,16 @@ task5() {
   if ! gcloud bigtable instances describe "$INSTANCE" >/dev/null 2>&1; then
     log "instance already gone; Task 5 already done"; return 0
   fi
-  if gcloud bigtable backups describe "$BACKUP" --instance="$INSTANCE" --cluster="$C1" >/dev/null 2>&1; then
-    gcloud bigtable backups delete "$BACKUP" --instance="$INSTANCE" --cluster="$C1" --quiet \
+  if gcloud bigtable backups describe "$BACKUP" "${BACKUPS_DESCRIBE_FLAG}=$INSTANCE" --cluster="$C1" >/dev/null 2>&1; then
+    gcloud bigtable backups delete "$BACKUP" "${BACKUPS_DELETE_FLAG}=$INSTANCE" --cluster="$C1" --quiet \
       || warn "backup delete failed; instance delete will still remove it"
   else log "backup already gone"; fi
   local tables t
-  tables="$(gcloud bigtable instances tables list --instance="$INSTANCE" --format='value(name)' 2>/dev/null | sed 's|.*/tables/||')"
+  tables="$(gcloud bigtable instances tables list "${TABLES_LIST_FLAG}=$INSTANCE" --format='value(name)' 2>/dev/null | sed 's|.*/tables/||')"
   for t in $tables; do
     log "deleting table $t"
-    if help_has gcloud bigtable instances tables delete --instance; then
-      gcloud bigtable instances tables delete "$t" --instance="$INSTANCE" --quiet 2>/dev/null \
+    if help_has gcloud bigtable instances tables delete "$TABLES_DELETE_FLAG"; then
+      gcloud bigtable instances tables delete "$t" "${TABLES_DELETE_FLAG}=$INSTANCE" --quiet 2>/dev/null \
         || { warn "gcloud table delete failed for $t; trying cbt"; cbt -project="$PROJECT_ID" -instance="$INSTANCE" deletetable "$t" 2>/dev/null || warn "table $t will be removed by instance delete"; }
     else
       cbt -project="$PROJECT_ID" -instance="$INSTANCE" deletetable "$t" 2>/dev/null || warn "no table-delete route for $t; instance delete will remove it"
@@ -355,7 +408,7 @@ task5() {
 }
 
 main() {
-  echo "[gsp380] GSP380 fix1-2026-12-14 starting"
+  echo "[gsp380] GSP380 fix2-2026-12-14 starting"
   check_cli
   detect_project
   detect_zone
