@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ARC100 "Store, Process, and Manage Data on Google Cloud: Challenge Lab" (Console variant)
-# Script version marker: fix1-2026-12-14
+# Script version marker: fix2-2026-12-14
 # Matched against the current lab manual (Manual Last Updated November 5, 2026):
 #   Task 1 bucket, Task 2 Pub/Sub topic, Task 3 Cloud Run function (2nd gen, Node.js 22,
 #   Cloud Storage trigger, sharp thumbnail code), Task 4 upload image and verify thumbnail.
@@ -9,7 +9,7 @@
 # Console click instructions.
 set -uo pipefail
 
-SCRIPT_MARKER="fix1-2026-12-14"
+SCRIPT_MARKER="fix2-2026-12-14"
 echo "=== ARC100 solution script ${SCRIPT_MARKER} ==="
 
 POLL_INTERVAL="${POLL_INTERVAL:-15}"
@@ -109,10 +109,39 @@ fi
 COMPUTE_SA="${PROJECT_NUMBER}-compute@developer.gserviceaccount.com"
 EVENTARC_SA="service-${PROJECT_NUMBER}@gcp-sa-eventarc.iam.gserviceaccount.com"
 
+# fix2: try --condition=None first (required non-interactively when the
+# policy already contains conditional bindings); only if the installed
+# gcloud rejects that flag as unrecognized/unknown, retry once without it.
+# Real stderr is captured (kept in /tmp/arc100-iam-err.txt) and printed per
+# failed attempt; the route that succeeded is printed. Mirrors the GSP315
+# fix3 grant_with_condition_fallback pattern.
+grant_with_condition_fallback() { # $1 label, rest: command...
+  local label="$1"; shift
+  local grant_err=""
+  if grant_err="$("$@" --condition=None 2>&1 >/dev/null)"; then
+    log "$label: granted (--condition=None route)."
+    return 0
+  fi
+  printf '%s\n' "$grant_err" > /tmp/arc100-iam-err.txt
+  if grep -qiE 'unrecognized arguments|no such option|unknown flag|invalid choice.*--condition|--condition.*(not|invalid)' <<<"$grant_err"; then
+    warn "$label: installed gcloud rejects --condition; first-attempt stderr was:"
+    sed 's/^/    /' /tmp/arc100-iam-err.txt >&2 || true
+    warn "$label: retrying without the flag..."
+    if grant_err="$("$@" 2>&1 >/dev/null)"; then
+      log "$label: granted (fallback route without --condition)."
+      return 0
+    fi
+    printf '%s\n' "$grant_err" > /tmp/arc100-iam-err.txt
+  fi
+  sed 's/^/    /' /tmp/arc100-iam-err.txt >&2 || true
+  return 1
+}
+
 grant_project_role() { # $1 member, $2 role
   log "Granting $2 to $1"
-  gcloud projects add-iam-policy-binding "${PROJECT_ID}" --member="$1" --role="$2" --condition=None >/dev/null 2>/tmp/arc100-iam-err.txt \
-    || { warn "IAM grant $2 -> $1 failed (may already exist or permission is limited). Continuing."; sed 's/^/    /' /tmp/arc100-iam-err.txt >&2 || true; }
+  grant_with_condition_fallback "IAM grant $2 -> $1" \
+    gcloud projects add-iam-policy-binding "${PROJECT_ID}" --member="$1" --role="$2" \
+    || warn "IAM grant $2 -> $1 failed (may already exist or permission is limited). Continuing."
 }
 if [[ -n "${GCS_SA}" ]]; then
   log "Cloud Storage service account: ${GCS_SA}"
@@ -122,9 +151,10 @@ else
 fi
 grant_project_role "serviceAccount:${COMPUTE_SA}" "roles/eventarc.eventReceiver"
 log "Granting roles/iam.serviceAccountTokenCreator to the Eventarc service agent on ${COMPUTE_SA}"
-gcloud iam service-accounts add-iam-policy-binding "${COMPUTE_SA}" \
-  --member="serviceAccount:${EVENTARC_SA}" --role="roles/iam.serviceAccountTokenCreator" >/dev/null 2>/tmp/arc100-iam-err.txt \
-  || { warn "Token Creator grant failed (may already exist). Continuing."; sed 's/^/    /' /tmp/arc100-iam-err.txt >&2 || true; }
+grant_with_condition_fallback "Token Creator grant roles/iam.serviceAccountTokenCreator -> serviceAccount:${EVENTARC_SA} on ${COMPUTE_SA}" \
+  gcloud iam service-accounts add-iam-policy-binding "${COMPUTE_SA}" \
+  --member="serviceAccount:${EVENTARC_SA}" --role="roles/iam.serviceAccountTokenCreator" \
+  || warn "Token Creator grant failed (may already exist). Continuing."
 
 # ---------- Task 1: bucket (runtime list first; create under the exact checker name) ----------
 log "Task 1: bucket gs://${BUCKET} in ${REGION}"
