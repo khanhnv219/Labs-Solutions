@@ -1,6 +1,6 @@
 #!/bin/bash
 # ARC109 Deploy and Secure Serverless APIs with API Gateway: Challenge Lab
-# arc109 fix1-2026-12-14
+# arc109 fix2-2026-12-14
 # Manual Last Updated October 13, 2026 (skills.google focuses/61484, course 662)
 # Tasks: 1) Gen2 Cloud Run function gcfunction (nodejs22, public) returning "Hello World!"
 #        2) API Gateway gcfunction-api exposing GET /gcfunction via openapispec.yaml
@@ -11,7 +11,7 @@
 # Resume-safe: reruns detect finished tasks and skip them.
 
 set -u
-MARKER="arc109 fix1-2026-12-14"
+MARKER="arc109 fix2-2026-12-14"
 echo "=== $MARKER ==="
 
 FUNCTION_NAME="gcfunction"
@@ -92,6 +92,34 @@ done
 
 # ---------- IAM grants (check-first, warn-continue) ----------
 echo "--- IAM grants (check-first) ---"
+# fix2: try --condition=None first (required non-interactively when the
+# policy already contains conditional bindings); only if the installed
+# gcloud rejects that flag as unrecognized/unknown, retry once without it.
+# Real stderr is captured (kept in /tmp/arc109-iam.err) and printed per
+# failed attempt; the route that succeeded is printed. Mirrors the GSP315
+# fix3 grant_with_condition_fallback pattern.
+grant_with_condition_fallback() { # label command...
+  local label="$1"; shift
+  local grant_err=""
+  if grant_err="$("$@" --condition=None 2>&1 >/dev/null)"; then
+    echo "$label: granted (--condition=None route)."
+    return 0
+  fi
+  printf '%s\n' "$grant_err" > /tmp/arc109-iam.err
+  if grep -qiE 'unrecognized arguments|no such option|unknown flag|invalid choice.*--condition|--condition.*(not|invalid)' <<<"$grant_err"; then
+    echo "WARNING: $label: installed gcloud rejects --condition; first-attempt stderr was:" >&2
+    sed 's/^/    /' /tmp/arc109-iam.err >&2 || true
+    echo "$label: retrying without the flag..."
+    if grant_err="$("$@" 2>&1 >/dev/null)"; then
+      echo "$label: granted (fallback route without --condition)."
+      return 0
+    fi
+    printf '%s\n' "$grant_err" > /tmp/arc109-iam.err
+  fi
+  sed 's/^/    /' /tmp/arc109-iam.err >&2 || true
+  return 1
+}
+
 grant_if_missing() { # member role label
   local member="$1" role="$2" label="$3"
   if gcloud projects get-iam-policy "$PROJECT_ID" --format=json 2>/dev/null | grep -q "\"$member\"" && \
@@ -99,9 +127,9 @@ grant_if_missing() { # member role label
     echo "IAM binding present (member+role seen in policy): $label"
   else
     echo "Granting $role to $member ($label)"
-    if ! gcloud projects add-iam-policy-binding "$PROJECT_ID" --member="serviceAccount:$member" --role="$role" --quiet >/dev/null 2>/tmp/arc109-iam.err; then
+    if ! grant_with_condition_fallback "IAM grant $label" \
+        gcloud projects add-iam-policy-binding "$PROJECT_ID" --member="serviceAccount:$member" --role="$role" --quiet; then
       echo "WARNING: grant failed for $label; continuing (binding may already exist or student lacks permission)."
-      sed 's/^/    /' /tmp/arc109-iam.err 2>/dev/null | head -5
     fi
   fi
 }
