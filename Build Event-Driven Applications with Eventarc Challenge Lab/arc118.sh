@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ARC118 "Build Event-Driven Applications with Eventarc: Challenge Lab"
-# Script version marker: fix1-2026-12-14
+# Script version marker: fix2-2026-12-14
 # Matched against the current lab manual (Manual Last Updated April 16, 2026,
 # skills.google focuses/63244, course_templates/727):
 #   Task 1 Pub/Sub topic <PROJECT_ID>-topic + subscription <PROJECT_ID>-topic-sub
@@ -12,7 +12,7 @@
 # service-agent retries, real readiness polling and log-verified delivery.
 set -uo pipefail
 
-SCRIPT_MARKER="fix1-2026-12-14"
+SCRIPT_MARKER="fix2-2026-12-14"
 echo "=== ARC118 solution script ${SCRIPT_MARKER} ==="
 
 POLL_INTERVAL="${POLL_INTERVAL:-10}"
@@ -133,20 +133,54 @@ done
 step "Grant IAM prerequisites (warn-and-continue)"
 COMPUTE_SA="${PROJECT_NUMBER}-compute@developer.gserviceaccount.com"
 EVENTARC_SA="service-${PROJECT_NUMBER}@gcp-sa-eventarc.iam.gserviceaccount.com"
+# fix2 (IAM-condition audit): every add-iam-policy-binding tries
+# --condition=None first (required non-interactively when the policy already
+# holds conditional bindings). Only an unrecognized-flag stderr triggers one
+# flag-less retry. Real stderr is printed for every failed attempt.
+grant_with_condition_fallback() { # $1 label, rest = gcloud command (without --condition)
+  local label="$1"; shift
+  local grant_err=""
+  if grant_err="$("$@" --condition=None 2>&1 >/dev/null)"; then
+    log "${label}: granted (--condition=None route)."
+    return 0
+  fi
+  warn "${label}: attempt with --condition=None failed. gcloud stderr:"
+  echo "${grant_err}" >&2
+  if grep -qiE 'unrecognized arguments|no such option|no such flag|unknown flag|invalid choice.*--condition|--condition.*(not|invalid)' <<<"${grant_err}"; then
+    warn "${label}: installed gcloud rejects --condition; retrying once without the flag..."
+    if grant_err="$("$@" 2>&1 >/dev/null)"; then
+      log "${label}: granted (fallback route without --condition)."
+      return 0
+    fi
+    warn "${label}: flag-less retry also failed. gcloud stderr:"
+    echo "${grant_err}" >&2
+  fi
+  return 1
+}
 grant() { # $1 member $2 role $3 description ; project-level
-  if gcloud projects add-iam-policy-binding "${PROJECT_ID}" --member="$1" --role="$2" --condition=None >/dev/null 2>/tmp/arc118-iam-err.txt; then
+  if grant_with_condition_fallback "Grant $2 to $1 ($3)" gcloud projects add-iam-policy-binding "${PROJECT_ID}" --member="$1" --role="$2"; then
     log "Granted $2 to $1 ($3)"
   else
-    warn "Could not grant $2 to $1 ($3); continuing. Error: $(tail -1 /tmp/arc118-iam-err.txt 2>/dev/null)"
+    warn "Could not grant $2 to $1 ($3); continuing (gcloud stderr printed above)."
   fi
 }
 grant "serviceAccount:${COMPUTE_SA}" "roles/eventarc.eventReceiver" "trigger service account can receive Eventarc events"
 grant "serviceAccount:${COMPUTE_SA}" "roles/run.invoker" "trigger service account can invoke the sink"
+# Ensure the Eventarc service identity exists before granting it TokenCreator
+# (fix2, mirroring GSP315 fix3): identity creation auto-grants
+# roles/eventarc.serviceAgent and makes the EVENTARC_SA principal grantable.
+log "Ensuring the Eventarc service identity exists..."
+if identity_out="$(gcloud services identity create --service=eventarc.googleapis.com --project="${PROJECT_ID}" 2>&1)"; then
+  log "Eventarc service identity: ${identity_out}"
+else
+  warn "Eventarc identity create failed; continuing (trigger creation retries cover propagation). gcloud stderr:"
+  echo "${identity_out}" >&2
+fi
 # Eventarc service agent mints OIDC tokens for the trigger service account.
-if gcloud iam service-accounts add-iam-policy-binding "${COMPUTE_SA}" --member="serviceAccount:${EVENTARC_SA}" --role="roles/iam.serviceAccountTokenCreator" >/dev/null 2>/tmp/arc118-iam-err.txt; then
+if grant_with_condition_fallback "Grant roles/iam.serviceAccountTokenCreator to Eventarc service agent on ${COMPUTE_SA}" gcloud iam service-accounts add-iam-policy-binding "${COMPUTE_SA}" --member="serviceAccount:${EVENTARC_SA}" --role="roles/iam.serviceAccountTokenCreator"; then
   log "Granted roles/iam.serviceAccountTokenCreator to Eventarc service agent on ${COMPUTE_SA}"
 else
-  warn "Could not grant tokenCreator to the Eventarc service agent yet (it may not exist until the first trigger); trigger creation retries will cover propagation. Error: $(tail -1 /tmp/arc118-iam-err.txt 2>/dev/null)"
+  warn "Could not grant tokenCreator to the Eventarc service agent yet (it may still be propagating); trigger creation retries will cover propagation (gcloud stderr printed above)."
 fi
 
 # ---------- Task 1: Pub/Sub topic + subscription ----------
