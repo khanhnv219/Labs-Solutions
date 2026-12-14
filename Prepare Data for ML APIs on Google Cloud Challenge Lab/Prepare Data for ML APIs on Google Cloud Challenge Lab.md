@@ -1,24 +1,49 @@
-# Prepare Data for ML APIs on Google Cloud: Challenge Lab || [GSP323](https://www.cloudskillsboost.google/focuses/11044?parent=catalog) ||
+# Prepare Data for ML APIs on Google Cloud: Challenge Lab || [GSP323](https://www.skills.google/focuses/11044?parent=catalog) ||
 
-## 🔑 Solution [here](https://youtu.be/5sVbeF_fsco)
+Version: `fix1-2026-12-14` — aligned with the current lab text (Manual Last Updated August 17, 2026): inputs under `gs://spls/gsp323`, Managed Apache Spark `SparkPageRank`, Speech-to-Text `task3.flac`, Natural Language Odin sentence.
 
-### ⚙️ Execute the Following Commands in Cloud Shell
+## Panel values (script prompts for the randomised ones)
 
+Project ID and region are auto-detected and printed. The script then prompts (validated, no defaults) for the values your lab instance assigns — copy each one from your task text:
+
+| Prompt | Copy from |
+|---|---|
+| BigQuery dataset name | Task 1: "Create a BigQuery dataset called …" |
+| BigQuery table name | Task 1: "with a table called …" |
+| Cloud Storage bucket name | Task 1: "Create a Cloud Storage Bucket called …" (name only, no `gs://`) |
+| Spark cluster name | Task 2 if your text names one; otherwise type `gsp323-cluster` |
+| Task 3 upload destination | Task 3: "upload the resulting file to: …" (full `gs://…` URI) |
+| Task 4 upload destination | Task 4: "upload the resulting file to: …" (full `gs://…` URI) |
+
+Fixed values hardcoded from the lab text: `gs://spls/gsp323/lab.csv`, `lab.schema`, `lab.js` (UDF `transform`), worker `e2-standard-2`, Spark class `org.apache.spark.examples.SparkPageRank`, jar `file:///usr/lib/spark/examples/jars/spark-examples.jar`, argument `/data.txt`, `gs://spls/gsp323/task3.flac`, the Odin sentence.
+
+## Run in Cloud Shell
+
+```bash
+curl -fsSL "https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/main/Prepare%20Data%20for%20ML%20APIs%20on%20Google%20Cloud%20Challenge%20Lab/gsp323.sh?v=fix1-2026-12-14" -o gsp323.sh
+grep -q "fix1-2026-12-14" gsp323.sh && echo "marker OK" || { echo "stale copy - re-download"; }
+chmod +x gsp323.sh
+./gsp323.sh
 ```
-curl -LO raw.githubusercontent.com/khanhnv219/Labs-Solutions/main/Prepare%20Data%20for%20ML%20APIs%20on%20Google%20Cloud%20Challenge%20Lab/gsp323.sh
 
-sudo chmod +x *.sh
+## Task mapping
 
-./*.sh
-```
+| Lab task | Script behaviour |
+|---|---|
+| Setup | Check-first APIs (warn-continue), verifies/adds `storage.admin` on the compute SA |
+| 1. Dataflow | Creates dataset/table (schema file used exactly as downloaded from `gs://spls/gsp323/lab.schema`) and bucket if absent; launches `GCS_Text_to_BigQuery` with the lab parameters (CLI checked at runtime, REST `templates:launch` fallback), bounded poll to `JOB_STATE_DONE` with diagnostics, verifies table rows > 0; skips on rerun when a DONE job + rows already exist |
+| 2. Managed Spark | Lists clusters first, creates `n2d-standard-2` master/workers (2 workers, 100 GB, external IPs allowed), polls RUNNING, SSHes to the runtime-discovered master for `hdfs dfs -cp gs://spls/gsp323/data.txt /data.txt` (bounded retries), submits `SparkPageRank` (max-failures flag when the CLI supports it), polls to `DONE` |
+| 3. Speech-to-Text | Creates/reuses an API key (CLI or REST, key never printed), `speech:recognize` on `task3.flac` (FLAC, en-US), verifies a transcript exists, uploads with `Content-Type: application/json` and reads the content type back |
+| 4. Natural Language | `analyze-entities` on the Odin sentence (`gcloud ml language --format=json`, REST fallback), verifies the `Odin` entity, uploads with `Content-Type: application/json` and reads it back |
 
-# 🎉 Woohoo! You Did It! 🎉  
+## Pause / manual steps
 
-Your hard work and determination paid off! 💻  
-You've successfully completed the lab. **Way to go!** 🚀
+- No pauses. The only manual input is the six panel prompts at the start.
+- Resume-safe: rerunning skips finished Dataflow/Spark jobs and reuses dataset/table/bucket/cluster/API key.
 
-### 💬 Stay Connected with Our Community!  
-👉 Join the conversation and never miss an update:  📢 [Telegram Channel](https://t.me/cloudwalabanda)  
-👥 [Discussion Group](https://t.me/cloudwalabandachats)  
+## Unverified (needs a live lab session)
 
-# [Cloud Wala Banda](https://www.youtube.com/@cloudwalabanda)
+- Exact panel wording for dataset/table/bucket/cluster/upload values in your instance (public page templates them out; script prompts with copy-from-task instructions).
+- Dataflow template path `gs://dataflow-templates-$REGION/latest/GCS_Text_to_BigQuery` and `--format='value(job.id)'` in the lab CLI version (job state is polled and printed either way).
+- Whether the checker requires the Spark cluster name from the panel or accepts any name (script prompts so a panel name can be entered).
+- `gcloud ml language` availability (REST fallback covers its absence); SSH reachability of the Spark master (script retries, then prints the manual HDFS command).

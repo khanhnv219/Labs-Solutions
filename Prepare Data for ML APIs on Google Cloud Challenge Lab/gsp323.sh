@@ -1,418 +1,428 @@
-clear
-
 #!/bin/bash
-# Define color variables
+# GSP323 Prepare Data for ML APIs on Google Cloud: Challenge Lab
+# VERSION: fix1-2026-12-14
+# Aligned with focuses/11044 (Manual Last Updated August 17, 2026): Dataflow
+# GCS_Text_to_BigQuery from gs://spls/gsp323, Managed Apache Spark SparkPageRank,
+# Speech-to-Text on task3.flac, Natural Language entities on the Odin sentence.
+# Panel-randomised values (dataset/table/bucket/cluster/upload URIs) are prompted
+# with validation; Project ID and region are auto-detected and printed.
+set -uo pipefail
 
-BLACK=`tput setaf 0`
-RED=`tput setaf 1`
-GREEN=`tput setaf 2`
-YELLOW=`tput setaf 3`
-BLUE=`tput setaf 4`
-MAGENTA=`tput setaf 5`
-CYAN=`tput setaf 6`
-WHITE=`tput setaf 7`
+VERSION_MARKER="fix1-2026-12-14"
+log()  { echo "[gsp323] $*"; }
+warn() { echo "[gsp323][WARN] $*" >&2; }
+die()  { echo "[gsp323][ERROR] $*" >&2; exit 1; }
 
-BG_BLACK=`tput setab 0`
-BG_RED=`tput setab 1`
-BG_GREEN=`tput setab 2`
-BG_YELLOW=`tput setab 3`
-BG_BLUE=`tput setab 4`
-BG_MAGENTA=`tput setab 5`
-BG_CYAN=`tput setab 6`
-BG_WHITE=`tput setab 7`
-
-BOLD=`tput bold`
-RESET=`tput sgr0`
-
-# Array of color codes excluding black and white
-TEXT_COLORS=($RED $GREEN $YELLOW $BLUE $MAGENTA $CYAN)
-BG_COLORS=($BG_RED $BG_GREEN $BG_YELLOW $BG_BLUE $BG_MAGENTA $BG_CYAN)
-
-# Pick random colors
-RANDOM_TEXT_COLOR=${TEXT_COLORS[$RANDOM % ${#TEXT_COLORS[@]}]}
-RANDOM_BG_COLOR=${BG_COLORS[$RANDOM % ${#BG_COLORS[@]}]}
-
-COLORS=($CYAN $GREEN $YELLOW $BLUE $MAGENTA $CYAN)
-
-#----------------------------------------------------start--------------------------------------------------#
-
-echo "${RANDOM_BG_COLOR}${RANDOM_TEXT_COLOR}${BOLD}Starting Execution${RESET}"
-
-echo
-
-# Function to get input from the user with different colors
-get_input() {
-    local prompt="$1"
-    local var_name="$2"
-    local color_index="$3"
-
-    echo -n -e "${BOLD}${COLORS[$color_index]}${prompt}${RESET} "
-    read input
-    export "$var_name"="$input"
+detect_project() {
+  PROJECT_ID="${PROJECT_ID:-$(gcloud config get-value project 2>/dev/null || true)}"
+  [ -z "${PROJECT_ID:-}" ] && PROJECT_ID="${DEVSHELL_PROJECT_ID:-${GOOGLE_CLOUD_PROJECT:-}}"
+  if [ -z "${PROJECT_ID:-}" ]; then
+    read -r -p "Project ID not auto-detected. Copy the Project ID from your lab panel: " PROJECT_ID
+  fi
+  [[ "$PROJECT_ID" =~ ^[a-z][a-z0-9-]*[a-z0-9]$ ]] || die "Invalid Project ID: '$PROJECT_ID'"
+  export PROJECT_ID
+  PROJECT_NUMBER="$(gcloud projects describe "$PROJECT_ID" --format='value(projectNumber)' 2>/dev/null || true)"
+  export PROJECT_NUMBER
+  log "PROJECT_ID=$PROJECT_ID PROJECT_NUMBER=${PROJECT_NUMBER:-unknown}"
 }
 
-# Gather inputs for the required variables, cycling through colors
-get_input "Enter the DATASET value:" "DATASET" 0
-get_input "Enter the BUCKET value:" "BUCKET" 1
-get_input "Enter the TABLE value:" "TABLE" 2
-get_input "Enter the BUCKET_URL_1 value:" "BUCKET_URL_1" 3
-get_input "Enter the BUCKET_URL_2 value:" "BUCKET_URL_2" 4
+detect_region() {
+  REGION="${REGION:-$(gcloud config get-value compute/region 2>/dev/null || true)}"
+  [ -z "${REGION:-}" ] && REGION="$(gcloud compute project-info describe --format='value(commonInstanceMetadata.items[google-compute-default-region])' 2>/dev/null || true)"
+  if [ -z "${REGION:-}" ]; then
+    local z
+    z="$(gcloud config get-value compute/zone 2>/dev/null || true)"
+    [ -n "$z" ] && REGION="${z%-*}"
+  fi
+  if [ -z "${REGION:-}" ]; then
+    read -r -p "Region not auto-detected. Copy the region endpoint from Task 1 in your lab text: " REGION
+  fi
+  [[ "$REGION" =~ ^[a-z]+-[a-z]+[0-9]+$ ]] || die "Invalid region: '$REGION'"
+  export REGION
+  log "REGION=$REGION"
+}
 
-echo
+prompt_validated() { # varname prompt regex hint
+  local var="$1" prompt="$2" regex="$3" hint="$4" val=""
+  while true; do
+    read -r -p "$prompt" val
+    if [[ "$val" =~ $regex ]]; then break; fi
+    warn "Invalid value '$val'. $hint"
+  done
+  export "$var=$val"
+  log "$var=$val"
+}
 
-# Step 1: Enable API keys service
-echo "${BLUE}${BOLD}Enabling API keys service...${RESET}"
-gcloud services enable apikeys.googleapis.com
+ensure_api() {
+  local api="$1"
+  if gcloud services list --enabled --filter="name:$api" --format='value(name)' 2>/dev/null | grep -qx "$api"; then
+    log "API already enabled: $api"; return 0
+  fi
+  log "Enabling API: $api"
+  gcloud services enable "$api" 2>/dev/null || warn "Could not enable $api (may already work or permission limited). Continuing."
+}
 
-# Step 2: Create an API key
-echo "${GREEN}${BOLD}Creating an API key with display name 'awesome'...${RESET}"
-gcloud alpha services api-keys create --display-name="awesome" 
+cli_has() { local cmd="$1" pat="${2:-}"; if [ -n "$pat" ]; then $cmd --help 2>/dev/null | grep -q "$pat"; else $cmd --help >/dev/null 2>&1; fi; }
 
-# Step 3: Retrieve API key name
-echo "${YELLOW}${BOLD}Retrieving API key name...${RESET}"
-KEY_NAME=$(gcloud alpha services api-keys list --format="value(name)" --filter "displayName=awesome")
+storage_cp() { # src dst [content-type]
+  local src="$1" dst="$2" ct="${3:-}"
+  if cli_has "gcloud storage cp"; then
+    if [ -n "$ct" ]; then
+      gcloud storage cp --content-type="$ct" "$src" "$dst"
+    else
+      gcloud storage cp "$src" "$dst"
+    fi
+  else
+    log "Storage route: gsutil fallback"
+    if [ -n "$ct" ]; then
+      gsutil -h "Content-Type:$ct" cp "$src" "$dst"
+    else
+      gsutil cp "$src" "$dst"
+    fi
+  fi
+}
 
-# Step 4: Get API key string
-echo "${MAGENTA}${BOLD}Getting API key string...${RESET}"
-API_KEY=$(gcloud alpha services api-keys get-key-string $KEY_NAME --format="value(keyString)")
+bucket_exists() { # name without gs://
+  if cli_has "gcloud storage buckets describe"; then
+    gcloud storage buckets describe "gs://$1" >/dev/null 2>&1
+  else
+    gsutil ls "gs://$1" >/dev/null 2>&1
+  fi
+}
 
-# Step 5: Get default Google Cloud region
-echo "${CYAN}${BOLD}Getting default Google Cloud region...${RESET}"
-export REGION=$(gcloud compute project-info describe \
---format="value(commonInstanceMetadata.items[google-compute-default-region])")
+object_content_type() { # gs:// uri
+  if cli_has "gcloud storage objects describe"; then
+    gcloud storage objects describe "$1" --format='value(contentType)' 2>/dev/null || true
+  else
+    gsutil stat "$1" 2>/dev/null | awk -F': ' '/Content-Type/ {print $2}' | head -n 1
+  fi
+}
 
-# Step 6: Retrieve project ID
-echo "${RED}${BOLD}Retrieving project ID...${RESET}"
-PROJECT_ID=$(gcloud config get-value project)
+# ---------- bounded job polls ----------
+poll_dataflow() { # job_id timeout_s
+  local id="$1" timeout="${2:-1800}" deadline=$((SECONDS + ${2:-1800})) state=""
+  while [ $SECONDS -lt $deadline ]; do
+    state="$(gcloud dataflow jobs describe "$id" --region="$REGION" --format='value(currentState)' 2>/dev/null || true)"
+    log "Dataflow job $id state: ${state:-unknown}"
+    case "$state" in
+      JOB_STATE_DONE) return 0 ;;
+      JOB_STATE_FAILED|JOB_STATE_CANCELLED) break ;;
+    esac
+    sleep 20
+  done
+  warn "Dataflow job $id did not finish DONE (last: ${state:-unknown}). Diagnostics:"
+  gcloud dataflow jobs describe "$id" --region="$REGION" 2>&1 | head -n 80 || true
+  log "Console: https://console.cloud.google.com/dataflow/jobs/$REGION/$id?project=$PROJECT_ID"
+  return 1
+}
 
-# Step 7: Retrieve project number
-echo "${GREEN}${BOLD}Retrieving project number...${RESET}"
-PROJECT_NUMBER=$(gcloud projects describe "$PROJECT_ID" --format="json" | jq -r '.projectNumber')
+poll_dataproc_cluster() { # cluster timeout_s
+  local c="$1" timeout="${2:-1200}" deadline=$((SECONDS + ${2:-1200})) state=""
+  while [ $SECONDS -lt $deadline ]; do
+    state="$(gcloud dataproc clusters describe "$c" --region="$REGION" --format='value(status.state)' 2>/dev/null || true)"
+    log "Dataproc cluster $c state: ${state:-unknown}"
+    [ "$state" = "RUNNING" ] && return 0
+    [ "$state" = "ERROR" ] && break
+    sleep 20
+  done
+  warn "Cluster $c did not reach RUNNING (last: ${state:-unknown}). Diagnostics:"
+  gcloud dataproc clusters describe "$c" --region="$REGION" 2>&1 | head -n 80 || true
+  return 1
+}
 
-# Step 8: Create BigQuery dataset
-echo "${BLUE}${BOLD}Creating BigQuery dataset...${RESET}"
-bq mk $DATASET
+poll_dataproc_job() { # job_id timeout_s
+  local id="$1" timeout="${2:-1800}" deadline=$((SECONDS + ${2:-1800})) state=""
+  while [ $SECONDS -lt $deadline ]; do
+    state="$(gcloud dataproc jobs describe "$id" --region="$REGION" --format='value(status.state)' 2>/dev/null || true)"
+    log "Dataproc job $id state: ${state:-unknown}"
+    case "$state" in
+      DONE) return 0 ;;
+      ERROR|CANCELLED) break ;;
+    esac
+    sleep 20
+  done
+  warn "Dataproc job $id did not finish DONE (last: ${state:-unknown}). Diagnostics:"
+  gcloud dataproc jobs describe "$id" --region="$REGION" 2>&1 | head -n 80 || true
+  return 1
+}
 
-# Step 9: Create Cloud Storage bucket
-echo "${MAGENTA}${BOLD}Creating Cloud Storage bucket...${RESET}"
-gsutil mb gs://$BUCKET
+json_check() { # file python-expr-description
+  python3 - "$1" <<'PYEOF'
+import json, sys
+d = json.load(open(sys.argv[1]))
+if isinstance(d, dict) and "error" in d:
+    print("API error:", json.dumps(d["error"])[:500]); sys.exit(1)
+print("JSON ok, top-level keys:", list(d.keys())[:8] if isinstance(d, dict) else type(d).__name__)
+PYEOF
+}
 
-# Step 10: Copy lab files from GCS
-echo "${YELLOW}${BOLD}Copying lab files from GCS...${RESET}"
-gsutil cp gs://cloud-training/gsp323/lab.csv  .
-gsutil cp gs://cloud-training/gsp323/lab.schema .
+get_api_key() {
+  if cli_has "gcloud services api-keys" "create"; then
+    log "API key route: CLI 'gcloud services api-keys'"
+    local name
+    name="$(gcloud services api-keys list --filter='displayName=gsp323' --format='value(name)' 2>/dev/null | head -n 1)"
+    if [ -z "$name" ]; then
+      gcloud services api-keys create --display-name=gsp323 >/dev/null 2>&1 || die "API key create failed"
+      name="$(gcloud services api-keys list --filter='displayName=gsp323' --format='value(name)' 2>/dev/null | head -n 1)"
+    fi
+    [ -n "$name" ] || die "API key name not found after create"
+    API_KEY="$(gcloud services api-keys get-key-string "$name" --format='value(keyString)' 2>/dev/null || true)"
+  else
+    warn "CLI lacks 'gcloud services api-keys'. REST fallback: POST https://apikeys.googleapis.com/v2/projects/$PROJECT_NUMBER/locations/global/keys"
+    API_KEY="$(python3 - <<'PYEOF'
+import json, os, subprocess, time, urllib.request
+token = subprocess.check_output(["gcloud", "auth", "print-access-token"]).decode().strip()
+num = os.environ["PROJECT_NUMBER"]
+def call(url, method="GET", body=None):
+    req = urllib.request.Request(url, method=method,
+        data=json.dumps(body).encode() if body is not None else None,
+        headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
+    return json.loads(urllib.request.urlopen(req).read().decode())
+op = call(f"https://apikeys.googleapis.com/v2/projects/{num}/locations/global/keys", "POST", {"displayName": "gsp323"})
+for _ in range(30):
+    if op.get("done"): break
+    time.sleep(2); op = call("https://apikeys.googleapis.com/v2/" + op["name"])
+name = op["response"]["name"]
+print(call(f"https://apikeys.googleapis.com/v2/{name}:getKeyString")["keyString"])
+PYEOF
+)"
+  fi
+  [ -n "${API_KEY:-}" ] || die "Could not obtain API key"
+  export API_KEY
+  log "API key obtained (hidden, ends ...${API_KEY: -4})"
+}
 
-# Step 11: Display schema contents
-echo "${CYAN}${BOLD}Displaying schema contents...${RESET}"
-cat lab.schema
+main() {
+  log "GSP323 script $VERSION_MARKER"
+  detect_project
+  detect_region
 
-echo '[
-    {"type":"STRING","name":"guid"},
-    {"type":"BOOLEAN","name":"isActive"},
-    {"type":"STRING","name":"firstname"},
-    {"type":"STRING","name":"surname"},
-    {"type":"STRING","name":"company"},
-    {"type":"STRING","name":"email"},
-    {"type":"STRING","name":"phone"},
-    {"type":"STRING","name":"address"},
-    {"type":"STRING","name":"about"},
-    {"type":"TIMESTAMP","name":"registered"},
-    {"type":"FLOAT","name":"latitude"},
-    {"type":"FLOAT","name":"longitude"}
-]' > lab.schema
+  prompt_validated DATASET "Copy the BigQuery dataset name from Task 1 in your lab text: " '^[A-Za-z_][A-Za-z0-9_]*$' "Dataset names use letters, numbers and underscores."
+  prompt_validated TABLE "Copy the BigQuery table name from Task 1 in your lab text: " '^[A-Za-z_][A-Za-z0-9_]*$' "Table names use letters, numbers and underscores."
+  prompt_validated BUCKET "Copy the Cloud Storage bucket name from Task 1 (name only, no gs://): " '^[a-z0-9][a-z0-9._-]*[a-z0-9]$' "Bucket names are lowercase letters, numbers, dots, dashes and underscores."
+  prompt_validated CLUSTER_NAME "Task 2 cluster name (copy it if your lab text names one; otherwise type gsp323-cluster): " '^[a-z][a-z0-9-]*$' "Cluster names are lowercase letters, numbers and dashes."
+  prompt_validated SPEECH_OUTPUT "Copy the Task 3 upload destination (full gs:// URI, e.g. gs://bucket/result.json): " '^gs://[^ ]+$' "Must start with gs:// and contain no spaces."
+  prompt_validated NL_OUTPUT "Copy the Task 4 upload destination (full gs:// URI, e.g. gs://bucket/result.json): " '^gs://[^ ]+$' "Must start with gs:// and contain no spaces."
+  case "$SPEECH_OUTPUT" in */) SPEECH_OUTPUT="${SPEECH_OUTPUT}speech-result.json" ;; *.json) : ;; *) SPEECH_OUTPUT="${SPEECH_OUTPUT}/speech-result.json" ;; esac
+  case "$NL_OUTPUT" in */) NL_OUTPUT="${NL_OUTPUT}nl-result.json" ;; *.json) : ;; *) NL_OUTPUT="${NL_OUTPUT}/nl-result.json" ;; esac
+  log "Speech upload -> $SPEECH_OUTPUT"
+  log "Natural Language upload -> $NL_OUTPUT"
 
-# Step 12: Create BigQuery table
-echo "${RED}${BOLD}Creating BigQuery table...${RESET}"
-bq mk --table $DATASET.$TABLE lab.schema
+  for api in dataflow.googleapis.com dataproc.googleapis.com bigquery.googleapis.com storage.googleapis.com speech.googleapis.com language.googleapis.com apikeys.googleapis.com compute.googleapis.com; do
+    ensure_api "$api"
+  done
 
-# Step 13: Run Dataflow job to load data into BigQuery
-echo "${GREEN}${BOLD}Running Dataflow job to load data into BigQuery...${RESET}"
-gcloud dataflow jobs run awesome-jobs --gcs-location gs://dataflow-templates-$REGION/latest/GCS_Text_to_BigQuery --region $REGION --worker-machine-type e2-standard-2 --staging-location gs://$DEVSHELL_PROJECT_ID-marking/temp --parameters inputFilePattern=gs://cloud-training/gsp323/lab.csv,JSONPath=gs://cloud-training/gsp323/lab.schema,outputTable=$DEVSHELL_PROJECT_ID:$DATASET.$TABLE,bigQueryLoadingTemporaryDirectory=gs://$DEVSHELL_PROJECT_ID-marking/bigquery_temp,javascriptTextTransformGcsPath=gs://cloud-training/gsp323/lab.js,javascriptTextTransformFunctionName=transform
+  # Compute SA storage.admin (lab setup check; add only if missing)
+  local compute_sa="${PROJECT_NUMBER}-compute@developer.gserviceaccount.com"
+  local roles
+  roles="$(gcloud projects get-iam-policy "$PROJECT_ID" --flatten='bindings[].members' \
+    --filter="bindings.members:$compute_sa" --format='value(bindings.role)' 2>/dev/null || true)"
+  if echo "$roles" | grep -qx "roles/storage.admin"; then
+    log "IAM ok: $compute_sa has roles/storage.admin"
+  else
+    warn "Compute SA lacks roles/storage.admin; attempting to add"
+    gcloud projects add-iam-policy-binding "$PROJECT_ID" --member="serviceAccount:$compute_sa" --role="roles/storage.admin" --condition=None >/dev/null 2>&1 \
+      || warn "Could not add storage.admin. Continuing; Dataflow/Spark will surface any real error."
+  fi
 
-# Step 14: Grant IAM roles to service account
-echo "${BLUE}${BOLD}Granting IAM roles to service account...${RESET}"
-gcloud projects add-iam-policy-binding $DEVSHELL_PROJECT_ID \
-    --member "serviceAccount:$PROJECT_NUMBER-compute@developer.gserviceaccount.com" \
-    --role "roles/storage.admin"
+  # ----- Task 1: Dataflow GCS_Text_to_BigQuery -----
+  log "=== Task 1: Dataflow job ==="
+  if bq ls -d 2>/dev/null | grep -qw "$DATASET"; then
+    log "Resume: dataset $DATASET exists"
+  else
+    bq mk --location="$REGION" "$DATASET" || die "Dataset create failed"
+  fi
+  if bucket_exists "$BUCKET"; then
+    log "Resume: bucket gs://$BUCKET exists"
+  else
+    if cli_has "gcloud storage buckets create"; then
+      gcloud storage buckets create --project="$PROJECT_ID" --location="$REGION" "gs://$BUCKET" || die "Bucket create failed"
+    else
+      gsutil mb -p "$PROJECT_ID" -l "$REGION" "gs://$BUCKET" || die "Bucket create failed"
+    fi
+  fi
 
-# Step 15: Assign IAM roles to user
-echo "${MAGENTA}${BOLD}Assigning roles to user...${RESET}"
-gcloud projects add-iam-policy-binding $DEVSHELL_PROJECT_ID \
-  --member=user:$USER_EMAIL \
-  --role=roles/dataproc.editor
+  local workdir="$HOME/gsp323-work"
+  mkdir -p "$workdir" && cd "$workdir" || die "Cannot create workdir"
+  log "Working directory: $(pwd)"
+  storage_cp "gs://spls/gsp323/lab.schema" "./lab.schema" || die "Schema download failed"
+  log "lab.schema (used exactly as downloaded; checker parses this format):"
+  cat lab.schema
+  if bq show "$DATASET.$TABLE" >/dev/null 2>&1; then
+    log "Resume: table $DATASET.$TABLE exists"
+  else
+    bq mk --table "$DATASET.$TABLE" lab.schema || die "Table create failed"
+  fi
+  bq show "$DATASET.$TABLE" | head -n 30 || true
 
-gcloud projects add-iam-policy-binding $DEVSHELL_PROJECT_ID \
-  --member=user:$USER_EMAIL \
-  --role=roles/storage.objectViewer
+  local rows job_id done_job
+  rows="$(bq query --use_legacy_sql=false --format=csv "SELECT COUNT(*) FROM \`$PROJECT_ID.$DATASET.$TABLE\`" 2>/dev/null | tail -n 1 | tr -d ' ')"
+  done_job="$(gcloud dataflow jobs list --region="$REGION" --format='value(id,name,currentState)' 2>/dev/null | awk '$2 ~ /^gsp323-dataflow/ && $3=="JOB_STATE_DONE" {print $1}' | head -n 1)"
+  if [ -n "$done_job" ] && [[ "$rows" =~ ^[0-9]+$ ]] && [ "$rows" -gt 0 ]; then
+    log "Resume: Dataflow job $done_job already DONE and table has $rows rows; skipping Task 1 job"
+  else
+    local job_name="gsp323-dataflow-$(date +%s)"
+    if cli_has "gcloud dataflow jobs run" "gcs-location"; then
+      log "Dataflow route: CLI 'gcloud dataflow jobs run'"
+      job_id="$(gcloud dataflow jobs run "$job_name" \
+        --gcs-location="gs://dataflow-templates-$REGION/latest/GCS_Text_to_BigQuery" \
+        --region="$REGION" \
+        --worker-machine-type=e2-standard-2 \
+        --staging-location="gs://$BUCKET/temp" \
+        --parameters="inputFilePattern=gs://spls/gsp323/lab.csv,JSONPath=gs://spls/gsp323/lab.schema,outputTable=$PROJECT_ID:$DATASET.$TABLE,bigQueryLoadingTemporaryDirectory=gs://$BUCKET/bigquery_temp,javascriptTextTransformGcsPath=gs://spls/gsp323/lab.js,javascriptTextTransformFunctionName=transform" \
+        --format='value(job.id)' 2>/dev/null || true)"
+      [ -n "$job_id" ] || die "Dataflow job submit returned no job id"
+    else
+      warn "CLI lacks 'dataflow jobs run --gcs-location'. REST fallback: POST https://dataflow.googleapis.com/v1b3/projects/$PROJECT_ID/locations/$REGION/templates:launch"
+      job_id="$(python3 - <<'PYEOF'
+import json, os, subprocess, urllib.request
+token = subprocess.check_output(["gcloud", "auth", "print-access-token"]).decode().strip()
+p, r, b = os.environ["PROJECT_ID"], os.environ["REGION"], os.environ["BUCKET"]
+ds, tb = os.environ["DATASET"], os.environ["TABLE"]
+body = {"jobName": "gsp323-dataflow-rest",
+  "gcsPath": f"gs://dataflow-templates-{r}/latest/GCS_Text_to_BigQuery",
+  "environment": {"tempLocation": f"gs://{b}/temp"},
+  "parameters": {"inputFilePattern": "gs://spls/gsp323/lab.csv",
+    "JSONPath": "gs://spls/gsp323/lab.schema",
+    "outputTable": f"{p}:{ds}.{tb}",
+    "bigQueryLoadingTemporaryDirectory": f"gs://{b}/bigquery_temp",
+    "javascriptTextTransformGcsPath": "gs://spls/gsp323/lab.js",
+    "javascriptTextTransformFunctionName": "transform"}}
+req = urllib.request.Request(f"https://dataflow.googleapis.com/v1b3/projects/{p}/locations/{r}/templates:launch",
+  data=json.dumps(body).encode(), method="POST",
+  headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
+print(json.loads(urllib.request.urlopen(req).read().decode())["job"]["id"])
+PYEOF
+)" || die "Dataflow REST launch failed"
+    fi
+    log "Dataflow job id: $job_id"
+    poll_dataflow "$job_id" 1800 || die "Dataflow job failed"
+    rows="$(bq query --use_legacy_sql=false --format=csv "SELECT COUNT(*) FROM \`$PROJECT_ID.$DATASET.$TABLE\`" 2>/dev/null | tail -n 1 | tr -d ' ')"
+    log "Table $DATASET.$TABLE rows: ${rows:-unknown}"
+    [[ "$rows" =~ ^[0-9]+$ ]] && [ "$rows" -gt 0 ] || warn "Table row count not verified > 0; check the Dataflow job in Console before checking progress."
+  fi
 
-# Step 16: Update VPC subnet for private IP access
-echo "${CYAN}${BOLD}Updating VPC subnet for private IP access...${RESET}"
-gcloud compute networks subnets update default \
-    --region $REGION \
-    --enable-private-ip-google-access
+  # ----- Task 2: Managed Apache Spark SparkPageRank -----
+  log "=== Task 2: Managed Apache Spark job ==="
+  gcloud dataproc clusters list --region="$REGION" --format='table(clusterName,status.state)' 2>/dev/null || true
+  if gcloud dataproc clusters describe "$CLUSTER_NAME" --region="$REGION" >/dev/null 2>&1; then
+    log "Resume: cluster $CLUSTER_NAME exists"
+  else
+    log "Creating cluster $CLUSTER_NAME (N2D n2d-standard-2, 2 workers, 100GB disks, external IPs allowed)"
+    gcloud dataproc clusters create "$CLUSTER_NAME" --region="$REGION" \
+      --master-machine-type=n2d-standard-2 --worker-machine-type=n2d-standard-2 \
+      --num-workers=2 --master-boot-disk-size=100GB --worker-boot-disk-size=100GB \
+      || die "Dataproc cluster create failed"
+  fi
+  poll_dataproc_cluster "$CLUSTER_NAME" 1200 || die "Dataproc cluster not RUNNING"
 
-# Step 17: Create a service account
-echo "${RED}${BOLD}Creating a service account...${RESET}"
-gcloud iam service-accounts create awesome \
-  --display-name "my natural language service account"
+  local master master_zone
+  master="$(gcloud dataproc clusters describe "$CLUSTER_NAME" --region="$REGION" --format='value(config.masterConfig.instanceNames[0])' 2>/dev/null || true)"
+  [ -n "$master" ] || die "Master instance name not found for cluster $CLUSTER_NAME"
+  master_zone="$(gcloud compute instances list --filter="name=$master" --format='value(zone)' 2>/dev/null | head -n 1)"
+  [ -n "$master_zone" ] || die "Master zone not found for $master"
+  log "Master: $master ($master_zone)"
 
-sleep 15
+  local hdfs_ok=0 attempt
+  for attempt in 1 2 3 4 5; do
+    log "HDFS copy attempt $attempt: hdfs dfs -cp gs://spls/gsp323/data.txt /data.txt"
+    if gcloud compute ssh "$master" --zone="$master_zone" --command="hdfs dfs -cp gs://spls/gsp323/data.txt /data.txt && hdfs dfs -ls /data.txt" 2>&1 | tail -n 10; then
+      hdfs_ok=1; break
+    fi
+    warn "SSH/HDFS attempt $attempt failed; retrying"
+    sleep 20
+  done
+  [ "$hdfs_ok" = "1" ] || die "HDFS copy failed after retries. SSH to $master manually, run 'hdfs dfs -cp gs://spls/gsp323/data.txt /data.txt', then rerun this script."
 
-# Step 18: Generate service account key
-echo "${GREEN}${BOLD}Generating service account key...${RESET}"
-gcloud iam service-accounts keys create ~/key.json \
-  --iam-account awesome@${GOOGLE_CLOUD_PROJECT}.iam.gserviceaccount.com
+  local spark_done
+  spark_done="$(gcloud dataproc jobs list --region="$REGION" --format='value(reference.jobId,status.state,placement.clusterName)' 2>/dev/null | awk -v c="$CLUSTER_NAME" '$2=="DONE" && $3==c {print $1}' | head -n 1)"
+  if [ -n "$spark_done" ]; then
+    log "Resume: Spark job $spark_done already DONE on $CLUSTER_NAME; skipping submit"
+  else
+    local spark_args=(gcloud dataproc jobs submit spark --cluster="$CLUSTER_NAME" --region="$REGION"
+      --class=org.apache.spark.examples.SparkPageRank
+      --jars=file:///usr/lib/spark/examples/jars/spark-examples.jar)
+    if cli_has "gcloud dataproc jobs submit spark" "max-failures-per-hour"; then
+      spark_args+=(--max-failures-per-hour=1)
+      log "Spark route: CLI with --max-failures-per-hour=1"
+    else
+      log "Spark route: CLI without max-failures flag (not in this CLI version; REST: POST https://dataproc.googleapis.com/v1/projects/$PROJECT_ID/regions/$REGION/jobs:submit)"
+    fi
+    local spark_id
+    spark_id="$("${spark_args[@]}" --async --format='value(reference.jobId)' -- /data.txt 2>/dev/null || true)"
+    [ -n "$spark_id" ] || die "Spark job submit returned no job id"
+    log "Spark job id: $spark_id"
+    poll_dataproc_job "$spark_id" 1800 || die "Spark job failed"
+  fi
 
-sleep 15
-
-# Step 19: Activate service account
-echo "${YELLOW}${BOLD}Activating service account...${RESET}"
-export GOOGLE_APPLICATION_CREDENTIALS="/home/$USER/key.json"
-
-sleep 30
-
-gcloud auth activate-service-account awesome@${GOOGLE_CLOUD_PROJECT}.iam.gserviceaccount.com --key-file=$GOOGLE_APPLICATION_CREDENTIALS
-
-# Step 20: Run ML entity analysis
-echo "${BLUE}${BOLD}Running ML entity analysis...${RESET}"
-gcloud ml language analyze-entities --content="Old Norse texts portray Odin as one-eyed and long-bearded, frequently wielding a spear named Gungnir and wearing a cloak and a broad hat." > result.json
-
-# Step 21: Authenticate to Google Cloud without launching a browser
-echo "${GREEN}${BOLD}Authenticating to Google Cloud...${RESET}"
-echo
-gcloud auth login --no-launch-browser --quiet
-
-# Step 22: Copy result to bucket
-echo "${MAGENTA}${BOLD}Copying result to bucket...${RESET}"
-gsutil cp result.json $BUCKET_URL_2
-
-cat > request.json <<EOF
+  # ----- Task 3: Speech-to-Text -----
+  log "=== Task 3: Speech-to-Text API ==="
+  get_api_key
+  cat > speech-request.json <<'EOF'
 {
   "config": {
       "encoding":"FLAC",
       "languageCode": "en-US"
   },
   "audio": {
-      "uri":"gs://cloud-training/gsp323/task3.flac"
+      "uri":"gs://spls/gsp323/task3.flac"
   }
 }
 EOF
+  curl -s -X POST -H "Content-Type: application/json" --data-binary @speech-request.json \
+    "https://speech.googleapis.com/v1/speech:recognize?key=${API_KEY}" > speech-result.json \
+    || die "Speech API request failed"
+  json_check speech-result.json || { cat speech-result.json; die "Speech result invalid"; }
+  python3 - <<'PYEOF' || die "Speech transcript not verified"
+import json
+d = json.load(open("speech-result.json"))
+res = d.get("results") or []
+assert res, "no results in speech response"
+txt = res[0]["alternatives"][0]["transcript"]
+print("Transcript:", txt[:200])
+PYEOF
+  storage_cp ./speech-result.json "$SPEECH_OUTPUT" "application/json" || die "Speech upload failed"
+  log "Uploaded $SPEECH_OUTPUT contentType=$(object_content_type "$SPEECH_OUTPUT")"
 
-# Step 23: Perform speech recognition using Google Cloud Speech-to-Text API
-echo "${CYAN}${BOLD}Performing speech recognition...${RESET}"
-curl -s -X POST -H "Content-Type: application/json" --data-binary @request.json \
-"https://speech.googleapis.com/v1/speech:recognize?key=${API_KEY}" > result.json
+  # ----- Task 4: Natural Language entities -----
+  log "=== Task 4: Cloud Natural Language API ==="
+  local odin="Old Norse texts portray Odin as one-eyed and long-bearded, frequently wielding a spear named Gungnir and wearing a cloak and a broad hat."
+  if cli_has "gcloud ml language" "analyze-entities"; then
+    log "NL route: CLI 'gcloud ml language analyze-entities'"
+    gcloud ml language analyze-entities --content="$odin" --format=json > nl-result.json 2>/dev/null \
+      || warn "gcloud ml language failed; falling back to REST"
+  fi
+  if [ ! -s nl-result.json ] || ! json_check nl-result.json >/dev/null 2>&1; then
+    log "NL route: REST https://language.googleapis.com/v1/documents:analyzeEntities"
+    local token
+    token="$(gcloud auth print-access-token 2>/dev/null || true)"
+    [ -n "$token" ] || die "No access token for NL REST call"
+    python3 - "$odin" "$token" <<'PYEOF' || die "NL REST call failed"
+import json, sys, urllib.request
+text, token = sys.argv[1], sys.argv[2]
+body = {"document": {"type": "PLAIN_TEXT", "content": text}, "encodingType": "UTF8"}
+req = urllib.request.Request("https://language.googleapis.com/v1/documents:analyzeEntities",
+  data=json.dumps(body).encode(), method="POST",
+  headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
+open("nl-result.json", "w").write(urllib.request.urlopen(req).read().decode())
+print("NL REST ok")
+PYEOF
+  fi
+  json_check nl-result.json || { cat nl-result.json; die "NL result invalid"; }
+  python3 - <<'PYEOF' || die "NL entities not verified"
+import json
+d = json.load(open("nl-result.json"))
+ents = d.get("entities") or []
+names = [e.get("name") for e in ents]
+print("Entities:", names[:10])
+assert any("Odin" in (n or "") for n in names), "Odin entity missing"
+PYEOF
+  storage_cp ./nl-result.json "$NL_OUTPUT" "application/json" || die "NL upload failed"
+  log "Uploaded $NL_OUTPUT contentType=$(object_content_type "$NL_OUTPUT")"
 
-# Step 24: Copy the speech recognition result to a Cloud Storage bucket
-echo "${GREEN}${BOLD}Copying speech recognition result to Cloud Storage...${RESET}"
-gsutil cp result.json $BUCKET_URL_1
-
-# Step 25: Create a new service account named 'quickstart'
-echo "${MAGENTA}${BOLD}Creating new service account 'quickstart'...${RESET}"
-gcloud iam service-accounts create quickstart
-
-sleep 15
-
-# Step 26: Create a service account key for 'quickstart'
-echo "${BLUE}${BOLD}Creating service account key...${RESET}"
-gcloud iam service-accounts keys create key.json --iam-account quickstart@${GOOGLE_CLOUD_PROJECT}.iam.gserviceaccount.com
-
-sleep 15
-
-# Step 27: Authenticate using the created service account key
-echo "${CYAN}${BOLD}Activating service account...${RESET}"
-gcloud auth activate-service-account --key-file key.json
-
-# Step 28: Create a request JSON file for Video Intelligence API
-echo "${GREEN}${BOLD}Creating request JSON file for Video Intelligence API...${RESET}"
-cat > request.json <<EOF 
-{
-   "inputUri":"gs://spls/gsp154/video/train.mp4",
-   "features": [
-       "TEXT_DETECTION"
-   ]
-}
-EOF
-
-# Step 29: Annotate the video using Google Cloud Video Intelligence API
-echo "${MAGENTA}${BOLD}Sending video annotation request...${RESET}"
-curl -s -H 'Content-Type: application/json' \
-    -H "Authorization: Bearer $(gcloud auth print-access-token)" \
-    'https://videointelligence.googleapis.com/v1/videos:annotate' \
-    -d @request.json
-
-# Step 30: Retrieve the results of the video annotation
-echo "${BLUE}${BOLD}Retrieving video annotation results...${RESET}"
-curl -s -H 'Content-Type: application/json' -H "Authorization: Bearer $ACCESS_TOKEN" 'https://videointelligence.googleapis.com/v1/operations/OPERATION_FROM_PREVIOUS_REQUEST' > result1.json
-
-sleep 30
-
-# Step 31: Perform speech recognition again
-echo "${CYAN}${BOLD}Performing speech recognition again...${RESET}"
-curl -s -X POST -H "Content-Type: application/json" --data-binary @request.json \
-"https://speech.googleapis.com/v1/speech:recognize?key=${API_KEY}" > result.json
-
-# Step 32: Annotate the video again using Google Cloud Video Intelligence API
-echo "${GREEN}${BOLD}Sending another video annotation request...${RESET}"
-curl -s -H 'Content-Type: application/json' \
-    -H "Authorization: Bearer $(gcloud auth print-access-token)" \
-    'https://videointelligence.googleapis.com/v1/videos:annotate' \
-    -d @request.json
-
-# Step 33: Retrieve the new video annotation results
-echo "${MAGENTA}${BOLD}Retrieving new video annotation results...${RESET}"
-curl -s -H 'Content-Type: application/json' -H "Authorization: Bearer $ACCESS_TOKEN" 'https://videointelligence.googleapis.com/v1/operations/OPERATION_FROM_PREVIOUS_REQUEST' > result1.json
-
-# Function to prompt user to check their progress
-function check_progress {
-    while true; do
-        echo
-        echo -n "${BOLD}${YELLOW}Have you checked your progress for Task 3 & Task 4? (Y/N): ${RESET}"
-        read -r user_input
-        if [[ "$user_input" == "Y" || "$user_input" == "y" ]]; then
-            echo
-            echo "${BOLD}${GREEN}Great! Proceeding to the next steps...${RESET}"
-            echo
-            break
-        elif [[ "$user_input" == "N" || "$user_input" == "n" ]]; then
-            echo
-            echo "${BOLD}${RED}Please check your progress for Task 3 & Task 4 and then press Y to continue.${RESET}"
-        else
-            echo
-            echo "${BOLD}${MAGENTA}Invalid input. Please enter Y or N.${RESET}"
-        fi
-    done
+  log "GSP323 done ($VERSION_MARKER). Click 'Check my progress' for each task (Dataflow/Spark jobs must show finished)."
 }
 
-# Call function to check progress before proceeding
-check_progress
-
-# Step 34: Authenticate to Google Cloud without launching a browser
-echo "${GREEN}${BOLD}Authenticating to Google Cloud...${RESET}"
-echo
-gcloud auth login --no-launch-browser --quiet
-
-# Step 35: Create a new Dataproc cluster
-echo "${CYAN}${BOLD}Creating Dataproc cluster...${RESET}"
-gcloud dataproc clusters create awesome --enable-component-gateway --region $REGION --master-machine-type e2-standard-2 --master-boot-disk-type pd-balanced --master-boot-disk-size 100 --num-workers 2 --worker-machine-type e2-standard-2 --worker-boot-disk-type pd-balanced --worker-boot-disk-size 100 --image-version 2.2-debian12 --project $DEVSHELL_PROJECT_ID
-
-# Step 36: Get the VM instance name from the project
-echo "${GREEN}${BOLD}Fetching VM instance name...${RESET}"
-VM_NAME=$(gcloud compute instances list --project="$DEVSHELL_PROJECT_ID" --format=json | jq -r '.[0].name')
-
-# Step 37: Get the compute zone of the VM
-echo "${MAGENTA}${BOLD}Fetching VM zone...${RESET}"
-export ZONE=$(gcloud compute instances list $VM_NAME --format 'csv[no-heading](zone)')
-
-# Step 48: Copy data from Cloud Storage to HDFS in the VM
-echo "${BLUE}${BOLD}Copying data to HDFS on VM...${RESET}"
-gcloud compute ssh --zone "$ZONE" "$VM_NAME" --project "$DEVSHELL_PROJECT_ID" --quiet --command="hdfs dfs -cp gs://cloud-training/gsp323/data.txt /data.txt"
-
-# Step 39: Copy data from Cloud Storage to local storage in the VM
-echo "${CYAN}${BOLD}Copying data to local storage on VM...${RESET}"
-gcloud compute ssh --zone "$ZONE" "$VM_NAME" --project "$DEVSHELL_PROJECT_ID" --quiet --command="gsutil cp gs://cloud-training/gsp323/data.txt /data.txt"
-
-# Step 40: Submit a Spark job to the Dataproc cluster
-echo "${MAGENTA}${BOLD}Submitting Spark job to Dataproc...${RESET}"
-gcloud dataproc jobs submit spark \
-  --cluster=awesome \
-  --region=$REGION \
-  --class=org.apache.spark.examples.SparkPageRank \
-  --jars=file:///usr/lib/spark/examples/jars/spark-examples.jar \
-  --project=$DEVSHELL_PROJECT_ID \
-  -- /data.txt
-
-echo
-
-# Function to display a random congratulatory message
-function random_congrats() {
-    MESSAGES=(
-        "${GREEN}Congratulations For Completing The Lab! Keep up the great work!${RESET}"
-        "${CYAN}Well done! Your hard work and effort have paid off!${RESET}"
-        "${YELLOW}Amazing job! You’ve successfully completed the lab!${RESET}"
-        "${BLUE}Outstanding! Your dedication has brought you success!${RESET}"
-        "${MAGENTA}Great work! You’re one step closer to mastering this!${RESET}"
-        "${RED}Fantastic effort! You’ve earned this achievement!${RESET}"
-        "${CYAN}Congratulations! Your persistence has paid off brilliantly!${RESET}"
-        "${GREEN}Bravo! You’ve completed the lab with flying colors!${RESET}"
-        "${YELLOW}Excellent job! Your commitment is inspiring!${RESET}"
-        "${BLUE}You did it! Keep striving for more successes like this!${RESET}"
-        "${MAGENTA}Kudos! Your hard work has turned into a great accomplishment!${RESET}"
-        "${RED}You’ve smashed it! Completing this lab shows your dedication!${RESET}"
-        "${CYAN}Impressive work! You’re making great strides!${RESET}"
-        "${GREEN}Well done! This is a big step towards mastering the topic!${RESET}"
-        "${YELLOW}You nailed it! Every step you took led you to success!${RESET}"
-        "${BLUE}Exceptional work! Keep this momentum going!${RESET}"
-        "${MAGENTA}Fantastic! You’ve achieved something great today!${RESET}"
-        "${RED}Incredible job! Your determination is truly inspiring!${RESET}"
-        "${CYAN}Well deserved! Your effort has truly paid off!${RESET}"
-        "${GREEN}You’ve got this! Every step was a success!${RESET}"
-        "${YELLOW}Nice work! Your focus and effort are shining through!${RESET}"
-        "${BLUE}Superb performance! You’re truly making progress!${RESET}"
-        "${MAGENTA}Top-notch! Your skill and dedication are paying off!${RESET}"
-        "${RED}Mission accomplished! This success is a reflection of your hard work!${RESET}"
-        "${CYAN}You crushed it! Keep pushing towards your goals!${RESET}"
-        "${GREEN}You did a great job! Stay motivated and keep learning!${RESET}"
-        "${YELLOW}Well executed! You’ve made excellent progress today!${RESET}"
-        "${BLUE}Remarkable! You’re on your way to becoming an expert!${RESET}"
-        "${MAGENTA}Keep it up! Your persistence is showing impressive results!${RESET}"
-        "${RED}This is just the beginning! Your hard work will take you far!${RESET}"
-        "${CYAN}Terrific work! Your efforts are paying off in a big way!${RESET}"
-        "${GREEN}You’ve made it! This achievement is a testament to your effort!${RESET}"
-        "${YELLOW}Excellent execution! You’re well on your way to mastering the subject!${RESET}"
-        "${BLUE}Wonderful job! Your hard work has definitely paid off!${RESET}"
-        "${MAGENTA}You’re amazing! Keep up the awesome work!${RESET}"
-        "${RED}What an achievement! Your perseverance is truly admirable!${RESET}"
-        "${CYAN}Incredible effort! This is a huge milestone for you!${RESET}"
-        "${GREEN}Awesome! You’ve done something incredible today!${RESET}"
-        "${YELLOW}Great job! Keep up the excellent work and aim higher!${RESET}"
-        "${BLUE}You’ve succeeded! Your dedication is your superpower!${RESET}"
-        "${MAGENTA}Congratulations! Your hard work has brought great results!${RESET}"
-        "${RED}Fantastic work! You’ve taken a huge leap forward today!${RESET}"
-        "${CYAN}You’re on fire! Keep up the great work!${RESET}"
-        "${GREEN}Well deserved! Your efforts have led to success!${RESET}"
-        "${YELLOW}Incredible! You’ve achieved something special!${RESET}"
-        "${BLUE}Outstanding performance! You’re truly excelling!${RESET}"
-        "${MAGENTA}Terrific achievement! Keep building on this success!${RESET}"
-        "${RED}Bravo! You’ve completed the lab with excellence!${RESET}"
-        "${CYAN}Superb job! You’ve shown remarkable focus and effort!${RESET}"
-        "${GREEN}Amazing work! You’re making impressive progress!${RESET}"
-        "${YELLOW}You nailed it again! Your consistency is paying off!${RESET}"
-        "${BLUE}Incredible dedication! Keep pushing forward!${RESET}"
-        "${MAGENTA}Excellent work! Your success today is well earned!${RESET}"
-        "${RED}You’ve made it! This is a well-deserved victory!${RESET}"
-        "${CYAN}Wonderful job! Your passion and hard work are shining through!${RESET}"
-        "${GREEN}You’ve done it! Keep up the hard work and success will follow!${RESET}"
-        "${YELLOW}Great execution! You’re truly mastering this!${RESET}"
-        "${BLUE}Impressive! This is just the beginning of your journey!${RESET}"
-        "${MAGENTA}You’ve achieved something great today! Keep it up!${RESET}"
-        "${RED}You’ve made remarkable progress! This is just the start!${RESET}"
-    )
-
-    RANDOM_INDEX=$((RANDOM % ${#MESSAGES[@]}))
-    echo -e "${BOLD}${MESSAGES[$RANDOM_INDEX]}"
-}
-
-# Display a random congratulatory message
-random_congrats
-
-echo -e "\n"  # Adding one blank line
-
-cd
-
-remove_files() {
-    # Loop through all files in the current directory
-    for file in *; do
-        # Check if the file name starts with "gsp", "arc", or "shell"
-        if [[ "$file" == gsp* || "$file" == arc* || "$file" == shell* ]]; then
-            # Check if it's a regular file (not a directory)
-            if [[ -f "$file" ]]; then
-                # Remove the file and echo the file name
-                rm "$file"
-                echo "File removed: $file"
-            fi
-        fi
-    done
-}
-
-remove_files
+if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
+  main "$@"
+fi
