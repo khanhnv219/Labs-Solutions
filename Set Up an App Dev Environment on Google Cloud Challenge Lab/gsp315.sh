@@ -1,6 +1,6 @@
 #!/bin/bash
 # GSP315 - Set Up an App Dev Environment on Google Cloud: Challenge Lab
-# Marker: fix1-2026-12-14
+# Marker: fix2-2026-12-14
 # Matched to the current lab manual (Manual Last Updated November 20, 2026):
 #   Task 1: Regional bucket | Task 2: Pub/Sub topic
 #   Task 3: Cloud Run Function (Gen2, Node.js 22, Cloud Storage trigger, sharp)
@@ -16,7 +16,7 @@ step() { echo ""; echo "==> $*"; }
 warn() { echo "WARNING: $*" >&2; }
 die()  { echo "ERROR: $*" >&2; exit 1; }
 
-echo "GSP315 solution script - fix1-2026-12-14"
+echo "GSP315 solution script - fix2-2026-12-14"
 
 # ---------------------------------------------------------------------------
 # Inputs. Project ID and region are auto-detected; only the values that are
@@ -196,18 +196,44 @@ echo "Pub/Sub SA:           $PUBSUB_SA"
 echo "Cloud Storage SA:     $GCS_SA"
 
 grant_project_role() {
-  local member="$1" role="$2" attempt
+  local member="$1" role="$2" attempt grant_err=""
   for attempt in 1 2 3; do
-    if gcloud projects add-iam-policy-binding "$PROJECT_ID" \
-        --member="serviceAccount:$member" --role="$role" --quiet >/dev/null; then
+    # --condition=None is required in non-interactive mode when the project
+    # policy already contains conditional bindings (seen live 2026-12-14).
+    if grant_err="$(gcloud projects add-iam-policy-binding "$PROJECT_ID" \
+        --member="serviceAccount:$member" --role="$role" \
+        --condition=None --quiet 2>&1 >/dev/null)"; then
       echo "Granted $role to $member"
       return 0
     fi
-    echo "Grant attempt $attempt for $role to $member failed; waiting for propagation..."
+    echo "Grant attempt $attempt for $role to $member failed:"
+    echo "$grant_err" >&2
+    echo "Waiting for propagation before retrying..."
     sleep 15
   done
-  warn "Could not grant $role to $member after 3 attempts. Continuing; the deploy step retries and will report a real failure."
+  warn "Could not grant $role to $member after 3 attempts (last error above). Continuing; the deploy step retries and will report a real failure."
   return 0
+}
+
+# Resource-level grants (bucket/topic/run): try --condition=None first; if
+# the installed gcloud rejects that flag, retry without it. Prints which
+# route succeeded; returns non-zero (with the real stderr shown) on failure.
+grant_with_condition_fallback() {
+  local label="$1"; shift
+  local grant_err=""
+  if grant_err="$("$@" --condition=None 2>&1 >/dev/null)"; then
+    echo "$label: granted (--condition=None route)."
+    return 0
+  fi
+  if grep -qiE 'unrecognized arguments|no such option|unknown flag|invalid choice.*--condition|--condition.*(not|invalid)' <<<"$grant_err"; then
+    echo "$label: installed gcloud rejects --condition; retrying without the flag..."
+    if grant_err="$("$@" 2>&1 >/dev/null)"; then
+      echo "$label: granted (fallback route without --condition)."
+      return 0
+    fi
+  fi
+  echo "$grant_err" >&2
+  return 1
 }
 
 grant_project_role "$COMPUTE_SA"  "roles/eventarc.eventReceiver"
@@ -301,9 +327,10 @@ echo "Bucket location read-back: ${FINAL_LOCATION:-unknown} (lab region: $REGION
 echo "Granting the runtime SA object access on the bucket..."
 case "$STORAGE_ROUTE" in
   gcloud-storage)
-    gcloud storage buckets add-iam-policy-binding "gs://$BUCKET_NAME" \
-      --member="serviceAccount:$COMPUTE_SA" --role="roles/storage.objectAdmin" >/dev/null \
-      || warn "Bucket IAM grant failed; the compute SA may already have project-level access." ;;
+    grant_with_condition_fallback "Bucket IAM grant" \
+      gcloud storage buckets add-iam-policy-binding "gs://$BUCKET_NAME" \
+      --member="serviceAccount:$COMPUTE_SA" --role="roles/storage.objectAdmin" \
+      || warn "Bucket IAM grant failed (error above); the compute SA may already have project-level access." ;;
   gsutil)
     gsutil iam ch "serviceAccount:$COMPUTE_SA:objectAdmin" "gs://$BUCKET_NAME" >/dev/null \
       || warn "Bucket IAM grant failed; the compute SA may already have project-level access." ;;
@@ -345,9 +372,10 @@ echo "Topic verified: projects/$PROJECT_ID/topics/$TOPIC_NAME"
 
 # The function publishes the thumbnail name to this topic.
 if [[ "$PUBSUB_ROUTE" == "gcloud-pubsub" ]]; then
-  gcloud pubsub topics add-iam-policy-binding "$TOPIC_NAME" --project "$PROJECT_ID" \
-    --member="serviceAccount:$COMPUTE_SA" --role="roles/pubsub.publisher" --quiet >/dev/null \
-    || warn "Topic publisher grant failed; the compute SA may already have project-level access."
+  grant_with_condition_fallback "Topic publisher grant" \
+    gcloud pubsub topics add-iam-policy-binding "$TOPIC_NAME" --project "$PROJECT_ID" \
+    --member="serviceAccount:$COMPUTE_SA" --role="roles/pubsub.publisher" --quiet \
+    || warn "Topic publisher grant failed (error above); the compute SA may already have project-level access."
 fi
 
 # ---------------------------------------------------------------------------
@@ -612,10 +640,11 @@ gcloud run services describe "$FUNCTION_NAME" --region "$REGION" --project "$PRO
   --format='value(status.url)' 2>/dev/null | sed 's/^/Underlying Cloud Run service URL (informational; the trigger is Cloud Storage): /' || true
 
 # Eventarc invokes the service as the runtime SA; make sure it may.
-gcloud run services add-iam-policy-binding "$FUNCTION_NAME" --region "$REGION" \
+grant_with_condition_fallback "Run invoker grant" \
+  gcloud run services add-iam-policy-binding "$FUNCTION_NAME" --region "$REGION" \
   --project "$PROJECT_ID" --member="serviceAccount:$COMPUTE_SA" \
-  --role="roles/run.invoker" --quiet >/dev/null 2>&1 \
-  || warn "Could not add run.invoker for the runtime SA (deploy may have granted it already)."
+  --role="roles/run.invoker" --quiet \
+  || warn "Could not add run.invoker for the runtime SA (error above; deploy may have granted it already)."
 
 # Test the function end to end: upload map.jpg and wait for the thumbnail.
 step "Testing the function with map.jpg"
@@ -676,22 +705,41 @@ gcloud projects get-iam-policy "$PROJECT_ID" \
   --filter='bindings.role=roles/viewer' \
   --format='value(bindings.members)' 2>/dev/null || true
 
-USER_ROLES="$(gcloud projects get-iam-policy "$PROJECT_ID" \
-  --flatten='bindings[].members' \
-  --filter="bindings.members=user:$USERNAME_2" \
-  --format='value(bindings.role)' 2>/dev/null || true)"
+# Parse the policy as JSON so conditional bindings are removed with their
+# exact condition expression (a plain remove fails the same non-interactive
+# condition check as add). One output line per binding: role<TAB>expression,
+# expression empty for unconditional bindings. Duplicate roles carrying
+# different conditions stay separate lines and are removed individually.
+POLICY_JSON="$(gcloud projects get-iam-policy "$PROJECT_ID" --format=json)"
+BINDINGS_TO_REMOVE="$(printf '%s' "$POLICY_JSON" | USERNAME_2="$USERNAME_2" python3 -c '
+import json, os, sys
+member = "user:" + os.environ["USERNAME_2"]
+policy = json.load(sys.stdin)
+for binding in policy.get("bindings", []):
+    if member in binding.get("members", []):
+        expression = (binding.get("condition") or {}).get("expression", "")
+        print(binding.get("role", "") + "\t" + expression)
+')"
 
-if [[ -z "$USER_ROLES" ]]; then
+if [[ -z "$BINDINGS_TO_REMOVE" ]]; then
   echo "Resuming: $USERNAME_2 holds no roles on this project (already removed, or check the spelling against the Viewer list above)."
 else
-  echo "Roles held by $USERNAME_2:"
-  echo "$USER_ROLES"
-  while IFS= read -r role; do
+  echo "Bindings held by $USERNAME_2 (role / condition):"
+  echo "$BINDINGS_TO_REMOVE"
+  while IFS=$'\t' read -r role condition_expr; do
     [[ -n "$role" ]] || continue
-    echo "Removing $role from $USERNAME_2..."
-    gcloud projects remove-iam-policy-binding "$PROJECT_ID" \
-      --member="user:$USERNAME_2" --role="$role" --quiet >/dev/null
-  done <<<"$USER_ROLES"
+    if [[ -n "$condition_expr" ]]; then
+      echo "Removing $role (condition: $condition_expr) from $USERNAME_2..."
+      gcloud projects remove-iam-policy-binding "$PROJECT_ID" \
+        --member="user:$USERNAME_2" --role="$role" \
+        --condition="$condition_expr" --quiet >/dev/null
+    else
+      echo "Removing $role (unconditional) from $USERNAME_2..."
+      gcloud projects remove-iam-policy-binding "$PROJECT_ID" \
+        --member="user:$USERNAME_2" --role="$role" \
+        --condition=None --quiet >/dev/null
+    fi
+  done <<<"$BINDINGS_TO_REMOVE"
 fi
 
 REMAINING_ROLES="$(gcloud projects get-iam-policy "$PROJECT_ID" \
