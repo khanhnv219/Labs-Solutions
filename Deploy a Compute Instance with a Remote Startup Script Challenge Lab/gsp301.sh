@@ -1,7 +1,7 @@
 #!/bin/bash
 # GSP301 - Deploy a Compute Instance with a Remote Startup Script: Challenge Lab
 # Cloud Architecture: Design, Implement, and Manage (course 640), challenge lab 1 of 6.
-# Marker: fix1-2026-12-14
+# Marker: fix2-2026-12-14
 # Tasks (skills.google/focuses/1735, Manual Last Updated November 30, 2026):
 #   1. Create a storage bucket and copy the startup script
 #   2. Create a VM instance with a remote startup script
@@ -12,7 +12,7 @@
 
 set -uo pipefail
 
-SCRIPT_MARKER="fix1-2026-12-14"
+SCRIPT_MARKER="fix2-2026-12-14"
 LAB_CODE="GSP301"
 VM_NAME="web-server-vm"
 FW_RULE="allow-http-80"
@@ -59,6 +59,33 @@ cli_help_has() {
   local needle="${!#}"
   local cmd=("${@:1:$#-1}")
   "${cmd[@]}" --help 2>/dev/null | grep -qi -- "${needle}"
+}
+
+grant_with_condition_fallback() {
+  # fix2 (IAM-condition audit): $1 = label, rest = gcloud
+  # add-iam-policy-binding command (without --condition). Tries
+  # --condition=None first (required non-interactively when the policy
+  # already holds conditional bindings); only an unrecognized-flag stderr
+  # triggers one flag-less retry. Prints real stderr for every failed
+  # attempt and which route succeeded.
+  local label="$1"; shift
+  local grant_err=""
+  if grant_err="$("$@" --condition=None 2>&1 >/dev/null)"; then
+    log "${label}: granted (--condition=None route)."
+    return 0
+  fi
+  warn "${label}: attempt with --condition=None failed. gcloud stderr:"
+  echo "${grant_err}" >&2
+  if grep -qiE 'unrecognized arguments|no such option|no such flag|unknown flag|invalid choice.*--condition|--condition.*(not|invalid)' <<<"${grant_err}"; then
+    warn "${label}: installed gcloud rejects --condition; retrying once without the flag..."
+    if grant_err="$("$@" 2>&1 >/dev/null)"; then
+      log "${label}: granted (fallback route without --condition)."
+      return 0
+    fi
+    warn "${label}: flag-less retry also failed. gcloud stderr:"
+    echo "${grant_err}" >&2
+  fi
+  return 1
 }
 
 detect_zone() {
@@ -269,14 +296,16 @@ main() {
   log "Read-back: object present at gs://${BUCKET}/${OBJECT_NAME}"
 
   # The VM's default service account must be able to read the script.
-  local proj_number sa
+  local proj_number sa gsutil_err=""
   proj_number="$(gcloud projects describe "${PROJECT_ID}" --format='value(projectNumber)' 2>/dev/null || true)"
   if [[ -n "${proj_number}" ]]; then
     sa="${proj_number}-compute@developer.gserviceaccount.com"
     log "Granting roles/storage.objectViewer on the bucket to ${sa} (warn-and-continue)"
     case "${STORAGE_CLI}" in
-      gcloud-storage) gcloud storage buckets add-iam-policy-binding "gs://${BUCKET}" --member="serviceAccount:${sa}" --role="roles/storage.objectViewer" >/dev/null 2>&1 || warn "IAM grant failed; continuing (lab default SA usually already has access)." ;;
-      gsutil)         gsutil iam ch "serviceAccount:${sa}:objectViewer" "gs://${BUCKET}" >/dev/null 2>&1 || warn "IAM grant failed; continuing (lab default SA usually already has access)." ;;
+      gcloud-storage) grant_with_condition_fallback "Bucket IAM grant (roles/storage.objectViewer for ${sa})" gcloud storage buckets add-iam-policy-binding "gs://${BUCKET}" --member="serviceAccount:${sa}" --role="roles/storage.objectViewer" || warn "IAM grant failed (see gcloud stderr above); continuing (lab default SA usually already has access)." ;;
+      # gsutil iam ch has no --condition concept; capture and print its stderr on failure instead of discarding it.
+      gsutil)         if ! gsutil_err="$(gsutil iam ch "serviceAccount:${sa}:objectViewer" "gs://${BUCKET}" 2>&1 >/dev/null)"; then warn "IAM grant failed; continuing (lab default SA usually already has access). gsutil stderr:"; echo "${gsutil_err}" >&2; fi ;;
+      *)              warn "REST storage route: skipping bucket IAM grant for ${sa}; the lab default SA usually already has access." ;;
     esac
   fi
 
