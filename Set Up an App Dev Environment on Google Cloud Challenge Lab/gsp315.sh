@@ -1,6 +1,6 @@
 #!/bin/bash
 # GSP315 - Set Up an App Dev Environment on Google Cloud: Challenge Lab
-# Marker: fix2-2026-12-14
+# Marker: fix3-2026-12-14
 # Matched to the current lab manual (Manual Last Updated November 20, 2026):
 #   Task 1: Regional bucket | Task 2: Pub/Sub topic
 #   Task 3: Cloud Run Function (Gen2, Node.js 22, Cloud Storage trigger, sharp)
@@ -16,7 +16,7 @@ step() { echo ""; echo "==> $*"; }
 warn() { echo "WARNING: $*" >&2; }
 die()  { echo "ERROR: $*" >&2; exit 1; }
 
-echo "GSP315 solution script - fix2-2026-12-14"
+echo "GSP315 solution script - fix3-2026-12-14"
 
 # ---------------------------------------------------------------------------
 # Inputs. Project ID and region are auto-detected; only the values that are
@@ -195,8 +195,43 @@ echo "Eventarc SA:          $EVENTARC_SA"
 echo "Pub/Sub SA:           $PUBSUB_SA"
 echo "Cloud Storage SA:     $GCS_SA"
 
+# fix3 (live failure 2026-12-14): a direct setIamPolicy grant of
+# roles/eventarc.serviceAgent can be denied for student accounts even when
+# other project grants succeed. The documented route is to create the
+# Eventarc service identity first; Google then auto-grants the
+# service-agent role to it. Warn-and-continue: the read-back below is the
+# real verification.
+echo "Ensuring the Eventarc service identity exists..."
+if identity_out="$(gcloud services identity create --service=eventarc.googleapis.com --project "$PROJECT_ID" 2>&1)"; then
+  echo "$identity_out"
+else
+  warn "Eventarc identity create failed; continuing to the grant read-back checks: $identity_out"
+fi
+
+# Read back the members holding a project role (flattened, one per line).
+project_role_members() {
+  gcloud projects get-iam-policy "$PROJECT_ID" \
+    --flatten='bindings[].members' \
+    --filter="bindings.role=$1" \
+    --format='value(bindings.members)' 2>/dev/null || true
+}
+
+member_has_project_role() {
+  local member="$1" role="$2" members
+  members="$(project_role_members "$role")"
+  grep -qx "serviceAccount:$member" <<<"$members"
+}
+
 grant_project_role() {
   local member="$1" role="$2" attempt grant_err=""
+  # The Eventarc service-agent role is auto-granted when the identity is
+  # created, so verify by read-back before attempting a direct grant.
+  if [[ "$role" == "roles/eventarc.serviceAgent" ]]; then
+    if member_has_project_role "$member" "$role"; then
+      echo "Already granted: $role to $member (verified by policy read-back; skipping add-iam-policy-binding)."
+      return 0
+    fi
+  fi
   for attempt in 1 2 3; do
     # --condition=None is required in non-interactive mode when the project
     # policy already contains conditional bindings (seen live 2026-12-14).
@@ -211,6 +246,17 @@ grant_project_role() {
     echo "Waiting for propagation before retrying..."
     sleep 15
   done
+  if [[ "$role" == "roles/eventarc.serviceAgent" ]]; then
+    echo "Direct grant of $role was denied; polling policy read-back (identity creation auto-grants it, but propagation can lag)..."
+    for poll in $(seq 1 8); do
+      if member_has_project_role "$member" "$role"; then
+        echo "Granted $role to $member (confirmed by policy read-back on poll $poll/8)."
+        return 0
+      fi
+      echo "Read-back poll $poll/8: $role not visible yet for $member; waiting 15s..."
+      sleep 15
+    done
+  fi
   warn "Could not grant $role to $member after 3 attempts (last error above). Continuing; the deploy step retries and will report a real failure."
   return 0
 }
@@ -372,10 +418,18 @@ echo "Topic verified: projects/$PROJECT_ID/topics/$TOPIC_NAME"
 
 # The function publishes the thumbnail name to this topic.
 if [[ "$PUBSUB_ROUTE" == "gcloud-pubsub" ]]; then
-  grant_with_condition_fallback "Topic publisher grant" \
+  if ! grant_with_condition_fallback "Topic publisher grant" \
     gcloud pubsub topics add-iam-policy-binding "$TOPIC_NAME" --project "$PROJECT_ID" \
-    --member="serviceAccount:$COMPUTE_SA" --role="roles/pubsub.publisher" --quiet \
-    || warn "Topic publisher grant failed (error above); the compute SA may already have project-level access."
+    --member="serviceAccount:$COMPUTE_SA" --role="roles/pubsub.publisher" --quiet; then
+    # Student accounts often lack topic-level IAM permissions; the grant is
+    # unnecessary when the runtime SA already publishes via a project role.
+    if member_has_project_role "$COMPUTE_SA" "roles/pubsub.publisher" \
+       || member_has_project_role "$COMPUTE_SA" "roles/editor"; then
+      echo "Topic publisher grant unnecessary: $COMPUTE_SA already holds project-level publish access (verified by policy read-back)."
+    else
+      warn "Topic publisher grant failed (error above) and no project-level publisher/editor access found for $COMPUTE_SA; the function may fail to publish."
+    fi
+  fi
 fi
 
 # ---------------------------------------------------------------------------
