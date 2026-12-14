@@ -1,11 +1,11 @@
 #!/bin/bash
 # GSP330 Implement DevOps Workflows in Google Cloud: Challenge Lab - Part 1 (Tasks 1-3)
-# VERSION: fix1-2026-12-14
+# VERSION: fix2-2026-12-14
 # Aligned with focuses/13287 (Manual Last Updated November 20, 2026): dedicated Gitea
 # git-server VM (no GitHub account), manual Cloud Build triggers created via CLI.
 set -uo pipefail
 
-VERSION_MARKER="fix1-2026-12-14"
+VERSION_MARKER="fix2-2026-12-14"
 log()  { echo "[gsp330-1] $*"; }
 warn() { echo "[gsp330-1][WARN] $*" >&2; }
 die()  { echo "[gsp330-1][ERROR] $*" >&2; exit 1; }
@@ -49,6 +49,30 @@ ensure_api() {
 }
 
 cli_has() { local cmd="$1" pat="${2:-}"; if [ -n "$pat" ]; then $cmd --help 2>/dev/null | grep -q "$pat"; else $cmd --help >/dev/null 2>&1; fi; }
+
+# IAM grant with --condition=None first (required in non-interactive mode
+# when the project policy already contains conditional bindings); if the
+# installed gcloud rejects that flag, retry once without it. Real stderr
+# is captured and printed per failed attempt; prints which route
+# succeeded. Returns non-zero on failure so callers keep warn-and-continue.
+grant_with_condition_fallback() { # label command...
+  local label="$1"; shift
+  local grant_err=""
+  if grant_err="$("$@" --condition=None 2>&1 >/dev/null)"; then
+    log "$label: granted (--condition=None route)."
+    return 0
+  fi
+  if grep -qiE 'unrecognized arguments|no such option|unknown flag|invalid choice.*--condition|--condition.*(not|invalid)' <<<"$grant_err"; then
+    log "$label: installed gcloud rejects --condition; retrying without the flag..."
+    if grant_err="$("$@" 2>&1 >/dev/null)"; then
+      log "$label: granted (fallback route without --condition)."
+      return 0
+    fi
+  fi
+  warn "$label: grant FAILED. gcloud stderr:"
+  echo "$grant_err" >&2
+  return 1
+}
 
 detect_git_server() {
   log "Runtime-validating pre-provisioned git-server VM"
@@ -159,8 +183,8 @@ main() {
   if echo "$roles" | grep -qx "roles/container.developer"; then
     log "IAM ok: $cb_sa has roles/container.developer"
   else
-    gcloud projects add-iam-policy-binding "$PROJECT_ID" \
-      --member="serviceAccount:$cb_sa" --role="roles/container.developer" --condition=None >/dev/null 2>&1 \
+    grant_with_condition_fallback "IAM grant roles/container.developer" gcloud projects add-iam-policy-binding "$PROJECT_ID" \
+      --member="serviceAccount:$cb_sa" --role="roles/container.developer" \
       && log "IAM added: roles/container.developer for $cb_sa" \
       || warn "Could not add container.developer for $cb_sa. Continuing; builds will surface any real error."
   fi
