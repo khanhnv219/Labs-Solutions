@@ -22,7 +22,7 @@ trust the values shown in your own lab instance.
 ## Run in Cloud Shell
 
 ```bash
-curl -LO "https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/main/Cloud%20Functions%203%20Ways%20Challenge%20Lab/arc104.sh"
+curl -LO "https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/fd46debde611e069024dbf5c24acffbf63ac0d34/Cloud%20Functions%203%20Ways%20Challenge%20Lab/arc104.sh"
 grep -n "fix1-2026-12-14" arc104.sh
 bash arc104.sh
 ```
