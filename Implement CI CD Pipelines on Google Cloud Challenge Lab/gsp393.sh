@@ -1,12 +1,12 @@
 #!/bin/bash
 # GSP393 Implement CI/CD Pipelines on Google Cloud: Challenge Lab
-# VERSION: fix1-2026-12-14
+# VERSION: fix2-2026-12-14
 # Aligned with focuses/52826 (crawled 2026-12-14): Cloud Build builds leeroy-web/leeroy-app
 # (no local skaffold binary), Cloud Deploy releases use --source web/ --images, Task 6
 # edits app.go to v2 and tags leeroy-app:v2, Task 7 rolls staging back to web-app-001.
 set -uo pipefail
 
-VERSION_MARKER="fix1-2026-12-14"
+VERSION_MARKER="fix2-2026-12-14"
 log()  { echo "[gsp393] $*"; }
 warn() { echo "[gsp393][WARN] $*" >&2; }
 die()  { echo "[gsp393][ERROR] $*" >&2; exit 1; }
@@ -86,6 +86,30 @@ select_deploy_cmd() {
 }
 
 access_token() { gcloud auth print-access-token 2>/dev/null || true; }
+
+# IAM grant with --condition=None first (required in non-interactive mode
+# when the project policy already contains conditional bindings); if the
+# installed gcloud rejects that flag, retry once without it. Real stderr
+# is captured and printed per failed attempt; prints which route
+# succeeded. Returns non-zero on failure so callers keep warn-and-continue.
+grant_with_condition_fallback() { # label command...
+  local label="$1"; shift
+  local grant_err=""
+  if grant_err="$("$@" --condition=None 2>&1 >/dev/null)"; then
+    log "$label: granted (--condition=None route)."
+    return 0
+  fi
+  if grep -qiE 'unrecognized arguments|no such option|unknown flag|invalid choice.*--condition|--condition.*(not|invalid)' <<<"$grant_err"; then
+    log "$label: installed gcloud rejects --condition; retrying without the flag..."
+    if grant_err="$("$@" 2>&1 >/dev/null)"; then
+      log "$label: granted (fallback route without --condition)."
+      return 0
+    fi
+  fi
+  warn "$label: grant FAILED. gcloud stderr:"
+  echo "$grant_err" >&2
+  return 1
+}
 
 # ---------- bounded polls with diagnostics ----------
 poll_cluster() { # name timeout_s
@@ -217,7 +241,7 @@ main() {
       log "IAM ok: $role"
     else
       warn "IAM missing $role; attempting to add (warn-continue on permission error)"
-      gcloud projects add-iam-policy-binding "$PROJECT_ID" --member="serviceAccount:$compute_sa" --role="$role" --condition=None >/dev/null 2>&1 \
+      grant_with_condition_fallback "IAM grant $role" gcloud projects add-iam-policy-binding "$PROJECT_ID" --member="serviceAccount:$compute_sa" --role="$role" \
         || warn "Could not add $role; lab pre-configuration may still cover it. Continuing."
     fi
   done
