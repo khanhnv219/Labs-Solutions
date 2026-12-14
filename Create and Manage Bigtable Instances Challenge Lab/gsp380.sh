@@ -1,6 +1,6 @@
 #!/bin/bash
 # GSP380 Create and Manage Bigtable Instances: Challenge Lab
-# marker: fix3-2026-12-14
+# marker: fix4-2026-12-14
 # Tasks: 1 instance+autoscaling | 2 tables+Dataflow imports+questions |
 #        3 replication cluster c2 | 4 backup+restore | 5 delete all
 # Resume-safe: rerun skips finished steps. Pauses once before Task 5 deletes.
@@ -27,6 +27,17 @@ is_already_exists() { # $1 = stderr file
 show_stderr() { # $1 = stderr file
   [ -s "$1" ] && sed 's/^/ /' "$1" >&2
   return 0
+}
+# fix4: state strings vary by output format (live failure 14/12: `dataflow jobs
+# list --format='value(state)'` returns human states like Done/Running while the
+# script compared against JOB_STATE_DONE, so the poll loop never exited on a
+# finished job). Normalize every state before comparing: trim, uppercase, strip
+# any JOB_STATE_ prefix, so Done, DONE and JOB_STATE_DONE all match DONE.
+norm_state() { # $1 raw state -> normalized state
+  local v="$1"
+  v="$(printf '%s' "$v" | tr -d '[:space:]' | tr '[:lower:]' '[:upper:]')"
+  v="${v#JOB_STATE_}"
+  printf '%s' "$v"
 }
 
 # ---------- CLI capability checks (subcommands/flags vary by SDK version) ----------
@@ -136,11 +147,11 @@ restart_dataflow_api() {
 
 # ---------- bounded polls with diagnostics ----------
 poll_instance_ready() { # $1 timeout secs
-  local deadline=$((SECONDS + $1)) state=""
+  local start=$SECONDS deadline=$((SECONDS + $1)) state=""
   while [ $SECONDS -lt $deadline ]; do
     state="$(gcloud bigtable instances describe "$INSTANCE" --format='value(state)' 2>/dev/null)"
-    log "instance state: ${state:-<unknown>}"
-    [ "$state" = "READY" ] && return 0
+    log "instance state: ${state:-<unknown>} (elapsed $((SECONDS-start))s, timeout $1s)"
+    [ "$(norm_state "$state")" = "READY" ] && return 0
     sleep 15
   done
   warn "Instance not READY in $1s. Diagnostics:"
@@ -149,28 +160,30 @@ poll_instance_ready() { # $1 timeout secs
   return 1
 }
 poll_cluster_ready() { # $1 cluster, $2 timeout
-  local deadline=$((SECONDS + $2)) state=""
+  local start=$SECONDS deadline=$((SECONDS + $2)) state=""
   while [ $SECONDS -lt $deadline ]; do
     state="$(gcloud bigtable clusters describe "$1" "${CLUSTERS_DESCRIBE_FLAG}=$INSTANCE" --format='value(state)' 2>/dev/null)"
-    log "cluster $1 state: ${state:-<unknown>}"
-    [ "$state" = "READY" ] && return 0
+    log "cluster $1 state: ${state:-<unknown>} (elapsed $((SECONDS-start))s, timeout $2s)"
+    [ "$(norm_state "$state")" = "READY" ] && return 0
     sleep 15
   done
   warn "Cluster $1 not READY in $2s. Diagnostics:"
   gcloud bigtable clusters describe "$1" "${CLUSTERS_DESCRIBE_FLAG}=$INSTANCE" 2>&1 | tail -n 30
   return 1
 }
-job_state() { # $1 job name -> prints state of newest matching job
-  gcloud dataflow jobs list --region="$REGION" --filter="name=$1" --format='value(state)' 2>/dev/null | head -n1
+job_state() { # $1 job name -> prints normalized state of newest matching job
+  local raw
+  raw="$(gcloud dataflow jobs list --region="$REGION" --filter="name=$1" --format='value(state)' 2>/dev/null | head -n1)"
+  norm_state "$raw"
 }
 poll_job() { # $1 job name, $2 timeout
-  local deadline=$((SECONDS + $2)) state=""
+  local start=$SECONDS deadline=$((SECONDS + $2)) state=""
   while [ $SECONDS -lt $deadline ]; do
     state="$(job_state "$1")"
-    log "job $1 state: ${state:-<not listed yet>}"
+    log "job $1 state: ${state:-<not listed yet>} (elapsed $((SECONDS-start))s, timeout $2s)"
     case "$state" in
-      JOB_STATE_DONE) return 0 ;;
-      JOB_STATE_FAILED|JOB_STATE_CANCELLED|JOB_STATE_DRAINED)
+      DONE) log "job $1 DONE after $((SECONDS-start))s"; return 0 ;;
+      FAILED|CANCELLED|DRAINED|STOPPED)
         warn "Job $1 ended as $state. Diagnostics:"
         gcloud dataflow jobs list --region="$REGION" --filter="name=$1" 2>&1 | tail -n 10
         warn "Open Dataflow > Jobs in Console for the error, fix, then rerun this script (resume-safe)."
@@ -183,11 +196,11 @@ poll_job() { # $1 job name, $2 timeout
   return 1
 }
 poll_backup_ready() { # $1 timeout
-  local deadline=$((SECONDS + $1)) state=""
+  local start=$SECONDS deadline=$((SECONDS + $1)) state=""
   while [ $SECONDS -lt $deadline ]; do
     state="$(gcloud bigtable backups describe "$BACKUP" "${BACKUPS_DESCRIBE_FLAG}=$INSTANCE" --cluster="$C1" --format='value(state)' 2>/dev/null)"
-    log "backup state: ${state:-<unknown>}"
-    [ "$state" = "READY" ] && return 0
+    log "backup state: ${state:-<unknown>} (elapsed $((SECONDS-start))s, timeout $1s)"
+    [ "$(norm_state "$state")" = "READY" ] && return 0
     sleep 15
   done
   warn "Backup not READY in $1s. Diagnostics:"
@@ -345,8 +358,8 @@ check_source() { # $1 gs uri
 launch_job() { # $1 name, $2 table, $3 source, $4 extra params (may be empty)
   local st; st="$(job_state "$1")"
   case "$st" in
-    JOB_STATE_DONE) log "job $1 already DONE; skipping launch"; return 0 ;;
-    JOB_STATE_RUNNING|JOB_STATE_PENDING|JOB_STATE_QUEUED) log "job $1 already $st; will poll"; return 0 ;;
+    DONE) log "job $1 already DONE; skipping launch"; return 0 ;;
+    RUNNING|PENDING|QUEUED|DRAINING|UPDATING) log "job $1 already $st; will poll"; return 0 ;;
   esac
   local params="bigtableProject=$PROJECT_ID,bigtableInstanceId=$INSTANCE,bigtableTableId=$2,sourcePattern=$3"
   [ -n "$4" ] && params="$params,$4"
@@ -361,8 +374,8 @@ launch_job() { # $1 name, $2 table, $3 source, $4 extra params (may be empty)
   show_stderr "$jerr"
   st="$(job_state "$1")"
   case "$st" in
-    JOB_STATE_DONE) log "job $1 already DONE (name reuse); skipping launch"; rm -f "$jerr"; return 0 ;;
-    JOB_STATE_RUNNING|JOB_STATE_PENDING|JOB_STATE_QUEUED) log "job $1 already $st (name reuse); will poll"; rm -f "$jerr"; return 0 ;;
+    DONE) log "job $1 already DONE (name reuse); skipping launch"; rm -f "$jerr"; return 0 ;;
+    RUNNING|PENDING|QUEUED|DRAINING|UPDATING) log "job $1 already $st (name reuse); will poll"; rm -f "$jerr"; return 0 ;;
   esac
   restart_dataflow_api
   if gcloud dataflow jobs run "$1" \
@@ -374,8 +387,8 @@ launch_job() { # $1 name, $2 table, $3 source, $4 extra params (may be empty)
   show_stderr "$jerr"
   st="$(job_state "$1")"
   case "$st" in
-    JOB_STATE_DONE) log "job $1 already DONE after retry (name reuse); skipping launch"; rm -f "$jerr"; return 0 ;;
-    JOB_STATE_RUNNING|JOB_STATE_PENDING|JOB_STATE_QUEUED) log "job $1 already $st after retry (name reuse); will poll"; rm -f "$jerr"; return 0 ;;
+    DONE) log "job $1 already DONE after retry (name reuse); skipping launch"; rm -f "$jerr"; return 0 ;;
+    RUNNING|PENDING|QUEUED|DRAINING|UPDATING) log "job $1 already $st after retry (name reuse); will poll"; rm -f "$jerr"; return 0 ;;
   esac
   rm -f "$jerr"
   die "Dataflow job $1 failed to launch twice (stderr above)"
