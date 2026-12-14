@@ -3,18 +3,19 @@
 Course: https://www.skills.google/course_templates/650 (skill badge; challenge lab = GSP380)
 Lab: https://www.skills.google/focuses/92500
 
-Script marker: `fix3-2026-12-14` — always grep for it before running.
+Script marker: `fix4-2026-12-14` — always grep for it before running.
 
 ## Run in Cloud Shell
 
 ```bash
-curl -LO https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/dfdbdbe580a2fddcb91df61936b3008899cc2df9/Create%20and%20Manage%20Bigtable%20Instances%20Challenge%20Lab/gsp380.sh
-grep -n "fix3-2026-12-14" gsp380.sh
+curl -LO https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/86615273b3c69d9aa8407cfeeeadcb69cee30c49/Create%20and%20Manage%20Bigtable%20Instances%20Challenge%20Lab/gsp380.sh
+grep -n "fix4-2026-12-14" gsp380.sh
 chmod +x gsp380.sh
 ./gsp380.sh
 ```
 
-Script commit: `dfdbdbe580a2fddcb91df61936b3008899cc2df9` (commit-pinned URL above; verified raw contains marker `fix3-2026-12-14`).
+Script commit: `86615273b3c69d9aa8407cfeeeadcb69cee30c49` (commit-pinned URL above; verified raw contains marker `fix4-2026-12-14`).
+- fix4 (live failure 14/12): `dataflow jobs list --format='value(state)'` returns human states (`Done`, `Running`) while the script compared against `JOB_STATE_DONE`, so the poll loop printed `job import-sessions state: Done` forever on a finished job. Script now normalizes every state (trim, uppercase, strip `JOB_STATE_` prefix) before comparing, exits the poll on the first terminal state, and prints elapsed time in each poll line; Bigtable READY polls are normalized the same way.
 
 fix2 (live failure 14/12/2026): the installed gcloud spells the tables-list flag `--instances`, not `--instance`. The script now detects the `--instance`/`--instances` spelling per subcommand from `--help`, and a tables-list CLI argument error prints the real stderr, flips the flag spelling immediately, and falls back to per-table `tables describe` instead of polling 300s.
 
