@@ -3,18 +3,19 @@
 Course: https://www.skills.google/course_templates/650 (skill badge; challenge lab = GSP380)
 Lab: https://www.skills.google/focuses/92500
 
-Script marker: `fix4-2026-12-14` — always grep for it before running.
+Script marker: `fix5-2026-12-14` — always grep for it before running.
 
 ## Run in Cloud Shell
 
 ```bash
-curl -LO https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/86615273b3c69d9aa8407cfeeeadcb69cee30c49/Create%20and%20Manage%20Bigtable%20Instances%20Challenge%20Lab/gsp380.sh
-grep -n "fix4-2026-12-14" gsp380.sh
+curl -LO https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/3175a9676b2dbd0535c2c20ae7a78f92f9c7ba42/Create%20and%20Manage%20Bigtable%20Instances%20Challenge%20Lab/gsp380.sh
+grep -n "fix5-2026-12-14" gsp380.sh
 chmod +x gsp380.sh
 ./gsp380.sh
 ```
 
-Script commit: `86615273b3c69d9aa8407cfeeeadcb69cee30c49` (commit-pinned URL above; verified raw contains marker `fix4-2026-12-14`).
+Script commit: `3175a9676b2dbd0535c2c20ae7a78f92f9c7ba42` (commit-pinned URL above; verified raw contains marker `fix5-2026-12-14`).
+- fix5 (live failure 14/12): the Task 2 checkpoint requires the staging bucket `gs://<PROJECT_ID>` to be **multi-regional**; fix4 created it regional in the lab region and the checkpoint scored 10/20 with "Please create the multi-regional cloud storage bucket". The script now creates the bucket with `--location=US`, reads back location + locationType, and if a regional bucket with that name already exists it deletes it (Dataflow temp files only) and recreates it multi-regional before launching Dataflow -- this also applies on resume runs, because the checker inspects the bucket itself.
 - fix4 (live failure 14/12): `dataflow jobs list --format='value(state)'` returns human states (`Done`, `Running`) while the script compared against `JOB_STATE_DONE`, so the poll loop printed `job import-sessions state: Done` forever on a finished job. Script now normalizes every state (trim, uppercase, strip `JOB_STATE_` prefix) before comparing, exits the poll on the first terminal state, and prints elapsed time in each poll line; Bigtable READY polls are normalized the same way.
 
 fix2 (live failure 14/12/2026): the installed gcloud spells the tables-list flag `--instances`, not `--instance`. The script now detects the `--instance`/`--instances` spelling per subcommand from `--help`, and a tables-list CLI argument error prints the real stderr, flips the flag spelling immediately, and falls back to per-table `tables describe` instead of polling 300s.
@@ -30,7 +31,7 @@ fix2 (live failure 14/12/2026): the installed gcloud spells the tables-list flag
 | Task | Script action |
 |---|---|
 | 1 | Instance `ecommerce-recommendations`, Edition **Enterprise** (never Enterprise Plus), SSD, cluster `ecommerce-recommendations-c1`, autoscaling 1–5 nodes @ 60% CPU. Polls instance/cluster READY (600s, diagnostics on timeout), reads back autoscaling. |
-| 2 | Tables `SessionHistory` (Engagements, Sales) and `PersonalizedProducts` (Recommendations); staging bucket `gs://<PROJECT_ID>`; Dataflow jobs `import-sessions` + `import-recommendations` from `gs://spls/gsp380/retail-engagements-sales-00000-of-00001` and `gs://spls/gsp380/retail-recommendations-00000-of-00001`. Polls both jobs to DONE (1500s each), prints cbt row counts. |
+| 2 | Tables `SessionHistory` (Engagements, Sales) and `PersonalizedProducts` (Recommendations); staging bucket `gs://<PROJECT_ID>` (**multi-regional US**, checker requirement; a regional bucket with that name is deleted and recreated); Dataflow jobs `import-sessions` + `import-recommendations` from `gs://spls/gsp380/retail-engagements-sales-00000-of-00001` and `gs://spls/gsp380/retail-recommendations-00000-of-00001`. Polls both jobs to DONE (1500s each), prints cbt row counts. |
 | 3 | Replication cluster `ecommerce-recommendations-c2` in the chosen second zone, autoscaling matched to c1 (1–5 @ 60). Runs while Dataflow imports are in flight. |
 | 4 | Backup `PersonalizedProducts_7` (retention 7d) on c1, polls READY, restores to table `PersonalizedProducts_7_restored`, polls until the table exists. |
 | 5 | Deletes the backup, all tables, then the instance; polls until the instance is gone. |
