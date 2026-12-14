@@ -8,13 +8,13 @@ Script marker: `fix1-2026-12-14` — always grep for it before running.
 ## Run in Cloud Shell
 
 ```bash
-curl -LO https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/main/Create%20and%20Manage%20Bigtable%20Instances%20Challenge%20Lab/gsp380.sh
+curl -LO https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/91db59f9f373173a1f69ee17e841d4fa26995c15/Create%20and%20Manage%20Bigtable%20Instances%20Challenge%20Lab/gsp380.sh
 grep -n "fix1-2026-12-14" gsp380.sh
 chmod +x gsp380.sh
 ./gsp380.sh
 ```
 
-Commit-pinned script URL is added below after push; prefer it over `main`.
+Script commit: `91db59f9f373173a1f69ee17e841d4fa26995c15` (commit-pinned URL above; verified raw contains marker `fix1-2026-12-14`).
 
 ## Panel values to copy (script prompts, validated)
 
