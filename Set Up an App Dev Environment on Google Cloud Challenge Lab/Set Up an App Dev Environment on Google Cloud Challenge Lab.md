@@ -31,7 +31,7 @@ Project ID and region are auto-detected and printed. Only if auto-detection fail
 Download the script at the exact commit below (a commit URL cannot serve a stale cached copy), verify the marker, then run it:
 
 ```
-curl -o gsp315.sh "https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/__COMMIT__/Set%20Up%20an%20App%20Dev%20Environment%20on%20Google%20Cloud%20Challenge%20Lab/gsp315.sh"
+curl -o gsp315.sh "https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/fcc5045dacc1951ae082e5cb06b66604c96efa22/Set%20Up%20an%20App%20Dev%20Environment%20on%20Google%20Cloud%20Challenge%20Lab/gsp315.sh"
 grep "fix1-2026-12-14" gsp315.sh
 chmod +x gsp315.sh
 ./gsp315.sh
