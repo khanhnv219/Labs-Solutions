@@ -1,6 +1,6 @@
 #!/bin/bash
 # GSP542 Secure Agent Egress with Agent Gateway and Model Armor: Challenge Lab
-# gsp542 fix1-2026-12-14
+# gsp542 fix2-2026-12-14
 # Course 1841 (GEAR), single challenge lab, 5 credits (inventory; re-verify on lab page).
 # The public lab manual text is not published, so this script is grounded in the
 # official Google Cloud docs for the exact resources the course covers:
@@ -18,7 +18,7 @@
 # Resume-safe: reruns describe first and skip finished tasks.
 
 set -u
-MARKER="gsp542 fix1-2026-12-14"
+MARKER="gsp542 fix2-2026-12-14"
 echo "=== $MARKER ==="
 
 # ---------- Prompt instance-randomised values (copy from task text) ----------
@@ -358,6 +358,30 @@ echo "Task 2 OK: egress gateway ready (you may click Check my progress for the g
 
 # ---------- IAM: gateway service account -> Model Armor ----------
 echo "--- IAM grants for gateway service account (check-first, warn-continue) ---"
+# fix2 (IAM-condition audit): every add-iam-policy-binding tries
+# --condition=None first (required non-interactively when the policy already
+# holds conditional bindings). Only an unrecognized-flag stderr triggers one
+# flag-less retry. Real stderr is printed for every failed attempt.
+grant_with_condition_fallback() { # label, then gcloud command (without --condition)
+  local label="$1"; shift
+  local grant_err=""
+  if grant_err="$("$@" --condition=None 2>&1 >/dev/null)"; then
+    echo "$label: granted (--condition=None route)."
+    return 0
+  fi
+  echo "WARNING: $label: attempt with --condition=None failed. gcloud stderr:" >&2
+  echo "$grant_err" >&2
+  if printf '%s' "$grant_err" | grep -qiE 'unrecognized arguments|no such option|no such flag|unknown flag|invalid choice.*--condition|--condition.*(not|invalid)'; then
+    echo "WARNING: $label: installed gcloud rejects --condition; retrying once without the flag..." >&2
+    if grant_err="$("$@" 2>&1 >/dev/null)"; then
+      echo "$label: granted (fallback route without --condition)."
+      return 0
+    fi
+    echo "WARNING: $label: flag-less retry also failed. gcloud stderr:" >&2
+    echo "$grant_err" >&2
+  fi
+  return 1
+}
 grant_if_missing() { # member role label
   local member="$1" role="$2" label="$3"
   if gcloud projects get-iam-policy "$PROJECT_ID" --format=json 2>/dev/null | grep -q "\"$member\"" && \
@@ -365,9 +389,11 @@ grant_if_missing() { # member role label
     echo "IAM binding present (member+role seen in policy): $label"
   else
     echo "Granting $role to $member ($label)"
-    if ! gcloud projects add-iam-policy-binding "$PROJECT_ID" --member="serviceAccount:$member" --role="$role" --quiet >/dev/null 2>/tmp/gsp542-iam.err; then
-      echo "WARNING: grant failed for $label; continuing (binding may already exist, or domain-restricted sharing blocks the tenant SA - see guide)."
-      sed 's/^/    /' /tmp/gsp542-iam.err 2>/dev/null | head -5
+    if grant_with_condition_fallback "Grant $role to $member ($label)" \
+        gcloud projects add-iam-policy-binding "$PROJECT_ID" --member="serviceAccount:$member" --role="$role" --quiet; then
+      echo "IAM grant applied: $label"
+    else
+      echo "WARNING: grant failed for $label; continuing (binding may already exist, or domain-restricted sharing blocks the tenant SA - see guide). gcloud stderr printed above."
     fi
   fi
 }
