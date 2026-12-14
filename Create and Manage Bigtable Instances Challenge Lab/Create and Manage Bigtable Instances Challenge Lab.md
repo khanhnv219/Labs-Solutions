@@ -1,30 +1,59 @@
-# Create and Manage Bigtable Instances: Challenge Lab || [GSP380](https://www.cloudskillsboost.google/focuses/92500?parent=catalog) ||
+# Create and Manage Bigtable Instances: Challenge Lab || GSP380
 
-## Solution [here](https://youtu.be/GbzjeeVll4c)
+Course: https://www.skills.google/course_templates/650 (skill badge; challenge lab = GSP380)
+Lab: https://www.skills.google/focuses/92500
 
-### Run the following Commands in CloudShell
+Script marker: `fix1-2026-12-14` — always grep for it before running.
 
-### Assign Veriables
-```
-export ZONE=
-export ZONE2=
-```
-```
-curl -LO raw.githubusercontent.com/khanhnv219/Labs-Solutions/main/Create%20and%20Manage%20Bigtable%20Instances%20Challenge%20Lab/gsp380.sh
+## Run in Cloud Shell
 
-sudo chmod +x gsp380.sh
-
+```bash
+curl -LO https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/main/Create%20and%20Manage%20Bigtable%20Instances%20Challenge%20Lab/gsp380.sh
+grep -n "fix1-2026-12-14" gsp380.sh
+chmod +x gsp380.sh
 ./gsp380.sh
 ```
 
-* Go to `Dataflow Job` from [here](https://console.cloud.google.com/dataflow/jobs?)
+Commit-pinned script URL is added below after push; prefer it over `main`.
 
-### Congratulations 🎉 for completing the Challenge Lab !
+## Panel values to copy (script prompts, validated)
 
-##### *You Have Successfully Demonstrated Your Skills And Determination.*
+- **Zone (Task 1 table)** — script auto-detects and prints it; press Enter only if it matches the panel Zone, otherwise type the panel Zone. Region is derived from the zone and printed — check it against the panel Region.
+- **Zone for cluster c2 (Task 3)** — lab says "Select any available zone". Script auto-picks another UP zone in the same region; press Enter to accept or type a different available zone.
+- Project ID is auto-detected from `gcloud config` and printed (prompt only if detection fails).
 
-#### *Well done!*
+## What the script does
 
-#### Don't Forget to Join the [Telegram Channel](https://t.me/cloudwalabanda) & [Discussion group](https://t.me/cloudwalabandachats)
+| Task | Script action |
+|---|---|
+| 1 | Instance `ecommerce-recommendations`, Edition **Enterprise** (never Enterprise Plus), SSD, cluster `ecommerce-recommendations-c1`, autoscaling 1–5 nodes @ 60% CPU. Polls instance/cluster READY (600s, diagnostics on timeout), reads back autoscaling. |
+| 2 | Tables `SessionHistory` (Engagements, Sales) and `PersonalizedProducts` (Recommendations); staging bucket `gs://<PROJECT_ID>`; Dataflow jobs `import-sessions` + `import-recommendations` from `gs://spls/gsp380/retail-engagements-sales-00000-of-00001` and `gs://spls/gsp380/retail-recommendations-00000-of-00001`. Polls both jobs to DONE (1500s each), prints cbt row counts. |
+| 3 | Replication cluster `ecommerce-recommendations-c2` in the chosen second zone, autoscaling matched to c1 (1–5 @ 60). Runs while Dataflow imports are in flight. |
+| 4 | Backup `PersonalizedProducts_7` (retention 7d) on c1, polls READY, restores to table `PersonalizedProducts_7_restored`, polls until the table exists. |
+| 5 | Deletes the backup, all tables, then the instance; polls until the instance is gone. |
 
-# [Cloud Wala Banda](https://www.youtube.com/@cloudwalabanda)
+- **Single pause:** before Task 5 only. Click *Check my progress* for Tasks 1, 2 (two checks), 3, 4 and answer the two Task 2 questions; type `Y` only at 80/100. Task 5 deletes everything Tasks 1–4 check.
+- **Resume-safe:** rerun skips existing instance/clusters/tables/DONE jobs/backup/restored table and continues at the first unfinished step.
+- **APIs:** check-first; a permission error on enable is a warning, not a stop. Dataflow API is restarted once only if a job launch fails (per lab note), then the launch is retried.
+- **CLI variance:** script checks each `gcloud bigtable/dataflow` subcommand and the `--edition` flag at run time and prints the route used, with a Bigtable Admin REST fallback (`https://bigtableadmin.googleapis.com/v2/projects/<PROJECT>/instances`, `edition=ENTERPRISE`) if the CLI lacks it.
+
+## Task 2 questions (mirror-reported, UNVERIFIED — confirm in the lab UI)
+
+- Q1 (user engagements): `red_shoes`
+- Q2 (product recommendations): `green_jacket` and `green_hat`
+
+Verify with cbt after the imports finish, e.g.
+`cbt -instance=ecommerce-recommendations read SessionHistory count=10` and
+`cbt -instance=ecommerce-recommendations lookup PersonalizedProducts <user-row-key>`.
+
+## Known variants / history
+
+- Source files moved: old script used `gs://cloud-training/OCBL377/retail-...`; current lab (manual updated 2026-10-27) uses `gs://spls/gsp380/retail-...`. Script uses the `spls/gsp380` paths and runtime-checks readability.
+- Old script deleted the instance after a fixed `sleep 300` with no checkpoint; fix1 polls real states and pauses before any delete.
+
+## Unverified (only the live lab session can confirm)
+
+- Exact Task 2 question wording and the two answers above (official page crawl omits the question text; answers come from a community mirror).
+- Whether the lab panel Zone equals the Cloud Shell default zone in your instance (script prints the detected zone for comparison).
+- `gcloud` field paths used for autoscaling read-back on your SDK version (script falls back to an idempotent update if read-back is empty).
+- Dataflow job-name reuse after a FAILED job of the same name (script relaunches with the lab-required name; if the launch is rejected for a name conflict, check Dataflow > Jobs and rerun).
