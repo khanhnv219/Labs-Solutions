@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # ARC102 "Store, Process, and Manage Data on Google Cloud - Command Line: Challenge Lab"
 # Course: https://www.skills.google/course_templates/659 (challenge lab ARC102)
-# Script version marker: fix1-2026-12-14
+# Script version marker: fix2-2026-12-14
 # Matched against the current lab manual (Manual Last Updated June 03, 2024):
 #   Task 1 bucket, Task 2 Pub/Sub topic, Task 3 thumbnail Cloud Function
 #   (entry point "thumbnail", Cloud Storage trigger), then upload the lab test
@@ -14,7 +14,7 @@
 # "<name>.64x64_thumbnail.jpg") so either checker pattern passes.
 set -uo pipefail
 
-SCRIPT_MARKER="fix1-2026-12-14"
+SCRIPT_MARKER="fix2-2026-12-14"
 echo "=== ARC102 solution script ${SCRIPT_MARKER} ==="
 
 POLL_INTERVAL="${POLL_INTERVAL:-15}"
@@ -137,9 +137,12 @@ done
 step "Applying IAM prerequisites"
 if cli_has beta services identity create; then
   for svc in storage.googleapis.com pubsub.googleapis.com eventarc.googleapis.com; do
-    gcloud beta services identity create --service="${svc}" --project="${PROJECT_ID}" >/dev/null 2>&1 \
-      && log "Service identity ready: ${svc}" \
-      || warn "Service identity create for ${svc} returned an error (may already exist). Continuing."
+    if gcloud beta services identity create --service="${svc}" --project="${PROJECT_ID}" >/dev/null 2>/tmp/arc102-identity-err.txt; then
+      log "Service identity ready: ${svc}"
+    else
+      warn "Service identity create for ${svc} returned an error (may already exist). Continuing."
+      sed 's/^/    /' /tmp/arc102-identity-err.txt >&2 || true
+    fi
   done
 else
   log "gcloud beta services identity unavailable; skipping service-identity pre-creation."
@@ -160,16 +163,46 @@ COMPUTE_SA="${PROJECT_NUMBER}-compute@developer.gserviceaccount.com"
 EVENTARC_SA="service-${PROJECT_NUMBER}@gcp-sa-eventarc.iam.gserviceaccount.com"
 PUBSUB_SA="service-${PROJECT_NUMBER}@gcp-sa-pubsub.iam.gserviceaccount.com"
 
+# fix2: try --condition=None first (required non-interactively when the
+# policy already contains conditional bindings); only if the installed
+# gcloud rejects that flag as unrecognized/unknown, retry once without it.
+# Real stderr is captured (kept in /tmp/arc102-iam-err.txt) and printed per
+# failed attempt; the route that succeeded is printed. Mirrors the GSP315
+# fix3 grant_with_condition_fallback pattern.
+grant_with_condition_fallback() { # $1 label, rest: command...
+  local label="$1"; shift
+  local grant_err=""
+  if grant_err="$("$@" --condition=None 2>&1 >/dev/null)"; then
+    log "$label: granted (--condition=None route)."
+    return 0
+  fi
+  printf '%s\n' "$grant_err" > /tmp/arc102-iam-err.txt
+  if grep -qiE 'unrecognized arguments|no such option|unknown flag|invalid choice.*--condition|--condition.*(not|invalid)' <<<"$grant_err"; then
+    warn "$label: installed gcloud rejects --condition; first-attempt stderr was:"
+    sed 's/^/    /' /tmp/arc102-iam-err.txt >&2 || true
+    warn "$label: retrying without the flag..."
+    if grant_err="$("$@" 2>&1 >/dev/null)"; then
+      log "$label: granted (fallback route without --condition)."
+      return 0
+    fi
+    printf '%s\n' "$grant_err" > /tmp/arc102-iam-err.txt
+  fi
+  sed 's/^/    /' /tmp/arc102-iam-err.txt >&2 || true
+  return 1
+}
+
 grant_project_role() { # $1 member, $2 role
   log "Granting $2 to $1"
-  gcloud projects add-iam-policy-binding "${PROJECT_ID}" --member="$1" --role="$2" --condition=None >/dev/null 2>/tmp/arc102-iam-err.txt \
-    || { warn "IAM grant $2 -> $1 failed (may already exist or permission is limited). Continuing."; sed 's/^/    /' /tmp/arc102-iam-err.txt >&2 || true; }
+  grant_with_condition_fallback "IAM grant $2 -> $1" \
+    gcloud projects add-iam-policy-binding "${PROJECT_ID}" --member="$1" --role="$2" \
+    || warn "IAM grant $2 -> $1 failed (may already exist or permission is limited). Continuing."
 }
 grant_token_creator() { # $1 member service account that may impersonate the runtime SA
   log "Granting roles/iam.serviceAccountTokenCreator to $1 on ${COMPUTE_SA}"
-  gcloud iam service-accounts add-iam-policy-binding "${COMPUTE_SA}" \
-    --member="serviceAccount:$1" --role="roles/iam.serviceAccountTokenCreator" >/dev/null 2>/tmp/arc102-iam-err.txt \
-    || { warn "Token Creator grant for $1 failed (may already exist). Continuing."; sed 's/^/    /' /tmp/arc102-iam-err.txt >&2 || true; }
+  grant_with_condition_fallback "Token Creator grant roles/iam.serviceAccountTokenCreator -> serviceAccount:$1 on ${COMPUTE_SA}" \
+    gcloud iam service-accounts add-iam-policy-binding "${COMPUTE_SA}" \
+    --member="serviceAccount:$1" --role="roles/iam.serviceAccountTokenCreator" \
+    || warn "Token Creator grant for $1 failed (may already exist). Continuing."
 }
 if [[ -n "${GCS_SA}" ]]; then
   log "Cloud Storage service account: ${GCS_SA}"
@@ -207,7 +240,8 @@ log "Bucket read-back: gs://${BUCKET} location=${BUCKET_LOCATION:-unknown} (expe
 
 # Runtime SA needs object read/write on the bucket; GCS SA grant retried now the bucket exists.
 if cli_has storage buckets add-iam-policy-binding; then
-  gcloud storage buckets add-iam-policy-binding "gs://${BUCKET}" --member="serviceAccount:${COMPUTE_SA}" --role="roles/storage.objectAdmin" >/dev/null 2>&1 \
+  grant_with_condition_fallback "Bucket IAM grant roles/storage.objectAdmin -> serviceAccount:${COMPUTE_SA} on gs://${BUCKET}" \
+    gcloud storage buckets add-iam-policy-binding "gs://${BUCKET}" --member="serviceAccount:${COMPUTE_SA}" --role="roles/storage.objectAdmin" \
     && log "Granted roles/storage.objectAdmin on gs://${BUCKET} to ${COMPUTE_SA}" \
     || warn "Bucket objectAdmin grant failed (may already exist). Continuing."
 fi
@@ -240,7 +274,8 @@ else
 fi
 log "Topic read-back: $(gcloud pubsub topics describe "${TOPIC}" --format='value(name)' 2>/dev/null || echo "projects/${PROJECT_ID}/topics/${TOPIC}")"
 if cli_has pubsub topics add-iam-policy-binding; then
-  gcloud pubsub topics add-iam-policy-binding "${TOPIC}" --member="serviceAccount:${COMPUTE_SA}" --role="roles/pubsub.publisher" >/dev/null 2>&1 \
+  grant_with_condition_fallback "Topic IAM grant roles/pubsub.publisher -> serviceAccount:${COMPUTE_SA} on topic ${TOPIC}" \
+    gcloud pubsub topics add-iam-policy-binding "${TOPIC}" --member="serviceAccount:${COMPUTE_SA}" --role="roles/pubsub.publisher" \
     && log "Granted roles/pubsub.publisher on topic ${TOPIC} to ${COMPUTE_SA}" \
     || warn "Topic publisher grant failed (may already exist). Continuing."
 fi
