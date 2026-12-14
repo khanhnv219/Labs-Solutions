@@ -1,225 +1,521 @@
 #!/bin/bash
-# Define color variables
+# ARC101 - Monitor and Manage Google Cloud Resources: Challenge Lab
+# Course: Monitor and Manage Google Cloud Resources (course_templates/653)
+# Marker: fix1-2026-12-14
+# Matched against lab manual last updated November 5, 2026 (focuses/60441).
+# Tasks: 1) bucket + Storage Object Viewer for second user
+#        2) Pub/Sub topic
+#        3) Gen2 Node.js 22 thumbnail Cloud Run Function (Cloud Storage trigger),
+#           verified by uploading travel.jpg and polling for the thumbnail object
+#        4) alerting policy "Active Cloud Run Function Instances" (> 0) with
+#           email notification channel
+# Runs straight through. No destructive steps, so no pauses.
+# Resume-safe: every task checks its finished state first and skips if done.
 
-BLACK=`tput setaf 0`
-RED=`tput setaf 1`
-GREEN=`tput setaf 2`
-YELLOW=`tput setaf 3`
-BLUE=`tput setaf 4`
-MAGENTA=`tput setaf 5`
-CYAN=`tput setaf 6`
-WHITE=`tput setaf 7`
+set -u
+MARKER="fix1-2026-12-14"
+echo "=== ARC101 script marker: $MARKER ==="
 
-BG_BLACK=`tput setab 0`
-BG_RED=`tput setab 1`
-BG_GREEN=`tput setab 2`
-BG_YELLOW=`tput setab 3`
-BG_BLUE=`tput setab 4`
-BG_MAGENTA=`tput setab 5`
-BG_CYAN=`tput setab 6`
-BG_WHITE=`tput setab 7`
+# ---------- helpers ----------
+ts() { date +%H:%M:%S; }
+log()  { echo "[$(ts)] $*"; }
+warn() { echo "[$(ts)] WARNING: $*" >&2; }
+die()  { echo "[$(ts)] ERROR: $*" >&2; exit 1; }
 
-BOLD=`tput bold`
-RESET=`tput sgr0`
-#----------------------------------------------------start--------------------------------------------------#
-
-echo "${BG_MAGENTA}${BOLD}Starting Execution${RESET}"
-
-gcloud services enable \
-  artifactregistry.googleapis.com \
-  cloudfunctions.googleapis.com \
-  cloudbuild.googleapis.com \
-  eventarc.googleapis.com \
-  run.googleapis.com \
-  logging.googleapis.com \
-  pubsub.googleapis.com
-
-gcloud config set compute/region $REGION
-
-gsutil mb -l $REGION gs://$BUCKET_NAME
-
-gcloud projects add-iam-policy-binding $DEVSHELL_PROJECT_ID --member=user:$BUCKET_USER --role=roles/storage.objectViewer
-
-gcloud pubsub topics create $TOPIC_NAME
-
-mkdir lol && cd lol
-
-cat > index.js <<'EOF_END'
-/* globals exports, require */
-//jshint strict: false
-//jshint esversion: 6
-"use strict";
-const crc32 = require("fast-crc32c");
-const { Storage } = require('@google-cloud/storage');
-const gcs = new Storage();
-const { PubSub } = require('@google-cloud/pubsub');
-const imagemagick = require("imagemagick-stream");
-
-exports.thumbnail = (event, context) => {
-  const fileName = event.name;
-  const bucketName = event.bucket;
-  const size = "64x64"
-  const bucket = gcs.bucket(bucketName);
-  const topicName = "REPLACE_WITH_YOUR_TOPIC ID";
-  const pubsub = new PubSub();
-  if ( fileName.search("64x64_thumbnail") == -1 ){
-    // doesn't have a thumbnail, get the filename extension
-    var filename_split = fileName.split('.');
-    var filename_ext = filename_split[filename_split.length - 1];
-    var filename_without_ext = fileName.substring(0, fileName.length - filename_ext.length );
-    if (filename_ext.toLowerCase() == 'png' || filename_ext.toLowerCase() == 'jpg'){
-      // only support png and jpg at this point
-      console.log(`Processing Original: gs://${bucketName}/${fileName}`);
-      const gcsObject = bucket.file(fileName);
-      let newFilename = filename_without_ext + size + '_thumbnail.' + filename_ext;
-      let gcsNewObject = bucket.file(newFilename);
-      let srcStream = gcsObject.createReadStream();
-      let dstStream = gcsNewObject.createWriteStream();
-      let resize = imagemagick().resize(size).quality(90);
-      srcStream.pipe(resize).pipe(dstStream);
-      return new Promise((resolve, reject) => {
-        dstStream
-          .on("error", (err) => {
-            console.log(`Error: ${err}`);
-            reject(err);
-          })
-          .on("finish", () => {
-            console.log(`Success: ${fileName} → ${newFilename}`);
-              // set the content-type
-              gcsNewObject.setMetadata(
-              {
-                contentType: 'image/'+ filename_ext.toLowerCase()
-              }, function(err, apiResponse) {});
-              pubsub
-                .topic(topicName)
-                .publisher()
-                .publish(Buffer.from(newFilename))
-                .then(messageId => {
-                  console.log(`Message ${messageId} published.`);
-                })
-                .catch(err => {
-                  console.error('ERROR:', err);
-                });
-          });
-      });
-    }
-    else {
-      console.log(`gs://${bucketName}/${fileName} is not an image I can handle`);
-    }
-  }
-  else {
-    console.log(`gs://${bucketName}/${fileName} already has a thumbnail`);
-  }
-};
-EOF_END
-
-sed -i "16c\  const topicName = '$TOPIC_NAME';" index.js
-
-cat > package.json <<'EOF_END'
-{
-    "name": "thumbnails",
-    "version": "1.0.0",
-    "description": "Create Thumbnail of uploaded image",
-    "scripts": {
-      "start": "node index.js"
-    },
-    "dependencies": {
-      "@google-cloud/pubsub": "^2.0.0",
-      "@google-cloud/storage": "^5.0.0",
-      "fast-crc32c": "1.0.4",
-      "imagemagick-stream": "4.1.1"
-    },
-    "devDependencies": {},
-    "engines": {
-      "node": ">=4.3.2"
-    }
-  }
-EOF_END
-
-export PROJECT_ID=$(gcloud config get-value project)
-PROJECT_NUMBER=$(gcloud projects list --filter="project_id:$PROJECT_ID" --format='value(project_number)')
-SERVICE_ACCOUNT=$(gsutil kms serviceaccount -p $PROJECT_NUMBER)
-
-gcloud projects add-iam-policy-binding $PROJECT_ID \
-  --member serviceAccount:$SERVICE_ACCOUNT \
-  --role roles/artifactregistry.reader
-
-gcloud projects add-iam-policy-binding $DEVSHELL_PROJECT_ID \
-    --member="serviceAccount:${SERVICE_ACCOUNT}" \
-    --role='roles/pubsub.publisher'
-
-sleep 60
-
-deploy_function() {
-    gcloud functions deploy $FUNCTION_NAME \
-    --gen2 \
-    --runtime nodejs22 \
-    --trigger-resource $BUCKET_NAME \
-    --trigger-event google.storage.object.finalize \
-    --entry-point thumbnail \
-    --region=$REGION \
-    --source . \
-    --quiet
+# Bounded poll with elapsed progress.
+# usage: poll_until <timeout_s> <interval_s> <label> <check_function>
+# check_function must return 0 when the awaited state is reached.
+poll_until() {
+  local timeout_s="$1" interval_s="$2" label="$3" fn="$4"
+  local start=$SECONDS elapsed=0
+  while :; do
+    if "$fn"; then
+      log "$label: OK (after ${elapsed}s)"
+      return 0
+    fi
+    elapsed=$((SECONDS - start))
+    if [ "$elapsed" -ge "$timeout_s" ]; then
+      warn "$label: not ready after ${elapsed}s (timeout ${timeout_s}s)"
+      return 1
+    fi
+    log "$label: waiting... elapsed ${elapsed}s / ${timeout_s}s"
+    sleep "$interval_s"
+  done
 }
 
-SERVICE_NAME="$FUNCTION_NAME"
+# Classify a function state string: ACTIVE passes, anything else does not.
+classify_function_state() {
+  case "$1" in
+    ACTIVE) return 0 ;;
+    *) return 1 ;;
+  esac
+}
 
-# Loop until the Cloud Run service is created
-while true; do
-  # Run the deployment command
-  deploy_function
+prompt_validated() {
+  # usage: prompt_validated VARNAME "prompt text" "regex"
+  local var="$1" text="$2" regex="$3" val=""
+  val="${!var:-}"
+  while :; do
+    if [ -z "$val" ]; then
+      read -r -p "$text: " val || die "no input for $var"
+    fi
+    if [[ "$val" =~ $regex ]]; then
+      printf -v "$var" '%s' "$val"
+      log "$var = $val"
+      return 0
+    fi
+    warn "value '$val' does not look right for $var; copy it exactly from the lab panel/task text"
+    val=""
+  done
+}
 
-  # Check if Cloud Run service is created
-  if gcloud run services describe $SERVICE_NAME --region $REGION &> /dev/null; then
-    echo "Cloud Run service is created. Exiting the loop."
-    break
+# ---------- project (auto-detect, printed) ----------
+PROJECT_ID="$(gcloud config get-value project 2>/dev/null || true)"
+if [ -z "$PROJECT_ID" ] || [ "$PROJECT_ID" = "(unset)" ]; then
+  PROJECT_ID="${DEVSHELL_PROJECT_ID:-}"
+fi
+if [ -z "$PROJECT_ID" ]; then
+  prompt_validated PROJECT_ID "Project ID (auto-detection failed; copy from lab panel)" '^[a-z][a-z0-9-]{4,28}[a-z0-9]$'
+fi
+gcloud config set project "$PROJECT_ID" >/dev/null 2>&1 || true
+log "Project ID: $PROJECT_ID"
+PROJECT_NUMBER="$(gcloud projects describe "$PROJECT_ID" --format='value(projectNumber)' 2>/dev/null || true)"
+[ -n "$PROJECT_NUMBER" ] || die "could not read project number for $PROJECT_ID"
+log "Project number: $PROJECT_NUMBER"
+
+# ---------- panel / form values (instance-randomised, prompted) ----------
+echo
+echo "Copy each value from YOUR lab panel/task text (they differ per lab instance)."
+prompt_validated REGION        "Region for all resources (Task 1, e.g. us-central1)" '^[a-z]+-[a-z]+[0-9]$'
+prompt_validated BUCKET_NAME   "Bucket name (Task 1)" '^[a-z0-9][a-z0-9._-]{1,61}[a-z0-9]$'
+prompt_validated BUCKET_USER   "Second user email to grant Storage Object Viewer (Task 1)" '^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$'
+prompt_validated TOPIC_NAME    "Pub/Sub topic name (Task 2)" '^[A-Za-z][A-Za-z0-9._~%+-]{2,254}$'
+prompt_validated FUNCTION_NAME "Cloud Run Function name (Task 3)" '^[a-z]([a-z0-9-]{0,61}[a-z0-9])?$'
+prompt_validated PERSONAL_EMAIL "Your personal email for alert notifications (Task 4)" '^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$'
+
+gcloud config set compute/region "$REGION" >/dev/null 2>&1 || true
+
+# ---------- CLI capability checks (print the route used) ----------
+cli_has() { # cli_has "gcloud alpha monitoring policies create"
+  $1 --help >/dev/null 2>&1
+}
+if cli_has "gcloud storage buckets create"; then
+  STORAGE_ROUTE="gcloud storage"; log "Storage route: gcloud storage"
+else
+  STORAGE_ROUTE="gsutil"; log "Storage route: gsutil (gcloud storage not available)"
+fi
+if cli_has "gcloud alpha monitoring policies create"; then
+  MONITORING_ROUTE="cli"; log "Monitoring route: gcloud alpha monitoring CLI"
+else
+  MONITORING_ROUTE="rest"; log "Monitoring route: Monitoring REST API (alpha CLI not available)"
+fi
+if cli_has "gcloud functions deploy"; then
+  log "Functions route: gcloud functions deploy"
+else
+  die "gcloud functions deploy not available in this CLI"
+fi
+
+# ---------- APIs: check first, warn-and-continue on enable errors ----------
+log "Checking APIs..."
+ENABLED_APIS="$(gcloud services list --enabled --project="$PROJECT_ID" --format='value(config.name)' 2>/dev/null || true)"
+for api in storage.googleapis.com pubsub.googleapis.com cloudfunctions.googleapis.com \
+           cloudbuild.googleapis.com artifactregistry.googleapis.com run.googleapis.com \
+           eventarc.googleapis.com logging.googleapis.com monitoring.googleapis.com; do
+  if printf '%s\n' "$ENABLED_APIS" | grep -qx "$api"; then
+    log "API already enabled: $api"
   else
-    echo "Waiting for Cloud Run service to be created..."
-    sleep 20
+    log "Enabling API: $api"
+    if ! gcloud services enable "$api" --project="$PROJECT_ID" 2>&1 | tail -n 3; then
+      warn "could not enable $api (student accounts often lack permission); continuing - it may already work"
+    fi
   fi
 done
 
-wget https://storage.googleapis.com/cloud-training/arc101/travel.jpg
+# ---------- Task 1: bucket + Storage Object Viewer ----------
+log "Task 1: bucket gs://$BUCKET_NAME in $REGION"
+bucket_exists() {
+  if [ "$STORAGE_ROUTE" = "gcloud storage" ]; then
+    gcloud storage buckets describe "gs://$BUCKET_NAME" --project="$PROJECT_ID" >/dev/null 2>&1
+  else
+    gsutil ls -b "gs://$BUCKET_NAME" >/dev/null 2>&1
+  fi
+}
+if bucket_exists; then
+  log "Resume: bucket already exists, skipping creation"
+else
+  if [ "$STORAGE_ROUTE" = "gcloud storage" ]; then
+    gcloud storage buckets create "gs://$BUCKET_NAME" --project="$PROJECT_ID" --location="$REGION" \
+      || die "bucket creation failed"
+  else
+    gsutil mb -p "$PROJECT_ID" -l "$REGION" "gs://$BUCKET_NAME" || die "bucket creation failed"
+  fi
+fi
+# Read back effective location
+if [ "$STORAGE_ROUTE" = "gcloud storage" ]; then
+  BUCKET_LOC="$(gcloud storage buckets describe "gs://$BUCKET_NAME" --project="$PROJECT_ID" --format='value(location)' 2>/dev/null || true)"
+else
+  BUCKET_LOC="$(gsutil ls -L -b "gs://$BUCKET_NAME" 2>/dev/null | awk '/Location constraint/ {print $NF}')"
+fi
+log "Bucket location read back: ${BUCKET_LOC:-unknown}"
 
-gsutil cp travel.jpg gs://$BUCKET_NAME
+log "Task 1: grant Storage Object Viewer to $BUCKET_USER on project $PROJECT_ID"
+iam_has_binding() {
+  gcloud projects get-iam-policy "$PROJECT_ID" --format=json 2>/dev/null \
+    | grep -q "\"user:$BUCKET_USER\""
+}
+if iam_has_binding; then
+  log "Resume: IAM binding for $BUCKET_USER already present (verify role in output below)"
+  gcloud projects get-iam-policy "$PROJECT_ID" --format=json 2>/dev/null \
+    | grep -A2 -B2 "$BUCKET_USER" || true
+else
+  gcloud projects add-iam-policy-binding "$PROJECT_ID" \
+    --member="user:$BUCKET_USER" --role="roles/storage.objectViewer" --quiet >/dev/null \
+    || die "IAM grant failed"
+  log "IAM grant applied; read back:"
+  gcloud projects get-iam-policy "$PROJECT_ID" --format=json 2>/dev/null \
+    | grep -A2 -B2 "$BUCKET_USER" || warn "binding not visible yet (IAM propagation can lag)"
+fi
 
-cat > app-engine-error-percent-policy.json <<EOF_END
-{
-    "displayName": "Active Cloud Run Function Instances",
-    "userLabels": {},
-    "conditions": [
-      {
-        "displayName": "Cloud Function - Active instances",
-        "conditionThreshold": {
-          "filter": "resource.type = \"cloud_function\" AND metric.type = \"cloudfunctions.googleapis.com/function/active_instances\"",
-          "aggregations": [
-            {
-              "alignmentPeriod": "300s",
-              "crossSeriesReducer": "REDUCE_NONE",
-              "perSeriesAligner": "ALIGN_MEAN"
-            }
-          ],
-          "comparison": "COMPARISON_GT",
-          "duration": "0s",
-          "trigger": {
-            "count": 1
-          },
-          "thresholdValue": 1
-        }
-      }
-    ],
-    "alertStrategy": {
-      "autoClose": "604800s"
-    },
-    "combiner": "OR",
-    "enabled": true,
-    "notificationChannels": [],
-    "severity": "SEVERITY_UNSPECIFIED"
+# ---------- Task 2: Pub/Sub topic ----------
+log "Task 2: Pub/Sub topic $TOPIC_NAME"
+if gcloud pubsub topics describe "$TOPIC_NAME" --project="$PROJECT_ID" >/dev/null 2>&1; then
+  log "Resume: topic already exists, skipping creation"
+else
+  gcloud pubsub topics create "$TOPIC_NAME" --project="$PROJECT_ID" || die "topic creation failed"
+fi
+gcloud pubsub topics describe "$TOPIC_NAME" --project="$PROJECT_ID" --format='value(name)' \
+  | sed 's/^/Topic read back: /'
+
+# ---------- Task 3: thumbnail Cloud Run Function ----------
+log "Task 3: Gen2 function $FUNCTION_NAME (Node.js 22, entry point thumbnail, Cloud Storage trigger on $BUCKET_NAME)"
+
+# IAM the Eventarc GCS trigger needs (idempotent; warn-and-continue)
+GCS_SA="service-${PROJECT_NUMBER}@gs-project-accounts.iam.gserviceaccount.com"
+EVENTARC_SA="service-${PROJECT_NUMBER}@gcp-sa-eventarc.iam.gserviceaccount.com"
+BUILD_SA="${PROJECT_NUMBER}@cloudbuild.gserviceaccount.com"
+grant() { # grant MEMBER ROLE
+  log "Grant $2 to $1"
+  gcloud projects add-iam-policy-binding "$PROJECT_ID" --member="$1" --role="$2" --quiet >/dev/null 2>&1 \
+    || warn "grant $2 to $1 failed (may already exist or propagate later); continuing"
+}
+grant "serviceAccount:$GCS_SA" "roles/pubsub.publisher"
+grant "serviceAccount:$EVENTARC_SA" "roles/eventarc.serviceAgent"
+grant "serviceAccount:$BUILD_SA" "roles/artifactregistry.writer"
+
+iam_policy_has() { # iam_policy_has MEMBER_SUBSTRING
+  gcloud projects get-iam-policy "$PROJECT_ID" --format=json 2>/dev/null | grep -q "$1"
+}
+check_gcs_publisher() { iam_policy_has "gs-project-accounts"; }
+poll_until 180 15 "IAM propagation (GCS service agent publisher)" check_gcs_publisher \
+  || warn "IAM binding not visible yet; deploy retries below will absorb propagation lag"
+
+function_state() {
+  gcloud functions describe "$FUNCTION_NAME" --gen2 --region="$REGION" --project="$PROJECT_ID" \
+    --format='value(state)' 2>/dev/null || true
+}
+function_active() {
+  local s; s="$(function_state)"
+  classify_function_state "$s"
+}
+trigger_ok() {
+  gcloud functions describe "$FUNCTION_NAME" --gen2 --region="$REGION" --project="$PROJECT_ID" \
+    --format=json 2>/dev/null | grep -q "$BUCKET_NAME"
+}
+
+WORKDIR="$(mktemp -d)"
+log "Function source dir: $WORKDIR"
+cd "$WORKDIR" || die "cannot cd to $WORKDIR"
+
+# index.js: same behaviour and naming as the lab text (skip *_thumbnail, jpg/png
+# only, publish new filename to the topic, set content type). Uses sharp instead
+# of the lab text's imagemagick-stream, which is unreliable on the Node.js 22
+# Gen2 buildpack; checker-visible output (travel.64x64_thumbnail.jpg + Pub/Sub
+# message) is identical. Topic name is embedded literally, as the lab instructs.
+cat > index.js <<'EOF_JS'
+"use strict";
+const { Storage } = require("@google-cloud/storage");
+const { PubSub } = require("@google-cloud/pubsub");
+const sharp = require("sharp");
+
+const gcs = new Storage();
+const pubsub = new PubSub();
+
+exports.thumbnail = async (event, context) => {
+  const fileName = event.name;
+  const bucketName = event.bucket;
+  const size = "64x64";
+  const bucket = gcs.bucket(bucketName);
+  const topicName = "REPLACE_WITH_YOUR_TOPIC ID";
+
+  if (fileName.search("64x64_thumbnail") !== -1) {
+    console.log(`gs://${bucketName}/${fileName} already has a thumbnail`);
+    return;
   }
-EOF_END
+  const filenameSplit = fileName.split(".");
+  const filenameExt = filenameSplit[filenameSplit.length - 1];
+  const filenameWithoutExt = fileName.substring(0, fileName.length - filenameExt.length);
+  if (filenameExt.toLowerCase() !== "png" && filenameExt.toLowerCase() !== "jpg") {
+    console.log(`gs://${bucketName}/${fileName} is not an image I can handle`);
+    return;
+  }
+  console.log(`Processing Original: gs://${bucketName}/${fileName}`);
+  const newFilename = filenameWithoutExt + size + "_thumbnail." + filenameExt;
+  const [contents] = await bucket.file(fileName).download();
+  const thumbnail = await sharp(contents).resize(64, 64).toBuffer();
+  await bucket.file(newFilename).save(thumbnail, {
+    contentType: "image/" + filenameExt.toLowerCase(),
+  });
+  console.log(`Success: ${fileName} -> ${newFilename}`);
+  const messageId = await pubsub
+    .topic(topicName)
+    .publishMessage({ data: Buffer.from(newFilename) });
+  console.log(`Message ${messageId} published.`);
+};
+EOF_JS
+sed -i "s/REPLACE_WITH_YOUR_TOPIC ID/$TOPIC_NAME/" index.js
+grep -q "topicName = \"$TOPIC_NAME\"" index.js || die "topic substitution into index.js failed"
+log "index.js topic line: $(grep 'topicName =' index.js)"
 
-gcloud alpha monitoring policies create --policy-from-file="app-engine-error-percent-policy.json"
+cat > package.json <<'EOF_PKG'
+{
+  "name": "thumbnails",
+  "version": "1.0.0",
+  "description": "Create Thumbnail of uploaded image",
+  "scripts": {
+    "start": "node index.js"
+  },
+  "dependencies": {
+    "@google-cloud/pubsub": "^4.0.0",
+    "@google-cloud/storage": "^7.0.0",
+    "sharp": "^0.33.0"
+  },
+  "devDependencies": {},
+  "engines": {
+    "node": "22"
+  }
+}
+EOF_PKG
 
-echo "${BG_RED}${BOLD}Congratulations For Completing The Lab !!!${RESET}"
+deploy_function() {
+  gcloud functions deploy "$FUNCTION_NAME" \
+    --gen2 \
+    --runtime=nodejs22 \
+    --trigger-resource="$BUCKET_NAME" \
+    --trigger-event=google.storage.object.finalize \
+    --entry-point=thumbnail \
+    --region="$REGION" \
+    --project="$PROJECT_ID" \
+    --source=. \
+    --quiet
+}
 
-#-----------------------------------------------------end----------------------------------------------------------#
+if function_active && trigger_ok; then
+  log "Resume: function already ACTIVE with bucket trigger, skipping deploy"
+else
+  DEPLOY_OK=0
+  for attempt in 1 2 3 4 5; do
+    log "Deploy attempt $attempt/5..."
+    if deploy_function; then
+      if poll_until 600 20 "Function ACTIVE state" function_active; then
+        DEPLOY_OK=1; break
+      fi
+    fi
+    warn "deploy attempt $attempt did not reach ACTIVE; state now: $(function_state)"
+    [ "$attempt" -lt 5 ] && sleep $((attempt * 20))
+  done
+  if [ "$DEPLOY_OK" -ne 1 ]; then
+    echo "--- diagnostics: function describe ---"
+    gcloud functions describe "$FUNCTION_NAME" --gen2 --region="$REGION" --project="$PROJECT_ID" 2>&1 | head -n 60
+    echo "--- diagnostics: function logs (last 20) ---"
+    gcloud functions logs read "$FUNCTION_NAME" --gen2 --region="$REGION" --project="$PROJECT_ID" --limit=20 2>&1 | tail -n 25
+    echo "--- diagnostics: eventarc triggers ---"
+    gcloud eventarc triggers list --location="$REGION" --project="$PROJECT_ID" 2>&1 | head -n 30
+    die "function did not become ACTIVE after 5 attempts; see diagnostics above"
+  fi
+fi
+log "Function state read back: $(function_state)"
+if trigger_ok; then
+  log "Trigger read back: bucket $BUCKET_NAME present in function description"
+else
+  warn "bucket trigger not visible in function description; check the Triggers tab in Console (see guide: recreate trigger, then re-upload)"
+fi
+
+# Test upload + thumbnail poll (bounded, with retry uploads and diagnostics)
+thumbnail_exists() {
+  if [ "$STORAGE_ROUTE" = "gcloud storage" ]; then
+    gcloud storage ls "gs://$BUCKET_NAME/" --project="$PROJECT_ID" 2>/dev/null | grep -q "64x64_thumbnail"
+  else
+    gsutil ls "gs://$BUCKET_NAME/" 2>/dev/null | grep -q "64x64_thumbnail"
+  fi
+}
+upload_test_image() {
+  if [ ! -f travel.jpg ]; then
+    curl -fsSL -o travel.jpg "https://storage.googleapis.com/cloud-training/arc101/travel.jpg" \
+      || wget -q -O travel.jpg "https://storage.googleapis.com/cloud-training/arc101/travel.jpg" \
+      || die "could not download travel.jpg test image"
+  fi
+  if [ "$STORAGE_ROUTE" = "gcloud storage" ]; then
+    gcloud storage cp travel.jpg "gs://$BUCKET_NAME/travel.jpg" --project="$PROJECT_ID" >/dev/null
+  else
+    gsutil cp travel.jpg "gs://$BUCKET_NAME/travel.jpg" >/dev/null
+  fi
+  log "Uploaded travel.jpg to gs://$BUCKET_NAME/"
+}
+if thumbnail_exists; then
+  log "Resume: thumbnail object already in bucket, skipping test upload"
+else
+  upload_test_image
+  if ! poll_until 300 15 "Thumbnail object (64x64_thumbnail) in bucket" thumbnail_exists; then
+    warn "no thumbnail yet; re-uploading to retrigger the function"
+    upload_test_image
+    if ! poll_until 300 15 "Thumbnail object after re-upload" thumbnail_exists; then
+      echo "--- diagnostics: bucket listing ---"
+      if [ "$STORAGE_ROUTE" = "gcloud storage" ]; then
+        gcloud storage ls "gs://$BUCKET_NAME/" --project="$PROJECT_ID" 2>&1 | head -n 20
+      else
+        gsutil ls "gs://$BUCKET_NAME/" 2>&1 | head -n 20
+      fi
+      echo "--- diagnostics: function logs (last 20) ---"
+      gcloud functions logs read "$FUNCTION_NAME" --gen2 --region="$REGION" --project="$PROJECT_ID" --limit=20 2>&1 | tail -n 25
+      echo "--- diagnostics: eventarc triggers ---"
+      gcloud eventarc triggers list --location="$REGION" --project="$PROJECT_ID" 2>&1 | head -n 30
+      warn "thumbnail not confirmed. If the Triggers tab in Console shows no Cloud Storage trigger, recreate it (Console > Cloud Run Functions > $FUNCTION_NAME > Triggers > Add trigger > Cloud Storage > $BUCKET_NAME > Finalize), then re-run this script - it will resume at the test upload."
+    fi
+  fi
+fi
+if thumbnail_exists; then
+  log "Thumbnail confirmed in bucket:"
+  if [ "$STORAGE_ROUTE" = "gcloud storage" ]; then
+    gcloud storage ls "gs://$BUCKET_NAME/" --project="$PROJECT_ID" 2>/dev/null | grep "64x64_thumbnail"
+  else
+    gsutil ls "gs://$BUCKET_NAME/" 2>/dev/null | grep "64x64_thumbnail"
+  fi
+fi
+
+# ---------- Task 4: alerting policy ----------
+log "Task 4: alerting policy 'Active Cloud Run Function Instances' (metric > 0, notify $PERSONAL_EMAIL)"
+POLICY_NAME="Active Cloud Run Function Instances"
+METRIC_FILTER='resource.type = "cloud_function" AND metric.type = "cloudfunctions.googleapis.com/function/active_instances"'
+
+rest_token() { gcloud auth print-access-token 2>/dev/null; }
+
+channel_name_existing() {
+  if [ "$MONITORING_ROUTE" = "cli" ]; then
+    gcloud alpha monitoring channels list --project="$PROJECT_ID" --format=json 2>/dev/null \
+      | grep -B5 -A5 "$PERSONAL_EMAIL" | grep -o '"name": "[^"]*"' | head -n 1 | cut -d'"' -f4
+  else
+    curl -s -H "Authorization: Bearer $(rest_token)" \
+      "https://monitoring.googleapis.com/v3/projects/$PROJECT_ID/notificationChannels" 2>/dev/null \
+      | grep -B5 -A5 "$PERSONAL_EMAIL" | grep -o '"name": "[^"]*"' | head -n 1 | cut -d'"' -f4
+  fi
+}
+CHANNEL_NAME="$(channel_name_existing || true)"
+if [ -n "$CHANNEL_NAME" ]; then
+  log "Resume: email notification channel already exists: $CHANNEL_NAME"
+else
+  if [ "$MONITORING_ROUTE" = "cli" ]; then
+    CHANNEL_NAME="$(gcloud alpha monitoring channels create --project="$PROJECT_ID" \
+      --display-name="ARC101 personal email" --type=email \
+      --channel-labels="email_address=$PERSONAL_EMAIL" --format='value(name)' 2>/dev/null || true)"
+  else
+    CHANNEL_NAME="$(curl -s -X POST -H "Authorization: Bearer $(rest_token)" -H 'Content-Type: application/json' \
+      -d "{\"type\":\"email\",\"displayName\":\"ARC101 personal email\",\"labels\":{\"email_address\":\"$PERSONAL_EMAIL\"}}" \
+      "https://monitoring.googleapis.com/v3/projects/$PROJECT_ID/notificationChannels" 2>/dev/null \
+      | grep -o '"name": "[^"]*"' | head -n 1 | cut -d'"' -f4)"
+  fi
+  if [ -n "$CHANNEL_NAME" ]; then
+    log "Notification channel created: $CHANNEL_NAME"
+  else
+    warn "notification channel creation failed; policy will be created without a channel (add the email channel in Console > Monitoring > Alerting > Edit notification channels if the checker requires it)"
+  fi
+fi
+
+policy_exists() {
+  if [ "$MONITORING_ROUTE" = "cli" ]; then
+    gcloud alpha monitoring policies list --project="$PROJECT_ID" --format='value(displayName)' 2>/dev/null \
+      | grep -qx "$POLICY_NAME"
+  else
+    curl -s -H "Authorization: Bearer $(rest_token)" \
+      "https://monitoring.googleapis.com/v3/projects/$PROJECT_ID/alertPolicies" 2>/dev/null \
+      | grep -q "\"displayName\": \"$POLICY_NAME\""
+  fi
+}
+
+if policy_exists; then
+  log "Resume: alerting policy already exists, skipping creation"
+else
+  if [ -n "$CHANNEL_NAME" ]; then
+    CHANNELS_JSON="\"$CHANNEL_NAME\""
+  else
+    CHANNELS_JSON=""
+  fi
+  cat > alert-policy.json <<EOF_POL
+{
+  "displayName": "$POLICY_NAME",
+  "combiner": "OR",
+  "enabled": true,
+  "conditions": [
+    {
+      "displayName": "Cloud Function - Active instances",
+      "conditionThreshold": {
+        "filter": "$METRIC_FILTER",
+        "aggregations": [
+          { "alignmentPeriod": "60s", "perSeriesAligner": "ALIGN_MEAN", "crossSeriesReducer": "REDUCE_NONE" }
+        ],
+        "comparison": "COMPARISON_GT",
+        "thresholdValue": 0,
+        "duration": "0s",
+        "trigger": { "count": 1 }
+      }
+    }
+  ],
+  "notificationChannels": [$CHANNELS_JSON],
+  "alertStrategy": { "autoClose": "604800s" }
+}
+EOF_POL
+  if [ "$MONITORING_ROUTE" = "cli" ]; then
+    gcloud alpha monitoring policies create --project="$PROJECT_ID" \
+      --policy-from-file=alert-policy.json || die "alert policy creation failed (CLI route)"
+  else
+    curl -s -X POST -H "Authorization: Bearer $(rest_token)" -H 'Content-Type: application/json' \
+      -d @alert-policy.json \
+      "https://monitoring.googleapis.com/v3/projects/$PROJECT_ID/alertPolicies" \
+      | head -c 500; echo
+    policy_exists || die "alert policy creation failed (REST route)"
+  fi
+fi
+log "Alert policy read back:"
+if [ "$MONITORING_ROUTE" = "cli" ]; then
+  gcloud alpha monitoring policies list --project="$PROJECT_ID" \
+    --format='table(displayName,enabled,conditions[0].conditionThreshold.filter,conditions[0].conditionThreshold.thresholdValue)' 2>/dev/null | head -n 10
+else
+  curl -s -H "Authorization: Bearer $(rest_token)" \
+    "https://monitoring.googleapis.com/v3/projects/$PROJECT_ID/alertPolicies" 2>/dev/null \
+    | grep -E 'displayName|thresholdValue|metric.type' | head -n 10
+fi
+
+# Metric propagation poll: the policy exists immediately, but the active-instances
+# metric can lag several minutes behind the first function execution. Bounded poll
+# with elapsed progress; warn (do not fail) if data has not landed yet.
+metric_has_data() {
+  local end start
+  end="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  start="$(date -u -d '-30 minutes' +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u +%Y-%m-%dT%H:%M:%SZ)"
+  curl -s -G -H "Authorization: Bearer $(rest_token)" \
+    --data-urlencode "filter=metric.type=\"cloudfunctions.googleapis.com/function/active_instances\"" \
+    --data-urlencode "interval.startTime=$start" \
+    --data-urlencode "interval.endTime=$end" \
+    "https://monitoring.googleapis.com/v3/projects/$PROJECT_ID/timeSeries" 2>/dev/null \
+    | grep -q '"timeSeries"'
+}
+log "Polling for active-instances metric data (propagation can take a few minutes)..."
+if poll_until 600 30 "Active-instances metric data visible" metric_has_data; then
+  log "Metric data is flowing; Task 4 check should pass now."
+else
+  warn "metric data not visible yet. The policy is created; Cloud Monitoring metric ingestion can lag several minutes after the first execution. Wait a few minutes, then click Check my progress for Task 4. If it still fails after ~10 minutes, re-upload travel.jpg to generate a fresh execution and check again."
+fi
+
+echo
+echo "=== ARC101 done (marker $MARKER) ==="
+echo "Now click Check my progress for Tasks 1-4 in the lab panel."
+echo "Task 4 note: if its check fails immediately, wait for metric propagation (see warning above) and re-check."
