@@ -1,7 +1,7 @@
 #!/bin/bash
 # ARC101 - Monitor and Manage Google Cloud Resources: Challenge Lab
 # Course: Monitor and Manage Google Cloud Resources (course_templates/653)
-# Marker: fix1-2026-12-14
+# Marker: fix2-2026-12-14
 # Matched against lab manual last updated November 5, 2026 (focuses/60441).
 # Tasks: 1) bucket + Storage Object Viewer for second user
 #        2) Pub/Sub topic
@@ -13,7 +13,7 @@
 # Resume-safe: every task checks its finished state first and skips if done.
 
 set -u
-MARKER="fix1-2026-12-14"
+MARKER="fix2-2026-12-14"
 echo "=== ARC101 script marker: $MARKER ==="
 
 # ---------- helpers ----------
@@ -67,6 +67,46 @@ prompt_validated() {
     warn "value '$val' does not look right for $var; copy it exactly from the lab panel/task text"
     val=""
   done
+}
+
+# fix2 (IAM-condition audit, mirroring GSP315 fix3): every
+# add-iam-policy-binding tries --condition=None first (required
+# non-interactively when the policy already holds conditional bindings).
+# Only an unrecognized-flag stderr triggers one flag-less retry. Real
+# stderr is printed for every failed attempt; nothing is discarded.
+grant_with_condition_fallback() { # label, then gcloud command (without --condition)
+  local label="$1"; shift
+  local grant_err=""
+  if grant_err="$("$@" --condition=None 2>&1 >/dev/null)"; then
+    log "$label: granted (--condition=None route)"
+    return 0
+  fi
+  warn "$label: attempt with --condition=None failed. gcloud stderr:"
+  echo "$grant_err" >&2
+  if printf '%s' "$grant_err" | grep -qiE 'unrecognized arguments|no such option|no such flag|unknown flag|invalid choice.*--condition|--condition.*(not|invalid)'; then
+    warn "$label: installed gcloud rejects --condition; retrying once without the flag..."
+    if grant_err="$("$@" 2>&1 >/dev/null)"; then
+      log "$label: granted (fallback route without --condition)"
+      return 0
+    fi
+    warn "$label: flag-less retry also failed. gcloud stderr:"
+    echo "$grant_err" >&2
+  fi
+  return 1
+}
+
+# Read back the members holding a project role (flattened, one per line).
+project_role_members() { # ROLE
+  gcloud projects get-iam-policy "$PROJECT_ID" \
+    --flatten='bindings[].members' \
+    --filter="bindings.role=$1" \
+    --format='value(bindings.members)' 2>/dev/null || true
+}
+
+member_has_project_role() { # MEMBER (full, e.g. serviceAccount:...) ROLE
+  local members
+  members="$(project_role_members "$2")"
+  printf '%s\n' "$members" | grep -qxF "$1"
 }
 
 # ---------- project (auto-detect, printed) ----------
@@ -168,9 +208,10 @@ if iam_has_binding; then
   gcloud projects get-iam-policy "$PROJECT_ID" --format=json 2>/dev/null \
     | grep -A2 -B2 "$BUCKET_USER" || true
 else
-  gcloud projects add-iam-policy-binding "$PROJECT_ID" \
-    --member="user:$BUCKET_USER" --role="roles/storage.objectViewer" --quiet >/dev/null \
-    || die "IAM grant failed"
+  grant_with_condition_fallback "Task 1 IAM grant (roles/storage.objectViewer for $BUCKET_USER)" \
+    gcloud projects add-iam-policy-binding "$PROJECT_ID" \
+    --member="user:$BUCKET_USER" --role="roles/storage.objectViewer" --quiet \
+    || die "IAM grant failed (see gcloud stderr above)"
   log "IAM grant applied; read back:"
   gcloud projects get-iam-policy "$PROJECT_ID" --format=json 2>/dev/null \
     | grep -A2 -B2 "$BUCKET_USER" || warn "binding not visible yet (IAM propagation can lag)"
@@ -193,10 +234,42 @@ log "Task 3: Gen2 function $FUNCTION_NAME (Node.js 22, entry point thumbnail, Cl
 GCS_SA="service-${PROJECT_NUMBER}@gs-project-accounts.iam.gserviceaccount.com"
 EVENTARC_SA="service-${PROJECT_NUMBER}@gcp-sa-eventarc.iam.gserviceaccount.com"
 BUILD_SA="${PROJECT_NUMBER}@cloudbuild.gserviceaccount.com"
+# fix2 (mirroring GSP315 fix3): create the Eventarc service identity first;
+# Google then auto-grants roles/eventarc.serviceAgent to it, and a direct
+# setIamPolicy grant of that role can be denied for student accounts.
+# Warn-and-continue: the read-back checks below are the real verification.
+log "Ensuring the Eventarc service identity exists..."
+if identity_out="$(gcloud services identity create --service=eventarc.googleapis.com --project="$PROJECT_ID" 2>&1)"; then
+  log "Eventarc service identity: $identity_out"
+else
+  warn "Eventarc identity create failed; continuing to the grant read-back checks. gcloud stderr:"
+  echo "$identity_out" >&2
+fi
 grant() { # grant MEMBER ROLE
-  log "Grant $2 to $1"
-  gcloud projects add-iam-policy-binding "$PROJECT_ID" --member="$1" --role="$2" --quiet >/dev/null 2>&1 \
-    || warn "grant $2 to $1 failed (may already exist or propagate later); continuing"
+  local member="$1" role="$2" poll
+  log "Grant $role to $member"
+  # The service-agent role is auto-granted at identity creation; verify by
+  # read-back before attempting a direct grant.
+  if [ "$role" = "roles/eventarc.serviceAgent" ] && member_has_project_role "$member" "$role"; then
+    log "Already granted: $role to $member (verified by policy read-back; skipping add-iam-policy-binding)"
+    return 0
+  fi
+  if grant_with_condition_fallback "Grant $role to $member" \
+      gcloud projects add-iam-policy-binding "$PROJECT_ID" --member="$member" --role="$role" --quiet; then
+    return 0
+  fi
+  if [ "$role" = "roles/eventarc.serviceAgent" ]; then
+    log "Direct grant of $role was denied; polling policy read-back (identity creation auto-grants it, but propagation can lag)..."
+    for poll in 1 2 3 4 5 6 7 8; do
+      if member_has_project_role "$member" "$role"; then
+        log "Granted $role to $member (confirmed by policy read-back on poll $poll/8)"
+        return 0
+      fi
+      log "Read-back poll $poll/8: $role not visible yet for $member; waiting 15s..."
+      sleep 15
+    done
+  fi
+  warn "grant $role to $member failed (see gcloud stderr above; may already exist or propagate later); continuing"
 }
 grant "serviceAccount:$GCS_SA" "roles/pubsub.publisher"
 grant "serviceAccount:$EVENTARC_SA" "roles/eventarc.serviceAgent"
