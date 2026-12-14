@@ -1,6 +1,6 @@
 #!/bin/bash
 # GSP380 Create and Manage Bigtable Instances: Challenge Lab
-# marker: fix2-2026-12-14
+# marker: fix3-2026-12-14
 # Tasks: 1 instance+autoscaling | 2 tables+Dataflow imports+questions |
 #        3 replication cluster c2 | 4 backup+restore | 5 delete all
 # Resume-safe: rerun skips finished steps. Pauses once before Task 5 deletes.
@@ -17,6 +17,17 @@ RESTORED="PersonalizedProducts_7_restored"
 log()  { echo "[gsp380] $*"; }
 warn() { echo "[gsp380][WARN] $*" >&2; }
 die()  { echo "[gsp380][ERROR] $*" >&2; exit 1; }
+# fix3: an already-existing resource is a resume success, never a fatal error
+# (live failure 14/12: tables create returned ALREADY_EXISTS for SessionHistory
+# on rerun and the script died). Every create captures stderr; ALREADY_EXISTS
+# is printed and treated as "already there, continue".
+is_already_exists() { # $1 = stderr file
+  grep -qiE 'ALREADY_EXISTS|already exists' "$1"
+}
+show_stderr() { # $1 = stderr file
+  [ -s "$1" ] && sed 's/^/ /' "$1" >&2
+  return 0
+}
 
 # ---------- CLI capability checks (subcommands/flags vary by SDK version) ----------
 help_has() { # $1..$n-1 = command words, $n = flag/subcommand string to grep
@@ -183,12 +194,15 @@ poll_backup_ready() { # $1 timeout
   gcloud bigtable backups describe "$BACKUP" "${BACKUPS_DESCRIBE_FLAG}=$INSTANCE" --cluster="$C1" 2>&1 | tail -n 20
   return 1
 }
+table_list_has() { # $1 = list output, $2 = table; accept full path or short name
+  printf '%s\n' "$1" | grep -qxE "(projects/$PROJECT_ID/instances/$INSTANCE/tables/$2|$2)"
+}
 table_exists() { # $1 table; 0 = exists, 1 = not yet. CLI argument errors fail fast:
   # print real stderr, flip the list flag spelling once, then describe fallback.
   local out err rc
   err="$(mktemp)"
   if out="$(gcloud bigtable instances tables list "${TABLES_LIST_FLAG}=$INSTANCE" --format='value(name)' 2>"$err")"; then
-    printf '%s\n' "$out" | grep -qx "projects/$PROJECT_ID/instances/$INSTANCE/tables/$1"; rc=$?
+    table_list_has "$out" "$1"; rc=$?
     rm -f "$err"; return $rc
   fi
   warn "tables list failed (flag ${TABLES_LIST_FLAG}); stderr:"; sed 's/^/ /' "$err" >&2
@@ -196,7 +210,7 @@ table_exists() { # $1 table; 0 = exists, 1 = not yet. CLI argument errors fail f
     if [ "$TABLES_LIST_FLAG" = "--instances" ]; then TABLES_LIST_FLAG="--instance"; else TABLES_LIST_FLAG="--instances"; fi
     warn "switching tables-list flag to ${TABLES_LIST_FLAG} and retrying immediately (no 300s poll on a CLI error)"
     if out="$(gcloud bigtable instances tables list "${TABLES_LIST_FLAG}=$INSTANCE" --format='value(name)' 2>"$err")"; then
-      printf '%s\n' "$out" | grep -qx "projects/$PROJECT_ID/instances/$INSTANCE/tables/$1"; rc=$?
+      table_list_has "$out" "$1"; rc=$?
       rm -f "$err"; return $rc
     fi
     warn "tables list still failing; stderr:"; sed 's/^/ /' "$err" >&2
@@ -243,11 +257,19 @@ task1() {
   if gcloud bigtable instances describe "$INSTANCE" >/dev/null 2>&1; then
     log "instance exists; resuming (no recreate)"
   else
+    local ierr; ierr="$(mktemp)"
     # shellcheck disable=SC2086
-    gcloud bigtable instances create "$INSTANCE" \
+    if gcloud bigtable instances create "$INSTANCE" \
       --display-name="$INSTANCE" --cluster-storage-type=SSD $EDITION_FLAG \
-      --cluster-config="id=$C1,zone=$ZONE" --quiet \
-      || die "instance create failed (check Edition=Enterprise, zone $ZONE, quota). REST fallback printed above."
+      --cluster-config="id=$C1,zone=$ZONE" --quiet 2>"$ierr"; then
+      log "instance $INSTANCE created"
+    elif is_already_exists "$ierr"; then
+      show_stderr "$ierr"; log "instance $INSTANCE already exists (ALREADY_EXISTS); resuming"
+    else
+      show_stderr "$ierr"; rm -f "$ierr"
+      die "instance create failed (check Edition=Enterprise, zone $ZONE, quota). REST fallback printed above."
+    fi
+    rm -f "$ierr"
   fi
   poll_instance_ready 600 || die "instance not READY"
   poll_cluster_ready "$C1" 600 || die "cluster $C1 not READY"
@@ -261,25 +283,56 @@ ensure_bucket() {
     log "staging bucket exists: gs://$PROJECT_ID"; return 0
   fi
   log "creating staging bucket gs://$PROJECT_ID in $REGION"
-  gcloud storage buckets create "gs://$PROJECT_ID" --location="$REGION" --quiet 2>/dev/null \
-    || gsutil mb -l "$REGION" "gs://$PROJECT_ID" \
-    || die "could not create staging bucket gs://$PROJECT_ID"
+  local berr; berr="$(mktemp)"
+  if gcloud storage buckets create "gs://$PROJECT_ID" --location="$REGION" --quiet 2>"$berr"; then
+    log "staging bucket created: gs://$PROJECT_ID"; rm -f "$berr"; return 0
+  fi
+  show_stderr "$berr"
+  if is_already_exists "$berr" || gcloud storage buckets describe "gs://$PROJECT_ID" >/dev/null 2>&1; then
+    log "staging bucket already exists: gs://$PROJECT_ID; resuming"; rm -f "$berr"; return 0
+  fi
+  if gsutil mb -l "$REGION" "gs://$PROJECT_ID" 2>"$berr"; then
+    log "staging bucket created via gsutil: gs://$PROJECT_ID"; rm -f "$berr"; return 0
+  fi
+  show_stderr "$berr"
+  if gcloud storage buckets describe "gs://$PROJECT_ID" >/dev/null 2>&1; then
+    log "staging bucket exists after gsutil attempt: gs://$PROJECT_ID; resuming"; rm -f "$berr"; return 0
+  fi
+  rm -f "$berr"
+  die "could not create staging bucket gs://$PROJECT_ID"
+}
+verify_table_families() { # $1 table, $2 families csv
+  local fams
+  fams="$(gcloud bigtable instances tables describe "$1" "${TABLES_DESCRIBE_FLAG}=$INSTANCE" --format='value(columnFamilies)' 2>/dev/null)"
+  log "table $1 columnFamilies read-back: ${fams:-<unreadable>}"
+  local f; IFS=',' read -ra _f <<< "$2"
+  for f in "${_f[@]}"; do
+    echo "$fams" | grep -q "$f" || { warn "family $f missing on $1; trying cbt createfamily"; cbt -project="$PROJECT_ID" -instance="$INSTANCE" createfamily "$1" "$f" 2>/dev/null || warn "cbt unavailable/failed; add family $f in Console (Bigtable > $INSTANCE > $1)"; }
+  done
 }
 ensure_table() { # $1 table, $2 families csv
   if table_exists "$1"; then
-    log "table $1 exists; verifying column families"
-    local fams
-    fams="$(gcloud bigtable instances tables describe "$1" "${TABLES_DESCRIBE_FLAG}=$INSTANCE" --format='value(columnFamilies)' 2>/dev/null)"
-    log "table $1 columnFamilies read-back: ${fams:-<unreadable>}"
-    local f; IFS=',' read -ra _f <<< "$2"
-    for f in "${_f[@]}"; do
-      echo "$fams" | grep -q "$f" || { warn "family $f missing on $1; trying cbt createfamily"; cbt -project="$PROJECT_ID" -instance="$INSTANCE" createfamily "$1" "$f" 2>/dev/null || warn "cbt unavailable/failed; add family $f in Console (Bigtable > $INSTANCE > $1)"; }
-    done
+    log "table $1 already exists; resuming (skip create), verifying column families"
+    verify_table_families "$1" "$2"
     return 0
   fi
-  gcloud bigtable instances tables create "$1" "${TABLES_CREATE_FLAG}=$INSTANCE" --project="$PROJECT_ID" \
-    --column-families="$2" --quiet || die "table create failed: $1"
-  poll_table "$1" 300 || die "table $1 not visible after create"
+  local terr; terr="$(mktemp)"
+  if gcloud bigtable instances tables create "$1" "${TABLES_CREATE_FLAG}=$INSTANCE" --project="$PROJECT_ID" \
+    --column-families="$2" --quiet 2>"$terr"; then
+    rm -f "$terr"
+    poll_table "$1" 300 || die "table $1 not visible after create"
+    return 0
+  fi
+  show_stderr "$terr"
+  if is_already_exists "$terr"; then
+    rm -f "$terr"
+    log "table $1 already exists (create returned ALREADY_EXISTS); resuming"
+    poll_table "$1" 300 || die "table $1 reported ALREADY_EXISTS but not visible"
+    verify_table_families "$1" "$2"
+    return 0
+  fi
+  rm -f "$terr"
+  die "table create failed: $1 (stderr above)"
 }
 check_source() { # $1 gs uri
   if gsutil stat "$1" >/dev/null 2>&1 || gcloud storage ls "$1" >/dev/null 2>&1; then
@@ -298,17 +351,34 @@ launch_job() { # $1 name, $2 table, $3 source, $4 extra params (may be empty)
   local params="bigtableProject=$PROJECT_ID,bigtableInstanceId=$INSTANCE,bigtableTableId=$2,sourcePattern=$3"
   [ -n "$4" ] && params="$params,$4"
   log "launching Dataflow job $1 -> $2"
+  local jerr; jerr="$(mktemp)"
   if gcloud dataflow jobs run "$1" \
       --gcs-location "gs://dataflow-templates-$REGION/latest/GCS_SequenceFile_to_Cloud_Bigtable" \
       --region "$REGION" --staging-location "gs://$PROJECT_ID/temp" \
-      --parameters "$params" --quiet; then
-    return 0
+      --parameters "$params" --quiet 2>"$jerr"; then
+    rm -f "$jerr"; return 0
   fi
+  show_stderr "$jerr"
+  st="$(job_state "$1")"
+  case "$st" in
+    JOB_STATE_DONE) log "job $1 already DONE (name reuse); skipping launch"; rm -f "$jerr"; return 0 ;;
+    JOB_STATE_RUNNING|JOB_STATE_PENDING|JOB_STATE_QUEUED) log "job $1 already $st (name reuse); will poll"; rm -f "$jerr"; return 0 ;;
+  esac
   restart_dataflow_api
-  gcloud dataflow jobs run "$1" \
+  if gcloud dataflow jobs run "$1" \
     --gcs-location "gs://dataflow-templates-$REGION/latest/GCS_SequenceFile_to_Cloud_Bigtable" \
     --region "$REGION" --staging-location "gs://$PROJECT_ID/temp" \
-    --parameters "$params" --quiet || die "Dataflow job $1 failed to launch twice"
+    --parameters "$params" --quiet 2>"$jerr"; then
+    rm -f "$jerr"; return 0
+  fi
+  show_stderr "$jerr"
+  st="$(job_state "$1")"
+  case "$st" in
+    JOB_STATE_DONE) log "job $1 already DONE after retry (name reuse); skipping launch"; rm -f "$jerr"; return 0 ;;
+    JOB_STATE_RUNNING|JOB_STATE_PENDING|JOB_STATE_QUEUED) log "job $1 already $st after retry (name reuse); will poll"; rm -f "$jerr"; return 0 ;;
+  esac
+  rm -f "$jerr"
+  die "Dataflow job $1 failed to launch twice (stderr above)"
 }
 task2_launch() {
   log "=== Task 2: tables + Dataflow imports ==="
@@ -345,8 +415,16 @@ task3() {
   if gcloud bigtable clusters describe "$C2" "${CLUSTERS_DESCRIBE_FLAG}=$INSTANCE" >/dev/null 2>&1; then
     log "cluster $C2 exists; resuming"
   else
-    gcloud bigtable clusters create "$C2" "${CLUSTERS_CREATE_FLAG}=$INSTANCE" --zone="$ZONE2" --quiet \
-      || die "cluster $C2 create failed (zone $ZONE2 available?)"
+    local cerr; cerr="$(mktemp)"
+    if gcloud bigtable clusters create "$C2" "${CLUSTERS_CREATE_FLAG}=$INSTANCE" --zone="$ZONE2" --quiet 2>"$cerr"; then
+      log "cluster $C2 created"
+    elif is_already_exists "$cerr"; then
+      show_stderr "$cerr"; log "cluster $C2 already exists (ALREADY_EXISTS); resuming"
+    else
+      show_stderr "$cerr"; rm -f "$cerr"
+      die "cluster $C2 create failed (zone $ZONE2 available?)"
+    fi
+    rm -f "$cerr"
   fi
   poll_cluster_ready "$C2" 900 || die "cluster $C2 not READY"
   ensure_autoscaling "$C2"
@@ -358,9 +436,17 @@ task4() {
   if gcloud bigtable backups describe "$BACKUP" "${BACKUPS_DESCRIBE_FLAG}=$INSTANCE" --cluster="$C1" >/dev/null 2>&1; then
     log "backup $BACKUP exists; resuming"
   else
-    gcloud bigtable backups create "$BACKUP" "${BACKUPS_CREATE_FLAG}=$INSTANCE" --cluster="$C1" \
-      --table="PersonalizedProducts" --retention-period=7d --quiet \
-      || die "backup create failed"
+    local bkerr; bkerr="$(mktemp)"
+    if gcloud bigtable backups create "$BACKUP" "${BACKUPS_CREATE_FLAG}=$INSTANCE" --cluster="$C1" \
+      --table="PersonalizedProducts" --retention-period=7d --quiet 2>"$bkerr"; then
+      log "backup $BACKUP created"
+    elif is_already_exists "$bkerr"; then
+      show_stderr "$bkerr"; log "backup $BACKUP already exists (ALREADY_EXISTS); resuming"
+    else
+      show_stderr "$bkerr"; rm -f "$bkerr"
+      die "backup create failed (stderr above)"
+    fi
+    rm -f "$bkerr"
   fi
   poll_backup_ready 900 || die "backup not READY"
   gcloud bigtable backups describe "$BACKUP" "${BACKUPS_DESCRIBE_FLAG}=$INSTANCE" --cluster="$C1" \
@@ -368,10 +454,19 @@ task4() {
   if table_exists "$RESTORED"; then
     log "restored table $RESTORED exists; skipping restore"
   else
-    gcloud bigtable instances tables restore \
+    local rerr; rerr="$(mktemp)"
+    if gcloud bigtable instances tables restore \
       --source="projects/$PROJECT_ID/instances/$INSTANCE/clusters/$C1/backups/$BACKUP" \
       --destination="$RESTORED" --destination-instance="$INSTANCE" \
-      --project="$PROJECT_ID" --async --quiet || die "restore failed to start"
+      --project="$PROJECT_ID" --async --quiet 2>"$rerr"; then
+      log "restore started for $RESTORED"
+    elif is_already_exists "$rerr"; then
+      show_stderr "$rerr"; log "restored table $RESTORED already exists (ALREADY_EXISTS); resuming"
+    else
+      show_stderr "$rerr"; rm -f "$rerr"
+      die "restore failed to start (stderr above)"
+    fi
+    rm -f "$rerr"
     poll_table "$RESTORED" 900 || die "restored table did not appear"
   fi
 }
@@ -408,7 +503,7 @@ task5() {
 }
 
 main() {
-  echo "[gsp380] GSP380 fix2-2026-12-14 starting"
+  echo "[gsp380] GSP380 fix3-2026-12-14 starting"
   check_cli
   detect_project
   detect_zone
