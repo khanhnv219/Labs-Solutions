@@ -2,7 +2,7 @@
 
 Skill badge course: **Store, Process, and Manage Data on Google Cloud - Command Line** ([course 659](https://www.skills.google/course_templates/659)). ARC102 is the course's challenge lab (the only lab this solution scripts).
 
-Script version: `fix1-2026-12-14`, matched against the current lab manual (Manual Last Updated June 03, 2024).
+Script version: `fix2-2026-12-14`, matched against the current lab manual (Manual Last Updated June 03, 2024).
 
 ## What the script does
 
@@ -30,8 +30,8 @@ Script behaviour:
 Fetch the script at the exact commit and verify the version marker before running:
 
 ```bash
-curl -LO "https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/aa540401fd45dcd3c543a9fab5bdaa729eb037ef/Store%2C%20Process%2C%20and%20Manage%20Data%20on%20Google%20Cloud%20-%20Command%20Line%20Challenge%20Lab/arc102.sh"
-grep "fix1-2026-12-14" arc102.sh
+curl -LO "https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/e49c030f8325da8626a4d9d8e50ad4a79d50dffa/Store%2C%20Process%2C%20and%20Manage%20Data%20on%20Google%20Cloud%20-%20Command%20Line%20Challenge%20Lab/arc102.sh"
+grep "fix2-2026-12-14" arc102.sh
 chmod +x arc102.sh
 ./arc102.sh
 ```

@@ -1,13 +1,13 @@
 # Monitor and Manage Google Cloud Resources: Challenge Lab || [ARC101](https://www.skills.google/focuses/60441?parent=catalog) ||
 
 Course: [Monitor and Manage Google Cloud Resources](https://www.skills.google/course_templates/653) (course ID 653) — this guide scripts **only the challenge lab** (ARC101), not the other required labs.
-Lab manual last updated **November 5, 2026**. Script marker: **fix1-2026-12-14**.
+Lab manual last updated **November 5, 2026**. Script marker: **fix2-2026-12-14**.
 
 ## Run in Cloud Shell
 
 ```bash
-curl -LO "https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/04a3c2b0e0725129d45fe2d51ac03581b55bbd0c/Monitor%20and%20Manage%20Google%20Cloud%20Resources%20Challenge%20Lab/arc101.sh"
-grep -n "fix1-2026-12-14" arc101.sh
+curl -LO "https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/ed7c6ff183b77b55235fcfdeb7b8d3b64a1cb5fc/Monitor%20and%20Manage%20Google%20Cloud%20Resources%20Challenge%20Lab/arc101.sh"
+grep -n "fix2-2026-12-14" arc101.sh
 chmod +x arc101.sh
 ./arc101.sh
 ```

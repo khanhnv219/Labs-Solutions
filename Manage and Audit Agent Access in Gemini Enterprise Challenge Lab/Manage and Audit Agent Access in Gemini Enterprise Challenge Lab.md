@@ -1,6 +1,6 @@
 # Manage and Audit Agent Access in Gemini Enterprise: Challenge Lab || Course 1983 ||
 
-Script version: `fix1-2026-12-14`. Run everything in **Cloud Shell**
+Script version: `fix2-2026-12-14`. Run everything in **Cloud Shell**
 inside the lab session.
 
 ## What is verified vs unverified
@@ -52,13 +52,13 @@ Runtime > your agent > **Identity** tab).
 ## Run
 
 ```
-curl -LO https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/refs/heads/main/Manage%20and%20Audit%20Agent%20Access%20in%20Gemini%20Enterprise%20Challenge%20Lab/manage-and-audit-agent-access.sh
-grep -n "fix1-2026-12-14" manage-and-audit-agent-access.sh
+curl -LO https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/b3d3b69affde5e75bb0b705689982d639e8038f9/Manage%20and%20Audit%20Agent%20Access%20in%20Gemini%20Enterprise%20Challenge%20Lab/manage-and-audit-agent-access.sh
+grep -n "fix2-2026-12-14" manage-and-audit-agent-access.sh
 chmod +x manage-and-audit-agent-access.sh
 ./manage-and-audit-agent-access.sh
 ```
 
-The `grep` must print the `fix1-2026-12-14` marker before you run
+The `grep` must print the `fix2-2026-12-14` marker before you run
 anything (guards against a stale cached copy). Optional self-test of
 the readiness-poll logic with mocked HTTP codes:
 

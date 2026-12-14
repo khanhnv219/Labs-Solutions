@@ -1,7 +1,7 @@
 # Deploy and Secure Serverless APIs with API Gateway: Challenge Lab || [ARC109](https://www.skills.google/focuses/61484?parent=catalog) ||
 
 Course: [Deploy and Secure Serverless APIs with API Gateway (course 662)](https://www.skills.google/course_templates/662) — this script covers **only the challenge lab** (ARC109), not the other labs in the course.
-Manual Last Updated October 13, 2026. Script marker: `arc109 fix1-2026-12-14`.
+Manual Last Updated October 13, 2026. Script marker: `arc109 fix2-2026-12-14`.
 
 ## Panel values you must copy
 
@@ -14,8 +14,8 @@ Project ID is auto-detected from `gcloud config` and printed (prompted only if d
 ## Run the following commands in CloudShell
 
 ```bash
-curl -LO https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/2bca44228070c76439650f517a87574d84fa2891/Getting%20Started%20with%20API%20Gateway%20Challenge%20Lab/arc109.sh
-grep -n "arc109 fix1-2026-12-14" arc109.sh
+curl -LO https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/39bd6f6e2cd3bef1740ed2055f8daf12411de45e/Getting%20Started%20with%20API%20Gateway%20Challenge%20Lab/arc109.sh
+grep -n "arc109 fix2-2026-12-14" arc109.sh
 chmod +x arc109.sh
 ./arc109.sh
 ```

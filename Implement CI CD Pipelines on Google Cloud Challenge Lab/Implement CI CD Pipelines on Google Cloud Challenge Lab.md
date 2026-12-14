@@ -1,6 +1,6 @@
 # Implement CI/CD Pipelines on Google Cloud: Challenge Lab || [GSP393](https://www.skills.google/focuses/52826?parent=catalog) ||
 
-Version: `fix1-2026-12-14` — aligned with the current lab text (Cloud Build builds `leeroy-web`/`leeroy-app`, no local `skaffold` binary; releases use `--source web/ --images`; Task 6 tags `leeroy-app:v2`).
+Version: `fix2-2026-12-14` — aligned with the current lab text (Cloud Build builds `leeroy-web`/`leeroy-app`, no local `skaffold` binary; releases use `--source web/ --images`; Task 6 tags `leeroy-app:v2`).
 
 ## Panel values (no manual exports needed)
 
@@ -18,8 +18,8 @@ The script auto-detects and prints these; it only prompts if detection fails.
 ## Run in Cloud Shell
 
 ```bash
-curl -fsSL "https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/main/Implement%20CI%20CD%20Pipelines%20on%20Google%20Cloud%20Challenge%20Lab/gsp393.sh?v=fix1-2026-12-14" -o gsp393.sh
-grep -q "fix1-2026-12-14" gsp393.sh && echo "marker OK" || { echo "stale copy - re-download"; }
+curl -fsSL "https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/016ac11f36a3e3e754c47aba9ebd1bc8eb148123/Implement%20CI%20CD%20Pipelines%20on%20Google%20Cloud%20Challenge%20Lab/gsp393.sh?v=fix2-2026-12-14" -o gsp393.sh
+grep -q "fix2-2026-12-14" gsp393.sh && echo "marker OK" || { echo "stale copy - re-download"; }
 chmod +x gsp393.sh
 ./gsp393.sh
 ```

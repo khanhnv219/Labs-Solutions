@@ -2,7 +2,7 @@
 
 Skill badge: **Store, Process, and Manage Data on Google Cloud - Console**. ARC100 is the badge's challenge lab (the only lab this solution scripts).
 
-Script version: `fix1-2026-12-14`, matched against the current lab manual (Manual Last Updated November 5, 2026).
+Script version: `fix2-2026-12-14`, matched against the current lab manual (Manual Last Updated November 5, 2026).
 
 ## What the script does
 
@@ -30,8 +30,8 @@ Script behaviour:
 Fetch the script at the exact commit and verify the version marker before running:
 
 ```bash
-curl -LO "https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/1c6179715b70363c1140ba98df60f64d0a787735/Store%2C%20Process%2C%20and%20Manage%20Data%20on%20Google%20Cloud%20Challenge%20Lab/arc100.sh"
-grep "fix1-2026-12-14" arc100.sh
+curl -LO "https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/e73caffbd3e956787b579c7b39fe34f06ee5ebae/Store%2C%20Process%2C%20and%20Manage%20Data%20on%20Google%20Cloud%20Challenge%20Lab/arc100.sh"
+grep "fix2-2026-12-14" arc100.sh
 chmod +x arc100.sh
 ./arc100.sh
 ```

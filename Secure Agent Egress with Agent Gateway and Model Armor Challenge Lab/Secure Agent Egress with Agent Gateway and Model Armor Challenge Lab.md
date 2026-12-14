@@ -1,6 +1,6 @@
 # GSP542 Secure Agent Egress with Agent Gateway and Model Armor: Challenge Lab
 
-- Marker: `gsp542 fix1-2026-12-14`
+- Marker: `gsp542 fix2-2026-12-14`
 - Course: 1841 (GEAR skill badge, single challenge lab, 5 credits per inventory — re-verify credits on the lab page before Start)
 - Script: `gsp542.sh`
 
@@ -9,8 +9,8 @@
 Run in Cloud Shell inside the lab session. Fetch by exact commit and grep the marker before running:
 
 ```bash
-curl -sL "https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/53e68f853a80b2fe5c48dc7f7ac7ab8adf76b522/Secure%20Agent%20Egress%20with%20Agent%20Gateway%20and%20Model%20Armor%20Challenge%20Lab/gsp542.sh" -o gsp542.sh
-grep -n "gsp542 fix1-2026-12-14" gsp542.sh
+curl -sL "https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/897135c2dfa61c619c0c3ad2d400573ff0d525df/Secure%20Agent%20Egress%20with%20Agent%20Gateway%20and%20Model%20Armor%20Challenge%20Lab/gsp542.sh" -o gsp542.sh
+grep -n "gsp542 fix2-2026-12-14" gsp542.sh
 bash gsp542.sh
 ```
 

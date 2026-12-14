@@ -1,6 +1,6 @@
 # Implement DevOps Workflows in Google Cloud: Challenge Lab || [GSP330](https://www.skills.google/focuses/13287?parent=catalog) ||
 
-Version: `fix1-2026-12-14` — aligned with the current lab text (Manual Last Updated November 20, 2026): dedicated Gitea git-server VM (no GitHub account needed), Cloud Build triggers created via CLI.
+Version: `fix2-2026-12-14` (gsp330-1.sh; gsp330-2.sh remains `fix1-2026-12-14`) — aligned with the current lab text (Manual Last Updated November 20, 2026): dedicated Gitea git-server VM (no GitHub account needed), Cloud Build triggers created via CLI.
 
 ## Panel values (auto-detected and printed)
 
@@ -18,8 +18,8 @@ Version: `fix1-2026-12-14` — aligned with the current lab text (Manual Last Up
 ## Run in Cloud Shell — Part 1 (Tasks 1–3)
 
 ```bash
-curl -fsSL "https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/main/Implement%20DevOps%20Workflows%20in%20Google%20Cloud%20Challenge%20Lab/gsp330-1.sh?v=fix1-2026-12-14" -o gsp330-1.sh
-grep -q "fix1-2026-12-14" gsp330-1.sh && echo "marker OK" || { echo "stale copy - re-download"; }
+curl -fsSL "https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/7e43d006f802619da10f5be592d655fff6ecd2e3/Implement%20DevOps%20Workflows%20in%20Google%20Cloud%20Challenge%20Lab/gsp330-1.sh?v=fix2-2026-12-14" -o gsp330-1.sh
+grep -q "fix2-2026-12-14" gsp330-1.sh && echo "marker OK" || { echo "stale copy - re-download"; }
 chmod +x gsp330-1.sh
 ./gsp330-1.sh
 ```
@@ -29,7 +29,7 @@ Then click *Check my progress* for Tasks 1–3.
 ## Run in Cloud Shell — Part 2 (Tasks 4–6)
 
 ```bash
-curl -fsSL "https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/main/Implement%20DevOps%20Workflows%20in%20Google%20Cloud%20Challenge%20Lab/gsp330-2.sh?v=fix1-2026-12-14" -o gsp330-2.sh
+curl -fsSL "https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/7e43d006f802619da10f5be592d655fff6ecd2e3/Implement%20DevOps%20Workflows%20in%20Google%20Cloud%20Challenge%20Lab/gsp330-2.sh?v=fix1-2026-12-14" -o gsp330-2.sh
 grep -q "fix1-2026-12-14" gsp330-2.sh && echo "marker OK" || { echo "stale copy - re-download"; }
 chmod +x gsp330-2.sh
 ./gsp330-2.sh

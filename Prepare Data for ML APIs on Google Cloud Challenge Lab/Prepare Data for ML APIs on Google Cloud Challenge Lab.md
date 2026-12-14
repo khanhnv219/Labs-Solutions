@@ -1,6 +1,6 @@
 # Prepare Data for ML APIs on Google Cloud: Challenge Lab || [GSP323](https://www.skills.google/focuses/11044?parent=catalog) ||
 
-Version: `fix1-2026-12-14` — aligned with the current lab text (Manual Last Updated August 17, 2026): inputs under `gs://spls/gsp323`, Managed Apache Spark `SparkPageRank`, Speech-to-Text `task3.flac`, Natural Language Odin sentence.
+Version: `fix2-2026-12-14` — aligned with the current lab text (Manual Last Updated August 17, 2026): inputs under `gs://spls/gsp323`, Managed Apache Spark `SparkPageRank`, Speech-to-Text `task3.flac`, Natural Language Odin sentence.
 
 ## Panel values (script prompts for the randomised ones)
 
@@ -20,8 +20,8 @@ Fixed values hardcoded from the lab text: `gs://spls/gsp323/lab.csv`, `lab.schem
 ## Run in Cloud Shell
 
 ```bash
-curl -fsSL "https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/main/Prepare%20Data%20for%20ML%20APIs%20on%20Google%20Cloud%20Challenge%20Lab/gsp323.sh?v=fix1-2026-12-14" -o gsp323.sh
-grep -q "fix1-2026-12-14" gsp323.sh && echo "marker OK" || { echo "stale copy - re-download"; }
+curl -fsSL "https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/cc98f4c0590c0f235bfd0414399b7596a06f01a4/Prepare%20Data%20for%20ML%20APIs%20on%20Google%20Cloud%20Challenge%20Lab/gsp323.sh?v=fix2-2026-12-14" -o gsp323.sh
+grep -q "fix2-2026-12-14" gsp323.sh && echo "marker OK" || { echo "stale copy - re-download"; }
 chmod +x gsp323.sh
 ./gsp323.sh
 ```
