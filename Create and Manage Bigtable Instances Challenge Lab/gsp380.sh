@@ -1,6 +1,6 @@
 #!/bin/bash
 # GSP380 Create and Manage Bigtable Instances: Challenge Lab
-# marker: fix4-2026-12-14
+# marker: fix5-2026-12-14
 # Tasks: 1 instance+autoscaling | 2 tables+Dataflow imports+questions |
 #        3 replication cluster c2 | 4 backup+restore | 5 delete all
 # Resume-safe: rerun skips finished steps. Pauses once before Task 5 deletes.
@@ -291,28 +291,76 @@ task1() {
 }
 
 # ---------- Task 2 ----------
-ensure_bucket() {
-  if gcloud storage buckets describe "gs://$PROJECT_ID" >/dev/null 2>&1; then
-    log "staging bucket exists: gs://$PROJECT_ID"; return 0
+# fix5: the Task 2 checker requires the staging bucket gs://<PROJECT_ID> to be
+# MULTI-REGIONAL (live failure 14/12: checkpoint scored 10/20 with "Please
+# create the multi-regional cloud storage bucket with name '<PROJECT_ID>'"
+# because fix4 created it regional in $REGION). Create with --location=US,
+# read back location+locationType, and if a regional bucket with that name
+# already exists, delete it (it only holds Dataflow temp files) and recreate
+# multi-regional -- the checker inspects the bucket itself, so this applies
+# even on resume runs where the Dataflow jobs are already DONE.
+bucket_location() { # prints "<location> <locationType>" (either may be empty)
+  local out loc typ
+  out="$(gcloud storage buckets describe "gs://$PROJECT_ID" --format='value(location,locationType)' 2>/dev/null)"
+  loc="$(printf '%s' "$out" | awk '{print $1}')"
+  typ="$(printf '%s' "$out" | awk '{print $2}')"
+  if [ -z "$loc" ] && command -v gsutil >/dev/null 2>&1; then
+    out="$(gsutil ls -b -L "gs://$PROJECT_ID" 2>/dev/null)"
+    loc="$(printf '%s\n' "$out" | sed -n 's/.*Location constraint:[[:space:]]*//p' | head -n 1 | tr -d '[:space:]')"
+    typ="$(printf '%s\n' "$out" | sed -n 's/.*Location type:[[:space:]]*//p' | head -n 1 | tr -d '[:space:]')"
   fi
-  log "creating staging bucket gs://$PROJECT_ID in $REGION"
+  printf '%s %s' "$loc" "$typ"
+}
+bucket_is_multiregional() { # $1 location, $2 locationType
+  local loc typ
+  loc="$(printf '%s' "$1" | tr '[:lower:]' '[:upper:]')"
+  typ="$(printf '%s' "$2" | tr '[:upper:]' '[:lower:]')"
+  [ "$typ" = "multi-region" ] && return 0
+  case "$loc" in US|EU|ASIA) return 0 ;; esac
+  return 1
+}
+create_multiregional_bucket() {
   local berr; berr="$(mktemp)"
-  if gcloud storage buckets create "gs://$PROJECT_ID" --location="$REGION" --quiet 2>"$berr"; then
-    log "staging bucket created: gs://$PROJECT_ID"; rm -f "$berr"; return 0
+  if gcloud storage buckets create "gs://$PROJECT_ID" --location=US --quiet 2>"$berr"; then
+    log "staging bucket created (multi-regional US): gs://$PROJECT_ID"; rm -f "$berr"; return 0
   fi
   show_stderr "$berr"
-  if is_already_exists "$berr" || gcloud storage buckets describe "gs://$PROJECT_ID" >/dev/null 2>&1; then
-    log "staging bucket already exists: gs://$PROJECT_ID; resuming"; rm -f "$berr"; return 0
+  if is_already_exists "$berr"; then
+    log "staging bucket already exists (ALREADY_EXISTS); verifying location"; rm -f "$berr"; return 0
   fi
-  if gsutil mb -l "$REGION" "gs://$PROJECT_ID" 2>"$berr"; then
-    log "staging bucket created via gsutil: gs://$PROJECT_ID"; rm -f "$berr"; return 0
+  if command -v gsutil >/dev/null 2>&1 && gsutil mb -l US "gs://$PROJECT_ID" 2>"$berr"; then
+    log "staging bucket created via gsutil (multi-regional US): gs://$PROJECT_ID"; rm -f "$berr"; return 0
   fi
-  show_stderr "$berr"
+  show_stderr "$berr"; rm -f "$berr"
+  return 1
+}
+ensure_bucket() {
+  local loc typ
   if gcloud storage buckets describe "gs://$PROJECT_ID" >/dev/null 2>&1; then
-    log "staging bucket exists after gsutil attempt: gs://$PROJECT_ID; resuming"; rm -f "$berr"; return 0
+    read -r loc typ <<< "$(bucket_location)"
+    log "staging bucket exists: gs://$PROJECT_ID location=${loc:-<unknown>} locationType=${typ:-<unknown>}"
+    if bucket_is_multiregional "$loc" "$typ"; then
+      log "staging bucket is multi-regional; resuming"; return 0
+    fi
+    warn "staging bucket is NOT multi-regional (location=${loc:-<unknown>}); the Task 2 checker requires a multi-regional bucket named $PROJECT_ID. Deleting the regional bucket (Dataflow temp files only) and recreating it multi-regional."
+    local derr; derr="$(mktemp)"
+    if ! gcloud storage rm -r "gs://$PROJECT_ID" --quiet 2>"$derr"; then
+      show_stderr "$derr"
+      if command -v gsutil >/dev/null 2>&1; then
+        gsutil -m rm -r "gs://$PROJECT_ID" 2>"$derr" || { show_stderr "$derr"; rm -f "$derr"; die "could not delete regional staging bucket gs://$PROJECT_ID; delete it in Console (Cloud Storage > Buckets) and rerun"; }
+      else
+        rm -f "$derr"; die "could not delete regional staging bucket gs://$PROJECT_ID; delete it in Console (Cloud Storage > Buckets) and rerun"
+      fi
+    fi
+    rm -f "$derr"
+    log "regional staging bucket deleted; recreating multi-regional"
+  else
+    log "creating staging bucket gs://$PROJECT_ID (multi-regional US)"
   fi
-  rm -f "$berr"
-  die "could not create staging bucket gs://$PROJECT_ID"
+  create_multiregional_bucket || die "could not create multi-regional staging bucket gs://$PROJECT_ID"
+  read -r loc typ <<< "$(bucket_location)"
+  log "staging bucket read-back: gs://$PROJECT_ID location=${loc:-<unknown>} locationType=${typ:-<unknown>}"
+  bucket_is_multiregional "$loc" "$typ" || die "staging bucket gs://$PROJECT_ID is not multi-regional after create (location=${loc:-<unknown>} locationType=${typ:-<unknown>}); Task 2 checker will fail -- delete the bucket and rerun"
 }
 verify_table_families() { # $1 table, $2 families csv
   local fams
@@ -516,7 +564,7 @@ task5() {
 }
 
 main() {
-  echo "[gsp380] GSP380 fix3-2026-12-14 starting"
+  echo "[gsp380] GSP380 fix5-2026-12-14 starting"
   check_cli
   detect_project
   detect_zone
