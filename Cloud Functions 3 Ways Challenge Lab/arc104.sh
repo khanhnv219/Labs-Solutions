@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ARC104 - Build Serverless Applications with Cloud Run Functions: Challenge Lab
-# Marker: fix1-2026-12-14
+# Marker: fix2-2026-12-14
 #
 # Run in Cloud Shell:
 #   bash arc104.sh
@@ -23,7 +23,7 @@
 
 set -u
 
-MARKER="fix1-2026-12-14"
+MARKER="fix2-2026-12-14"
 RUNTIME="nodejs24"
 EXPECTED_HTTP_BODY="HTTP function (2nd gen) has been called!"
 EXPECTED_LOG_LINE="A new event in your Cloud Storage bucket has been logged!"
@@ -196,6 +196,34 @@ if [ -z "$GCS_SA" ]; then
 fi
 RUNTIME_SA="${PROJECT_NUMBER}-compute@developer.gserviceaccount.com"
 
+# fix2: try --condition=None first (required non-interactively when the
+# policy already contains conditional bindings); only if the installed
+# gcloud rejects that flag as unrecognized/unknown, retry once without it.
+# Real stderr is captured (kept in /tmp/arc104-iam.err) and printed per
+# failed attempt; the route that succeeded is printed. Mirrors the GSP315
+# fix3 grant_with_condition_fallback pattern.
+grant_with_condition_fallback() { # label command...
+  local label="$1"; shift
+  local grant_err=""
+  if grant_err="$("$@" --condition=None 2>&1 >/dev/null)"; then
+    log "$label: granted (--condition=None route)"
+    return 0
+  fi
+  printf '%s\n' "$grant_err" > /tmp/arc104-iam.err
+  if grep -qiE 'unrecognized arguments|no such option|unknown flag|invalid choice.*--condition|--condition.*(not|invalid)' <<<"$grant_err"; then
+    warn "$label: installed gcloud rejects --condition; first-attempt stderr was:"
+    sed 's/^/    /' /tmp/arc104-iam.err >&2 || true
+    warn "$label: retrying without the flag..."
+    if grant_err="$("$@" 2>&1 >/dev/null)"; then
+      log "$label: granted (fallback route without --condition)"
+      return 0
+    fi
+    printf '%s\n' "$grant_err" > /tmp/arc104-iam.err
+  fi
+  sed 's/^/    /' /tmp/arc104-iam.err >&2 || true
+  return 1
+}
+
 ensure_binding() { # member role
   local member="$1" role="$2" tries=0
   if gcloud projects get-iam-policy "$PROJECT_ID" --format=json 2>/dev/null \
@@ -206,12 +234,12 @@ ensure_binding() { # member role
   fi
   while [ "$tries" -lt 5 ]; do
     tries=$((tries+1))
-    if gcloud projects add-iam-policy-binding "$PROJECT_ID" \
-         --member="serviceAccount:$member" --role="$role" --quiet >/dev/null 2>/tmp/arc104-iam.err; then
+    if grant_with_condition_fallback "IAM binding $member -> $role (attempt $tries)" \
+         gcloud projects add-iam-policy-binding "$PROJECT_ID" \
+         --member="serviceAccount:$member" --role="$role" --quiet; then
       log "IAM binding added (attempt $tries): $member -> $role"; return 0
     fi
     warn "IAM binding attempt $tries failed for $member -> $role; retrying in 20s (propagation)"
-    sed 's/^/    /' /tmp/arc104-iam.err >&2 || true
     sleep 20
   done
   warn "IAM binding still failing after 5 attempts: $member -> $role (deploy may need a retry in a few minutes)"
