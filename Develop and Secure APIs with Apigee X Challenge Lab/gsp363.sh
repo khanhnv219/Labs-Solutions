@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # GSP363 Develop and Secure APIs with Apigee X: Challenge Lab (course 714)
-# SCRIPT_MARKER=fix1-2026-12-14
+# SCRIPT_MARKER=fix2-2026-12-14
 set -u
-MARKER="fix1-2026-12-14"
+MARKER="fix2-2026-12-14"
 echo "=== GSP363 marker=$MARKER ==="
 
 # ---------- helpers ----------
@@ -33,6 +33,28 @@ check_api() { # service
     gcloud services enable "$1" 2>&1 | tail -2 || echo "WARN: enable $1 failed (permission?) - continuing, runtime calls will tell"
   fi
 }
+# IAM grant with --condition=None first (required in non-interactive mode
+# when the target policy already contains conditional bindings); if the
+# installed gcloud rejects that flag, retry once without it. Real stderr
+# is captured and printed per failed attempt; prints which route succeeded.
+grant_with_condition_fallback() { # label command...
+  local label="$1"; shift
+  local grant_err=""
+  if grant_err="$("$@" --condition=None 2>&1 >/dev/null)"; then
+    echo "$label: granted (--condition=None route)."
+    return 0
+  fi
+  if echo "$grant_err" | grep -qiE 'unrecognized arguments|no such option|unknown flag|invalid choice.*--condition|--condition.*(not|invalid)'; then
+    echo "$label: installed gcloud rejects --condition; retrying without the flag..."
+    if grant_err="$("$@" 2>&1 >/dev/null)"; then
+      echo "$label: granted (fallback route without --condition)."
+      return 0
+    fi
+  fi
+  echo "$label: grant FAILED. gcloud stderr:" >&2
+  echo "$grant_err" >&2
+  return 1
+}
 
 # ---------- project (auto-detect, print) ----------
 PROJECT_ID=$(gcloud config get-value project 2>/dev/null)
@@ -57,9 +79,19 @@ if gcloud iam service-accounts list --format="value(email)" | grep -qx "$SA"; th
   echo "SA missing in runtime list; creating apigee-proxy (resume-safe)"
   gcloud iam service-accounts create apigee-proxy --display-name="Apigee Proxy" || true
 fi
-gcloud projects add-iam-policy-binding "$PROJECT_ID" --member="serviceAccount:$SA" --role="roles/logging.logWriter" --condition=None >/dev/null && echo "logWriter granted (read-back next)"
+grant_with_condition_fallback "logWriter grant" gcloud projects add-iam-policy-binding "$PROJECT_ID" --member="serviceAccount:$SA" --role="roles/logging.logWriter" && echo "logWriter granted (read-back next)" || echo "WARN: logWriter grant failed (stderr above); continuing to read-back" >&2
 gcloud projects get-iam-policy "$PROJECT_ID" --format=json | python3 -c "import json,sys; p=json.load(sys.stdin); print('logWriter members:', [b['members'] for b in p.get('bindings',[]) if b['role']=='roles/logging.logWriter'])"
-gcloud iam service-accounts add-iam-policy-binding "$SA" --member="serviceAccount:service-${PROJECT_NUMBER}@gcp-sa-apigee.iam.gserviceaccount.com" --role="roles/iam.serviceAccountTokenCreator" >/dev/null && echo "Apigee Service Agent tokenCreator granted"
+# The TokenCreator grantee is the Apigee service agent; ensure its service
+# identity exists first so the grant cannot fail on a missing member
+# (warn-and-continue: the read-back below is the real verification).
+echo "Ensuring the Apigee service identity exists..."
+if identity_out="$(gcloud services identity create --service=apigee.googleapis.com --project "$PROJECT_ID" 2>&1)"; then
+  echo "$identity_out"
+else
+  echo "WARN: Apigee identity create failed; continuing to the grant (identity may already exist): $identity_out" >&2
+fi
+grant_with_condition_fallback "Apigee Service Agent tokenCreator grant" gcloud iam service-accounts add-iam-policy-binding "$SA" --member="serviceAccount:service-${PROJECT_NUMBER}@gcp-sa-apigee.iam.gserviceaccount.com" --role="roles/iam.serviceAccountTokenCreator" && echo "Apigee Service Agent tokenCreator granted" || echo "WARN: tokenCreator grant failed (stderr above); deployment will surface any real error" >&2
+gcloud iam service-accounts get-iam-policy "$SA" --format=json 2>/dev/null | python3 -c "import json,sys; p=json.load(sys.stdin); print('tokenCreator members:', [b['members'] for b in p.get('bindings',[]) if b['role']=='roles/iam.serviceAccountTokenCreator'])" || echo "WARN: could not read back SA IAM policy" >&2
 
 # ---------- Task 1b: poll Apigee org/instance ACTIVE (runtime-validated names) ----------
 echo "Listing Apigee instances via REST (never trust guide example names)..."
