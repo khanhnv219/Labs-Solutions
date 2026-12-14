@@ -1,93 +1,526 @@
 #!/bin/bash
-# Define color variables
+# ARC110 - Create a Streaming Data Lake on Cloud Storage: Challenge Lab
+# Version marker: fix1-2026-12-14
+#
+# Flow (per lab text, Manual Last Updated May 18, 2026; Lab Last Tested April 15, 2026):
+#   Task 1: create a Pub/Sub topic (name is randomised per lab instance -> prompted).
+#   Task 2: create an App Engine app, then a Cloud Scheduler job publishing to the
+#           topic every minute (message body is randomised per instance -> prompted),
+#           then start (run) the scheduler job.
+#   Task 3: create a Cloud Storage bucket (name is randomised per instance -> prompted;
+#           in known instances it is "<PROJECT_ID>-bucket").
+#   Task 4: run a Dataflow streaming pipeline (python-docs-samples PubSubToGCS.py)
+#           from the topic to the bucket, fixed window 2 minutes,
+#           workerDiskType=pd-standard, workerMachineType=e2-standard-2,
+#           then check the output files written in Cloud Storage.
+#   Lab note: disable and enable the Dataflow API before executing the pipeline.
+#
+# Fixed values hardcoded from the lab text: schedule "* * * * *", window 2 minutes,
+# workerDiskType pd-standard, workerMachineType e2-standard-2, output prefix
+# gs://<BUCKET>/samples/output, num_shards 2, scheduler job name "publisher-job"
+# (the lab does not name the job; "publisher-job" matches the GSP903 guided lab).
+# Project ID is auto-detected from gcloud config and printed.
+# Prompted (instance-randomised, not reliably detectable): REGION, TOPIC, MESSAGE, BUCKET.
+# You may preset any of REGION/TOPIC/MESSAGE/BUCKET as environment variables to skip prompts.
+#
+# Resume-safe: existing topic / App Engine app / scheduler job / bucket / running
+# Dataflow job are detected and reused; nothing healthy is recreated.
+# No pauses: this lab has no check-blocking delete and no manual console step,
+# so the script runs straight through. It deliberately leaves the Dataflow job
+# RUNNING and the scheduler job enabled so Task 4's check can pass.
+#
+# Sink is Cloud Storage (data lake), NOT BigQuery.
 
-BLACK=`tput setaf 0`
-RED=`tput setaf 1`
-GREEN=`tput setaf 2`
-YELLOW=`tput setaf 3`
-BLUE=`tput setaf 4`
-MAGENTA=`tput setaf 5`
-CYAN=`tput setaf 6`
-WHITE=`tput setaf 7`
+set -uo pipefail
 
-BG_BLACK=`tput setab 0`
-BG_RED=`tput setab 1`
-BG_GREEN=`tput setab 2`
-BG_YELLOW=`tput setab 3`
-BG_BLUE=`tput setab 4`
-BG_MAGENTA=`tput setab 5`
-BG_CYAN=`tput setab 6`
-BG_WHITE=`tput setab 7`
+MARKER="fix1-2026-12-14"
+echo "=== ARC110 arc110.sh ${MARKER} ==="
 
-BOLD=`tput bold`
-RESET=`tput sgr0`
-#----------------------------------------------------start--------------------------------------------------#
+# ---------------------------------------------------------------- helpers ---
+die() { echo "ERROR: $*" >&2; exit 1; }
+warn() { echo "WARNING: $*" >&2; }
+step() { echo; echo "--- $* ---"; }
 
-echo "${BG_MAGENTA}${BOLD}Starting Execution${RESET}"
+# prompt_value VARNAME "label" "regex" "hint"
+prompt_value() {
+  local var="$1" label="$2" regex="$3" hint="$4" val=""
+  if [ -n "${!var:-}" ]; then
+    val="${!var}"
+    echo "${var} preset from environment: ${val}"
+  else
+    echo "Copy ${label} exactly from your lab task text. ${hint}"
+    while true; do
+      read -r -p "Enter ${var}: " val || die "No input received for ${var}."
+      [ -n "${val}" ] || { echo "Empty value, try again."; continue; }
+      if [[ "${val}" =~ ${regex} ]]; then break; fi
+      echo "Value '${val}' does not look valid for ${var}, try again."
+    done
+  fi
+  [[ "${val}" =~ ${regex} ]] || die "${var}='${val}' failed validation."
+  printf -v "${var}" '%s' "${val}"
+  export "${var}"
+}
 
-export ZONE=$(gcloud compute project-info describe \
---format="value(commonInstanceMetadata.items[google-compute-default-zone])")
+# api_enabled SERVICE -> 0 if listed enabled
+api_enabled() {
+  gcloud services list --enabled --project="${PROJECT_ID}" \
+    --format="value(config.name)" 2>/dev/null | grep -qx "$1"
+}
 
-export REGION=$(echo "$ZONE" | cut -d '-' -f 1-2)
+# ensure_api SERVICE : check-first, warn-and-continue on permission errors
+ensure_api() {
+  local svc="$1"
+  if api_enabled "${svc}"; then
+    echo "API already enabled: ${svc}"
+    return 0
+  fi
+  echo "Enabling API: ${svc}"
+  if ! gcloud services enable "${svc}" --project="${PROJECT_ID}" --quiet 2>&1; then
+    if api_enabled "${svc}"; then
+      warn "Enable call for ${svc} errored but the API is enabled; continuing."
+    else
+      warn "Could not enable ${svc} (student accounts often lack permission). Continuing; later steps will surface a clear error if the API is truly off."
+    fi
+  fi
+}
 
-gcloud config set compute/region $REGION
+# cli_has "gcloud ..." "grep-pattern" : checks help output of a subcommand
+cli_has() {
+  local cmd="$1" pat="$2"
+  # shellcheck disable=SC2086
+  ${cmd} --help 2>/dev/null | grep -q -- "${pat}"
+}
 
-gcloud services disable dataflow.googleapis.com
-gcloud services enable \
-dataflow.googleapis.com \
-cloudscheduler.googleapis.com
+# ------------------------------------------------------------ project id ---
+step "Project detection"
+command -v gcloud >/dev/null 2>&1 || die "gcloud CLI not found. Run this in Cloud Shell."
+PROJECT_ID="$(gcloud config get-value project 2>/dev/null | tr -d '[:space:]')"
+[ -n "${PROJECT_ID}" ] || PROJECT_ID="${DEVSHELL_PROJECT_ID:-${GOOGLE_CLOUD_PROJECT:-}}"
+if [ -z "${PROJECT_ID}" ]; then
+  read -r -p "Project ID could not be auto-detected. Enter PROJECT_ID: " PROJECT_ID \
+    || die "No project ID provided."
+fi
+[ -n "${PROJECT_ID}" ] || die "Project ID is empty."
+export PROJECT_ID
+gcloud config set project "${PROJECT_ID}" --quiet >/dev/null 2>&1 || true
+echo "PROJECT_ID=${PROJECT_ID}"
 
-sleep 30
+# Region hint from project metadata (lab text wins if they differ)
+META_ZONE="$(gcloud compute project-info describe --project="${PROJECT_ID}" \
+  --format='value(commonInstanceMetadata.items[google-compute-default-zone])' 2>/dev/null || true)"
+META_REGION=""
+[ -n "${META_ZONE}" ] && META_REGION="$(echo "${META_ZONE}" | cut -d'-' -f1-2)"
+[ -n "${META_REGION}" ] && echo "Project metadata default region (hint only): ${META_REGION}"
 
-PROJECT_ID=$(gcloud config get-value project)
-BUCKET="${PROJECT_ID}-bucket"
+# --------------------------------------------------- instance-randomised ---
+step "Lab-instance values (copy from your task text)"
+prompt_value REGION "the region in 'Create all resources in the ___ region'" \
+  '^[a-z]+-[a-z]+[0-9]+$' "Example seen in one instance: us-east4."
+if [ -n "${META_REGION}" ] && [ "${META_REGION}" != "${REGION}" ]; then
+  warn "Lab-text REGION (${REGION}) differs from project metadata region (${META_REGION}). Using the lab-text value."
+fi
+prompt_value TOPIC "the topic name in Task 1 ('create a Pub/Sub topic called ___')" \
+  '^[A-Za-z][A-Za-z0-9._~+%-]{2,254}$' "Example seen in one instance: topic1."
+prompt_value MESSAGE "the message body in Task 2 ('Message body: ___')" \
+  '^.+$' "Example seen in one instance: Hello World!"
+prompt_value BUCKET "the bucket name in Task 3 (without gs://)" \
+  '^[a-z0-9][a-z0-9._-]{1,61}[a-z0-9]$' "In known instances it is ${PROJECT_ID}-bucket; copy the exact name from Task 3."
+echo "REGION=${REGION} TOPIC=${TOPIC} BUCKET=${BUCKET}"
+echo "MESSAGE=${MESSAGE}"
 
-gsutil mb gs://$BUCKET
+SCHEDULER_JOB="publisher-job"
+SCHEDULE="* * * * *"
+WINDOW_MINUTES=2
+NUM_SHARDS=2
+WORKER_DISK_TYPE="pd-standard"
+WORKER_MACHINE_TYPE="e2-standard-2"
+OUTPUT_PREFIX="gs://${BUCKET}/samples/output"
+JOB_NAME="arc110-streaming"
 
-gcloud pubsub topics create $TOPIC
-
-# Set the App Engine region variable
-if [ "$REGION" == "us-central1" ]; then
-  gcloud app create --region us-central
-elif [ "$REGION" == "europe-west1" ]; then
-  gcloud app create --region europe-west
+# ------------------------------------------------------- CLI capability ---
+step "CLI capability checks (REST fallback is printed when a route is missing)"
+USE_GCLOUD_STORAGE=0
+if cli_has "gcloud storage buckets create" "gs://"; then
+  USE_GCLOUD_STORAGE=1; echo "Route: gcloud storage buckets create"
+elif command -v gsutil >/dev/null 2>&1; then
+  echo "Route: gsutil mb (gcloud storage buckets create not available in this CLI)"
 else
-  gcloud app create --region "$REGION"
+  die "Neither 'gcloud storage buckets create' nor gsutil is available."
 fi
 
-gcloud scheduler jobs create pubsub publisher-job --schedule="* * * * *" \
-    --topic=$TOPIC --message-body="$MESSAGE"
+USE_GCLOUD_PUBSUB=0
+if cli_has "gcloud pubsub topics create" "TOPIC"; then
+  USE_GCLOUD_PUBSUB=1; echo "Route: gcloud pubsub topics create"
+else
+  echo "Route: Pub/Sub REST API (gcloud pubsub topics create not available)"
+fi
 
-while true; do
-    if gcloud scheduler jobs run publisher-job --location="$REGION"; then
-        echo "Command executed successfully. Now running next command.."
-        break 
+USE_GCLOUD_SCHEDULER=0
+if cli_has "gcloud scheduler jobs create pubsub" "message-body"; then
+  USE_GCLOUD_SCHEDULER=1; echo "Route: gcloud scheduler jobs create pubsub"
+else
+  echo "Route: Cloud Scheduler REST API (gcloud scheduler jobs create pubsub not available)"
+fi
+
+cli_has "gcloud dataflow jobs list" "region" \
+  && echo "Route: gcloud dataflow jobs list/describe for polling" \
+  || warn "gcloud dataflow jobs commands look unavailable; polling will fall back to log + GCS output checks."
+
+rest_token() { gcloud auth print-access-token 2>/dev/null; }
+
+# ------------------------------------------------------------------ APIs ---
+step "APIs (lab requires: disable then enable the Dataflow API before the pipeline)"
+# Resume guard: never bounce the Dataflow API under a job that is already running.
+EXISTING_JOB_ID=""
+EXISTING_JOB_STATE=""
+if cli_has "gcloud dataflow jobs list" "region"; then
+  EXISTING_JOB_ID="$(gcloud dataflow jobs list --project="${PROJECT_ID}" --region="${REGION}" \
+    --filter="name=${JOB_NAME}" --format='value(id)' 2>/dev/null | head -n1 || true)"
+  if [ -n "${EXISTING_JOB_ID}" ]; then
+    EXISTING_JOB_STATE="$(gcloud dataflow jobs describe "${EXISTING_JOB_ID}" \
+      --project="${PROJECT_ID}" --region="${REGION}" \
+      --format='value(currentState)' 2>/dev/null || true)"
+    echo "Found existing Dataflow job ${EXISTING_JOB_ID} state=${EXISTING_JOB_STATE:-unknown}"
+  fi
+fi
+
+case "${EXISTING_JOB_STATE}" in
+  JOB_STATE_RUNNING|JOB_STATE_PENDING|JOB_STATE_QUEUED|JOB_STATE_UPDATING)
+    echo "A Dataflow job is already active; skipping the Dataflow API disable/enable cycle (resume)."
+    ;;
+  *)
+    if api_enabled dataflow.googleapis.com; then
+      echo "Disabling dataflow.googleapis.com (lab-directed)..."
+      gcloud services disable dataflow.googleapis.com --project="${PROJECT_ID}" --force --quiet 2>&1 \
+        || warn "Disable call errored; continuing to the enable step."
+      sleep 10
     else
-        echo "Retrying please wait..."
-        sleep 10 
+      echo "dataflow.googleapis.com is not enabled yet; nothing to disable."
     fi
+    ;;
+esac
+ensure_api dataflow.googleapis.com
+ensure_api pubsub.googleapis.com
+ensure_api cloudscheduler.googleapis.com
+ensure_api appengine.googleapis.com
+ensure_api storage.googleapis.com
+
+# ------------------------------------------------------------ Task 1 -------
+step "Task 1: Pub/Sub topic '${TOPIC}'"
+topic_exists() {
+  gcloud pubsub topics describe "${TOPIC}" --project="${PROJECT_ID}" >/dev/null 2>&1
+}
+if topic_exists; then
+  echo "Topic already exists (resume): projects/${PROJECT_ID}/topics/${TOPIC}"
+elif [ "${USE_GCLOUD_PUBSUB}" -eq 1 ]; then
+  gcloud pubsub topics create "${TOPIC}" --project="${PROJECT_ID}" \
+    || die "Failed to create Pub/Sub topic ${TOPIC}."
+else
+  TOKEN="$(rest_token)"; [ -n "${TOKEN}" ] || die "Could not get an access token for the Pub/Sub REST fallback."
+  curl -sS -X PUT -H "Authorization: Bearer ${TOKEN}" -H "Content-Type: application/json" -d '{}' \
+    "https://pubsub.googleapis.com/v1/projects/${PROJECT_ID}/topics/${TOPIC}" \
+    || die "Pub/Sub REST topic creation failed."
+fi
+gcloud pubsub topics describe "${TOPIC}" --project="${PROJECT_ID}" \
+  --format='value(name)' 2>/dev/null | grep -q "${TOPIC}" \
+  || die "Topic ${TOPIC} could not be read back after creation."
+echo "Task 1 resource verified: projects/${PROJECT_ID}/topics/${TOPIC}"
+
+# ------------------------------------------------------------ Task 3 -------
+# Bucket before Task 2's scheduler run is harmless; Task 3 check only needs the bucket.
+step "Task 3: Cloud Storage bucket 'gs://${BUCKET}' in ${REGION}"
+bucket_exists() {
+  if [ "${USE_GCLOUD_STORAGE}" -eq 1 ]; then
+    gcloud storage buckets describe "gs://${BUCKET}" --project="${PROJECT_ID}" >/dev/null 2>&1
+  else
+    gsutil ls -b "gs://${BUCKET}" >/dev/null 2>&1
+  fi
+}
+if bucket_exists; then
+  echo "Bucket already exists (resume): gs://${BUCKET}"
+elif [ "${USE_GCLOUD_STORAGE}" -eq 1 ]; then
+  gcloud storage buckets create "gs://${BUCKET}" --project="${PROJECT_ID}" \
+    --location="${REGION}" || die "Failed to create bucket gs://${BUCKET}."
+else
+  gsutil mb -p "${PROJECT_ID}" -l "${REGION}" "gs://${BUCKET}" \
+    || die "Failed to create bucket gs://${BUCKET}."
+fi
+bucket_exists || die "Bucket gs://${BUCKET} could not be read back after creation."
+echo "Task 3 resource verified: gs://${BUCKET}"
+
+# ------------------------------------------------------------ Task 2 -------
+step "Task 2: App Engine app + Cloud Scheduler job '${SCHEDULER_JOB}' (every minute)"
+AE_LOCATION="$(gcloud app describe --project="${PROJECT_ID}" \
+  --format='value(locationId)' 2>/dev/null || true)"
+if [ -n "${AE_LOCATION}" ]; then
+  echo "App Engine app already exists (resume), location=${AE_LOCATION}"
+else
+  case "${REGION}" in
+    us-central1) AE_REGION="us-central" ;;
+    europe-west1) AE_REGION="europe-west" ;;
+    *) AE_REGION="${REGION}" ;;
+  esac
+  echo "Creating App Engine app in ${AE_REGION}..."
+  gcloud app create --project="${PROJECT_ID}" --region="${AE_REGION}" --quiet \
+    || die "Failed to create the App Engine app."
+  AE_LOCATION="$(gcloud app describe --project="${PROJECT_ID}" \
+    --format='value(locationId)' 2>/dev/null || true)"
+  [ -n "${AE_LOCATION}" ] || AE_LOCATION="${AE_REGION}"
+fi
+# Cloud Scheduler jobs must live in the App Engine app's location.
+SCHED_LOCATION="${AE_LOCATION}"
+echo "Scheduler location (from App Engine app): ${SCHED_LOCATION}"
+
+scheduler_describe() {
+  gcloud scheduler jobs describe "${SCHEDULER_JOB}" --project="${PROJECT_ID}" \
+    --location="${SCHED_LOCATION}" "$@" 2>/dev/null
+}
+if scheduler_describe >/dev/null; then
+  echo "Scheduler job already exists (resume): ${SCHEDULER_JOB}"
+  CURRENT_TOPIC="$(scheduler_describe --format='value(pubsubTarget.topicName)' || true)"
+  CURRENT_BODY="$(scheduler_describe --format='value(pubsubTarget.data)' || true)"
+  CURRENT_SCHEDULE="$(scheduler_describe --format='value(schedule)' || true)"
+  echo "Existing job: schedule='${CURRENT_SCHEDULE}' topic='${CURRENT_TOPIC}'"
+  EXPECTED_TOPIC="projects/${PROJECT_ID}/topics/${TOPIC}"
+  if [ "${CURRENT_TOPIC}" != "${EXPECTED_TOPIC}" ] || [ "${CURRENT_SCHEDULE}" != "${SCHEDULE}" ]; then
+    warn "Existing scheduler job does not match the lab values; updating it."
+    gcloud scheduler jobs update pubsub "${SCHEDULER_JOB}" --project="${PROJECT_ID}" \
+      --location="${SCHED_LOCATION}" --schedule="${SCHEDULE}" \
+      --topic="${TOPIC}" --message-body="${MESSAGE}" --quiet \
+      || die "Failed to update scheduler job ${SCHEDULER_JOB}."
+  fi
+  # Message body is base64 in the API; if the decoded body differs, update.
+  DECODED_BODY="$(printf '%s' "${CURRENT_BODY}" | base64 -d 2>/dev/null || true)"
+  if [ -n "${CURRENT_BODY}" ] && [ "${DECODED_BODY}" != "${MESSAGE}" ]; then
+    warn "Existing scheduler message body differs from the lab text; updating it."
+    gcloud scheduler jobs update pubsub "${SCHEDULER_JOB}" --project="${PROJECT_ID}" \
+      --location="${SCHED_LOCATION}" --message-body="${MESSAGE}" --quiet \
+      || die "Failed to update scheduler job message body."
+  fi
+elif [ "${USE_GCLOUD_SCHEDULER}" -eq 1 ]; then
+  gcloud scheduler jobs create pubsub "${SCHEDULER_JOB}" --project="${PROJECT_ID}" \
+    --location="${SCHED_LOCATION}" --schedule="${SCHEDULE}" \
+    --topic="${TOPIC}" --message-body="${MESSAGE}" \
+    || die "Failed to create scheduler job ${SCHEDULER_JOB}."
+else
+  TOKEN="$(rest_token)"; [ -n "${TOKEN}" ] || die "Could not get an access token for the Scheduler REST fallback."
+  BODY_B64="$(printf '%s' "${MESSAGE}" | base64 | tr -d '\n')"
+  curl -sS -X POST -H "Authorization: Bearer ${TOKEN}" -H "Content-Type: application/json" \
+    -d "{\"name\":\"projects/${PROJECT_ID}/locations/${SCHED_LOCATION}/jobs/${SCHEDULER_JOB}\",\"schedule\":\"${SCHEDULE}\",\"timeZone\":\"Etc/UTC\",\"pubsubTarget\":{\"topicName\":\"projects/${PROJECT_ID}/topics/${TOPIC}\",\"data\":\"${BODY_B64}\"}}" \
+    "https://cloudscheduler.googleapis.com/v1/projects/${PROJECT_ID}/locations/${SCHED_LOCATION}/jobs" \
+    || die "Scheduler REST job creation failed."
+fi
+scheduler_describe --format='value(name,schedule,state)' \
+  || die "Scheduler job ${SCHEDULER_JOB} could not be read back."
+
+echo "Starting (running) the scheduler job..."
+RUN_OK=0
+for attempt in 1 2 3 4 5 6; do
+  if gcloud scheduler jobs run "${SCHEDULER_JOB}" --project="${PROJECT_ID}" \
+       --location="${SCHED_LOCATION}" --quiet 2>&1; then
+    RUN_OK=1; echo "Scheduler job run triggered (attempt ${attempt})."; break
+  fi
+  echo "Scheduler run attempt ${attempt} failed; retrying in 10s..."
+  sleep 10
 done
+[ "${RUN_OK}" -eq 1 ] || warn "Could not trigger the scheduler job manually; it still fires every minute on schedule."
+echo "Task 2 resources verified: App Engine app (${AE_LOCATION}) + scheduler job ${SCHEDULER_JOB}"
 
-cat > shell.sh <<EOF_CP
-#!/bin/bash
-git clone https://github.com/GoogleCloudPlatform/python-docs-samples.git
-cd python-docs-samples/pubsub/streaming-analytics
-pip install -U -r requirements.txt
-python PubSubToGCS.py \
---project=$PROJECT_ID \
---region=$REGION \
---input_topic=projects/$PROJECT_ID/topics/$TOPIC \
---output_path=gs://$BUCKET/samples/output \
---runner=DataflowRunner \
---window_size=2 \
---num_shards=2 \
---temp_location=gs://$BUCKET_NAME/temp
-EOF_CP
+# ------------------------------------------------------------ Task 4 -------
+step "Task 4: Dataflow streaming pipeline Pub/Sub -> Cloud Storage"
+WORK_DIR="${HOME}/arc110-work"
+mkdir -p "${WORK_DIR}"
+cd "${WORK_DIR}" || die "Cannot cd to ${WORK_DIR}."
+SAMPLES_DIR="${WORK_DIR}/python-docs-samples"
+PIPELINE_DIR="${SAMPLES_DIR}/pubsub/streaming-analytics"
 
-chmod +x shell.sh
+if [ -d "${PIPELINE_DIR}" ]; then
+  echo "Reusing existing python-docs-samples checkout (resume): ${SAMPLES_DIR}"
+else
+  echo "Cloning python-docs-samples (sparse: pubsub/streaming-analytics)..."
+  if git clone --depth 1 --filter=blob:none --sparse \
+       https://github.com/GoogleCloudPlatform/python-docs-samples.git "${SAMPLES_DIR}" 2>/dev/null; then
+    git -C "${SAMPLES_DIR}" sparse-checkout set pubsub/streaming-analytics 2>/dev/null || true
+  fi
+  if [ ! -d "${PIPELINE_DIR}" ]; then
+    echo "Sparse clone did not yield the pipeline dir; falling back to a full clone..."
+    rm -rf "${SAMPLES_DIR}"
+    git clone --depth 1 https://github.com/GoogleCloudPlatform/python-docs-samples.git "${SAMPLES_DIR}" \
+      || die "Failed to clone python-docs-samples."
+  fi
+fi
+cd "${PIPELINE_DIR}" || die "Pipeline dir not found: ${PIPELINE_DIR}"
+echo "Working directory: $(pwd)"
 
-docker run -it -e DEVSHELL_PROJECT_ID=$DEVSHELL_PROJECT_ID -e BUCKET_NAME=$BUCKET -e PROJECT_ID=$PROJECT_ID -e REGION=$REGION -e TOPIC=$TOPIC -v $(pwd)/shell.sh:/shell.sh python:3.7 /bin/bash -c "/shell.sh"
+[ -f PubSubToGCS.py ] || die "PubSubToGCS.py not found in ${PIPELINE_DIR}."
+# Runtime-verify the sample's argument surface before relying on it.
+for arg in input_topic output_path window_size num_shards; do
+  grep -q -- "--${arg}" PubSubToGCS.py \
+    || die "PubSubToGCS.py does not define --${arg}; the sample changed. Inspect the file before continuing."
+done
+echo "PubSubToGCS.py argument surface verified: --input_topic --output_path --window_size --num_shards"
+[ -f requirements.txt ] || die "requirements.txt not found in ${PIPELINE_DIR}."
+echo "requirements.txt:"; cat requirements.txt
 
-echo "${BG_RED}${BOLD}Congratulations For Completing The Lab !!!${RESET}"
+command -v python3 >/dev/null 2>&1 || die "python3 not found. Run this in Cloud Shell."
+python3 --version
+if [ ! -x df-env/bin/python ]; then
+  python3 -m venv df-env || die "Failed to create the Python venv."
+fi
+./df-env/bin/pip install -U -r requirements.txt \
+  || die "pip install of requirements.txt failed."
+./df-env/bin/python -c "import apache_beam; print('apache_beam', apache_beam.__version__)" \
+  || die "apache_beam is not importable after pip install."
 
-#-----------------------------------------------------end----------------------------------------------------------#
+# Resume: reuse an active job instead of submitting a duplicate.
+JOB_ID="${EXISTING_JOB_ID}"
+case "${EXISTING_JOB_STATE}" in
+  JOB_STATE_RUNNING|JOB_STATE_PENDING|JOB_STATE_QUEUED|JOB_STATE_UPDATING)
+    echo "Reusing active Dataflow job ${JOB_ID} (${EXISTING_JOB_STATE}); not submitting a duplicate (resume)."
+    ;;
+  *)
+    JOB_ID=""
+    echo "Submitting Dataflow job '${JOB_NAME}' (window=${WINDOW_MINUTES}min, disk=${WORKER_DISK_TYPE}, machine=${WORKER_MACHINE_TYPE})..."
+    # The sample's Pipeline context manager blocks on a streaming job, so submit
+    # in the background and poll the log + Dataflow API for the job id/state.
+    nohup ./df-env/bin/python PubSubToGCS.py \
+      --project="${PROJECT_ID}" \
+      --region="${REGION}" \
+      --runner=DataflowRunner \
+      --job_name="${JOB_NAME}" \
+      --input_topic="projects/${PROJECT_ID}/topics/${TOPIC}" \
+      --output_path="${OUTPUT_PREFIX}" \
+      --window_size="${WINDOW_MINUTES}" \
+      --num_shards="${NUM_SHARDS}" \
+      --temp_location="gs://${BUCKET}/temp" \
+      --staging_location="gs://${BUCKET}/staging" \
+      --worker_disk_type="${WORKER_DISK_TYPE}" \
+      --machine_type="${WORKER_MACHINE_TYPE}" \
+      --disk_size_gb=30 \
+      --max_num_workers=2 \
+      > dataflow-submit.log 2>&1 &
+    SUBMIT_PID=$!
+    echo "Submitter PID=${SUBMIT_PID}; log: ${PIPELINE_DIR}/dataflow-submit.log"
+    # Bounded poll for the job id in the submit log (max ~5 min).
+    for i in $(seq 1 30); do
+      JOB_ID="$(grep -oE 'job-[a-z0-9]+' dataflow-submit.log 2>/dev/null | head -n1 || true)"
+      [ -n "${JOB_ID}" ] && break
+      if ! kill -0 "${SUBMIT_PID}" 2>/dev/null; then
+        echo "--- dataflow-submit.log (tail) ---"; tail -n 50 dataflow-submit.log || true
+        die "Dataflow submitter exited before a job id appeared. See the log above."
+      fi
+      sleep 10
+    done
+    [ -n "${JOB_ID}" ] || {
+      echo "--- dataflow-submit.log (tail) ---"; tail -n 50 dataflow-submit.log || true
+      die "No Dataflow job id appeared within 5 minutes."
+    }
+    echo "Dataflow job submitted: ${JOB_ID}"
+    ;;
+esac
+
+job_state() {
+  gcloud dataflow jobs describe "${JOB_ID}" --project="${PROJECT_ID}" \
+    --region="${REGION}" --format='value(currentState)' 2>/dev/null || true
+}
+
+print_job_diagnostics() {
+  echo "--- Dataflow job diagnostics (${JOB_ID}) ---"
+  gcloud dataflow jobs describe "${JOB_ID}" --project="${PROJECT_ID}" \
+    --region="${REGION}" 2>&1 | head -n 80 || true
+  echo "--- dataflow-submit.log (tail 30) ---"
+  tail -n 30 dataflow-submit.log 2>/dev/null || true
+  echo "--- Scheduler job ---"
+  scheduler_describe 2>&1 | head -n 40 || true
+  echo "--- Bucket listing ---"
+  if [ "${USE_GCLOUD_STORAGE}" -eq 1 ]; then
+    gcloud storage ls -r "gs://${BUCKET}" 2>&1 | head -n 40 || true
+  else
+    gsutil ls -r "gs://${BUCKET}" 2>&1 | head -n 40 || true
+  fi
+}
+
+# Bounded poll: job must reach RUNNING (max ~10 min).
+step "Polling Dataflow job until RUNNING (bounded, ~10 min)"
+STATE=""
+for i in $(seq 1 40); do
+  STATE="$(job_state)"
+  echo "[${i}/40] job ${JOB_ID} state=${STATE:-unknown}"
+  case "${STATE}" in
+    JOB_STATE_RUNNING) break ;;
+    JOB_STATE_FAILED|JOB_STATE_CANCELLED|JOB_STATE_DRAINED|JOB_STATE_DONE)
+      print_job_diagnostics
+      die "Dataflow job ended in state ${STATE} before streaming. See diagnostics above."
+      ;;
+  esac
+  sleep 15
+done
+[ "${STATE}" = "JOB_STATE_RUNNING" ] || {
+  print_job_diagnostics
+  die "Dataflow job did not reach RUNNING within ~10 minutes (last state: ${STATE:-unknown})."
+}
+echo "Dataflow job is RUNNING: ${JOB_ID}"
+
+# Make sure fresh messages flow into the now-running pipeline.
+gcloud scheduler jobs run "${SCHEDULER_JOB}" --project="${PROJECT_ID}" \
+  --location="${SCHED_LOCATION}" --quiet >/dev/null 2>&1 \
+  && echo "Triggered the scheduler job again so fresh messages enter the running pipeline." \
+  || warn "Scheduler re-trigger failed; the per-minute schedule still applies."
+
+# Bounded poll: output files must land in Cloud Storage (max ~12 min).
+# Files are named <output_path>-HH:MM-HH:MM-<shard> by the sample's WriteToGCS.
+step "Polling Cloud Storage for output files (bounded, ~12 min)"
+count_outputs() {
+  if [ "${USE_GCLOUD_STORAGE}" -eq 1 ]; then
+    gcloud storage ls "gs://${BUCKET}/samples/" 2>/dev/null | grep -c 'output' || true
+  else
+    gsutil ls "gs://${BUCKET}/samples/" 2>/dev/null | grep -c 'output' || true
+  fi
+}
+OUTPUT_COUNT=0
+for i in $(seq 1 48); do
+  OUTPUT_COUNT="$(count_outputs)"
+  OUTPUT_COUNT="${OUTPUT_COUNT:-0}"
+  echo "[${i}/48] output files under gs://${BUCKET}/samples/: ${OUTPUT_COUNT}"
+  [ "${OUTPUT_COUNT}" -ge 1 ] && break
+  # Fail fast if the job dies while we wait for files.
+  STATE="$(job_state)"
+  case "${STATE}" in
+    JOB_STATE_FAILED|JOB_STATE_CANCELLED)
+      print_job_diagnostics
+      die "Dataflow job died (${STATE}) while waiting for output files."
+      ;;
+  esac
+  sleep 15
+done
+if [ "${OUTPUT_COUNT}" -lt 1 ]; then
+  print_job_diagnostics
+  die "No output files appeared in gs://${BUCKET}/samples/ within ~12 minutes. The job is left RUNNING; re-run this script to resume polling, and check 'Check my progress' for Task 4 after files land."
+fi
+
+echo "Output files in Cloud Storage:"
+if [ "${USE_GCLOUD_STORAGE}" -eq 1 ]; then
+  gcloud storage ls -l "gs://${BUCKET}/samples/"
+  FIRST_FILE="$(gcloud storage ls "gs://${BUCKET}/samples/" | grep 'output' | head -n1)"
+  echo "First output file content (head):"
+  gcloud storage cat "${FIRST_FILE}" 2>/dev/null | head -n 5 || true
+else
+  gsutil ls -l "gs://${BUCKET}/samples/"
+  FIRST_FILE="$(gsutil ls "gs://${BUCKET}/samples/" | grep 'output' | head -n1)"
+  echo "First output file content (head):"
+  gsutil cat "${FIRST_FILE}" 2>/dev/null | head -n 5 || true
+fi
+
+# --------------------------------------------------------------- finish ----
+step "Done (${MARKER})"
+echo "Project:        ${PROJECT_ID}"
+echo "Region:         ${REGION}"
+echo "Task 1 topic:   projects/${PROJECT_ID}/topics/${TOPIC}"
+echo "Task 2 job:     ${SCHEDULER_JOB} @ ${SCHED_LOCATION}, schedule '${SCHEDULE}', message '${MESSAGE}'"
+echo "Task 3 bucket:  gs://${BUCKET}"
+echo "Task 4 job:     ${JOB_ID} (RUNNING), output ${OUTPUT_PREFIX}*, files=${OUTPUT_COUNT}"
+echo
+echo "Now click 'Check my progress' for Tasks 1-4 in the lab panel."
+echo "Do NOT cancel the Dataflow job or pause the scheduler before Task 4 passes;"
+echo "the checker expects a running streaming job with output files in the bucket."
+echo "If a check fails, re-run this script: it resumes and skips finished tasks."
