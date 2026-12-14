@@ -1,223 +1,290 @@
-clear
+#!/usr/bin/env bash
+# GSP363 Develop and Secure APIs with Apigee X: Challenge Lab (course 714)
+# SCRIPT_MARKER=fix1-2026-12-14
+set -u
+MARKER="fix1-2026-12-14"
+echo "=== GSP363 marker=$MARKER ==="
 
-#!/bin/bash
-# Define color variables
-
-BLACK=`tput setaf 0`
-RED=`tput setaf 1`
-GREEN=`tput setaf 2`
-YELLOW=`tput setaf 3`
-BLUE=`tput setaf 4`
-MAGENTA=`tput setaf 5`
-CYAN=`tput setaf 6`
-WHITE=`tput setaf 7`
-
-BG_BLACK=`tput setab 0`
-BG_RED=`tput setab 1`
-BG_GREEN=`tput setab 2`
-BG_YELLOW=`tput setab 3`
-BG_BLUE=`tput setab 4`
-BG_MAGENTA=`tput setab 5`
-BG_CYAN=`tput setab 6`
-BG_WHITE=`tput setab 7`
-
-BOLD=`tput bold`
-RESET=`tput sgr0`
-
-# Array of color codes excluding black and white
-TEXT_COLORS=($RED $GREEN $YELLOW $BLUE $MAGENTA $CYAN)
-BG_COLORS=($BG_RED $BG_GREEN $BG_YELLOW $BG_BLUE $BG_MAGENTA $BG_CYAN)
-
-# Pick random colors
-RANDOM_TEXT_COLOR=${TEXT_COLORS[$RANDOM % ${#TEXT_COLORS[@]}]}
-RANDOM_BG_COLOR=${BG_COLORS[$RANDOM % ${#BG_COLORS[@]}]}
-
-#----------------------------------------------------start--------------------------------------------------#
-
-echo "${RANDOM_BG_COLOR}${RANDOM_TEXT_COLOR}${BOLD}Starting Execution${RESET}"
-
-# Step 1: Enable the Translation API service
-echo "${GREEN}${BOLD}Enabling Translation API Service${RESET}"
-gcloud services enable translate.googleapis.com
-
-# Step 2: Create a service account for Apigee Proxy
-echo "${YELLOW}${BOLD}Creating Apigee Proxy Service Account${RESET}"
-gcloud iam service-accounts create apigee-proxy \
-  --display-name "Apigee Proxy Service Access"
-
-# Step 3: Assign Logging Writer role to the new service account
-echo "${CYAN}${BOLD}Assigning Logging Writer Role to Apigee Proxy Service Account${RESET}"
-gcloud projects add-iam-policy-binding $DEVSHELL_PROJECT_ID \
-  --member="serviceAccount:apigee-proxy@$DEVSHELL_PROJECT_ID.iam.gserviceaccount.com" \
-  --role="roles/logging.logWriter"
-
-cat > translate-product.json <<EOF_END
-{
-  "name": "translate-product",
-  "displayName": "translate-product",
-  "approvalType": "auto",
-  "attributes": [
-    {
-      "name": "access",
-      "value": "public"
-    },
-    {
-      "name": "full-access",
-      "value": "yes"
-    }
-  ],
-  "description": "cloud wala banda is ROCK",
-  "environments": [
-    "eval"
-  ],
-  "operationGroup": {
-    "operationConfigs": [
-      {
-        "apiSource": "translate-v1",
-        "operations": [
-          {
-            "resource": "/",
-            "methods": [
-              "GET",
-              "POST"
-            ]
-          }
-        ],
-        "quota": {
-          "limit": "10",
-          "interval": "1",
-          "timeUnit": "minute"
-        }
-      }
-    ],
-    "operationConfigType": "proxy"
-  }
+# ---------- helpers ----------
+classify_http() { # $1=code $2=body ; echoes PASS/RETRY/IAM/APP404/FAIL
+  local code="$1" body="$2"
+  case "$code" in
+    200) echo PASS ;;
+    401|403) echo IAM ;;
+    404) if echo "$body" | grep -qi "Cannot GET\|Cannot POST"; then echo APP404; else echo RETRY; fi ;;
+    502|503|504|000) echo RETRY ;;
+    *) echo FAIL ;;
+  esac
 }
-EOF_END
-
-# Step 4: Create the Apigee product
-echo "${BLUE}${BOLD}Step 4: Creating the Apigee Product${RESET}"
-curl -X POST "https://apigee.googleapis.com/v1/organizations/$DEVSHELL_PROJECT_ID/apiproducts" \
-  -H "Authorization: Bearer $(gcloud auth print-access-token)" \
-  -H "Content-Type: application/json" \
-  -d @translate-product.json
-
-# Step 5: Create a developer account for Apigee
-echo "${GREEN}${BOLD}Step 5: Creating Developer Account${RESET}"
-curl -X POST "https://apigee.googleapis.com/v1/organizations/$DEVSHELL_PROJECT_ID/developers" \
-  -H "Authorization: Bearer $(gcloud auth print-access-token)" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "firstName": "Joe",
-    "lastName": "Developer",
-    "userName": "joe",  
-    "email": "joe@example.com"
-  }'
-
-# Step 6: Monitor Apigee instance status
-echo "${YELLOW}${BOLD}Step 6: Monitoring Apigee Instance Status${RESET}"
-export INSTANCE_NAME=eval-instance; export ENV_NAME=eval; export PREV_INSTANCE_STATE=; echo "waiting for runtime instance ${INSTANCE_NAME} to be active"; while : ; do export INSTANCE_STATE=$(curl -s -H "Authorization: Bearer $(gcloud auth print-access-token)" -X GET "https://apigee.googleapis.com/v1/organizations/${GOOGLE_CLOUD_PROJECT}/instances/${INSTANCE_NAME}" | jq "select(.state != null) | .state" --raw-output); [[ "${INSTANCE_STATE}" == "${PREV_INSTANCE_STATE}" ]] || (echo; echo "INSTANCE_STATE=${INSTANCE_STATE}"); export PREV_INSTANCE_STATE=${INSTANCE_STATE}; [[ "${INSTANCE_STATE}" != "ACTIVE" ]] || break; echo -n "."; sleep 5; done; echo; echo "instance created, waiting for environment ${ENV_NAME} to be attached to instance"; while : ; do export ATTACHMENT_DONE=$(curl -s -H "Authorization: Bearer $(gcloud auth print-access-token)" -X GET "https://apigee.googleapis.com/v1/organizations/${GOOGLE_CLOUD_PROJECT}/instances/${INSTANCE_NAME}/attachments" | jq "select(.attachments != null) | .attachments[] | select(.environment == \"${ENV_NAME}\") | .environment" --join-output); [[ "${ATTACHMENT_DONE}" != "${ENV_NAME}" ]] || break; echo -n "."; sleep 5; done; echo "***ORG IS READY TO USE***";
-
-echo
-
-echo "${YELLOW}${BOLD}Final Instructions${RESET}"
-echo
-echo -e "${BLUE}${BOLD}Go to this link to create an Apigee proxy: ${RESET}""https://console.cloud.google.com/apigee/proxy-create?project=$DEVSHELL_PROJECT_ID"
-echo
-echo -e "${YELLOW}${BOLD}HTTP URL: ${RESET}""https://translation.googleapis.com/language/translate/v2"
-echo
-echo -e "${CYAN}${BOLD}Copy this service account: ${RESET}""apigee-proxy@$DEVSHELL_PROJECT_ID.iam.gserviceaccount.com"
-echo
-
-# Function to display a random congratulatory message
-function random_congrats() {
-    MESSAGES=(
-        "${GREEN}Congratulations For Completing The Lab! Keep up the great work!${RESET}"
-        "${CYAN}Well done! Your hard work and effort have paid off!${RESET}"
-        "${YELLOW}Amazing job! You’ve successfully completed the lab!${RESET}"
-        "${BLUE}Outstanding! Your dedication has brought you success!${RESET}"
-        "${MAGENTA}Great work! You’re one step closer to mastering this!${RESET}"
-        "${RED}Fantastic effort! You’ve earned this achievement!${RESET}"
-        "${CYAN}Congratulations! Your persistence has paid off brilliantly!${RESET}"
-        "${GREEN}Bravo! You’ve completed the lab with flying colors!${RESET}"
-        "${YELLOW}Excellent job! Your commitment is inspiring!${RESET}"
-        "${BLUE}You did it! Keep striving for more successes like this!${RESET}"
-        "${MAGENTA}Kudos! Your hard work has turned into a great accomplishment!${RESET}"
-        "${RED}You’ve smashed it! Completing this lab shows your dedication!${RESET}"
-        "${CYAN}Impressive work! You’re making great strides!${RESET}"
-        "${GREEN}Well done! This is a big step towards mastering the topic!${RESET}"
-        "${YELLOW}You nailed it! Every step you took led you to success!${RESET}"
-        "${BLUE}Exceptional work! Keep this momentum going!${RESET}"
-        "${MAGENTA}Fantastic! You’ve achieved something great today!${RESET}"
-        "${RED}Incredible job! Your determination is truly inspiring!${RESET}"
-        "${CYAN}Well deserved! Your effort has truly paid off!${RESET}"
-        "${GREEN}You’ve got this! Every step was a success!${RESET}"
-        "${YELLOW}Nice work! Your focus and effort are shining through!${RESET}"
-        "${BLUE}Superb performance! You’re truly making progress!${RESET}"
-        "${MAGENTA}Top-notch! Your skill and dedication are paying off!${RESET}"
-        "${RED}Mission accomplished! This success is a reflection of your hard work!${RESET}"
-        "${CYAN}You crushed it! Keep pushing towards your goals!${RESET}"
-        "${GREEN}You did a great job! Stay motivated and keep learning!${RESET}"
-        "${YELLOW}Well executed! You’ve made excellent progress today!${RESET}"
-        "${BLUE}Remarkable! You’re on your way to becoming an expert!${RESET}"
-        "${MAGENTA}Keep it up! Your persistence is showing impressive results!${RESET}"
-        "${RED}This is just the beginning! Your hard work will take you far!${RESET}"
-        "${CYAN}Terrific work! Your efforts are paying off in a big way!${RESET}"
-        "${GREEN}You’ve made it! This achievement is a testament to your effort!${RESET}"
-        "${YELLOW}Excellent execution! You’re well on your way to mastering the subject!${RESET}"
-        "${BLUE}Wonderful job! Your hard work has definitely paid off!${RESET}"
-        "${MAGENTA}You’re amazing! Keep up the awesome work!${RESET}"
-        "${RED}What an achievement! Your perseverance is truly admirable!${RESET}"
-        "${CYAN}Incredible effort! This is a huge milestone for you!${RESET}"
-        "${GREEN}Awesome! You’ve done something incredible today!${RESET}"
-        "${YELLOW}Great job! Keep up the excellent work and aim higher!${RESET}"
-        "${BLUE}You’ve succeeded! Your dedication is your superpower!${RESET}"
-        "${MAGENTA}Congratulations! Your hard work has brought great results!${RESET}"
-        "${RED}Fantastic work! You’ve taken a huge leap forward today!${RESET}"
-        "${CYAN}You’re on fire! Keep up the great work!${RESET}"
-        "${GREEN}Well deserved! Your efforts have led to success!${RESET}"
-        "${YELLOW}Incredible! You’ve achieved something special!${RESET}"
-        "${BLUE}Outstanding performance! You’re truly excelling!${RESET}"
-        "${MAGENTA}Terrific achievement! Keep building on this success!${RESET}"
-        "${RED}Bravo! You’ve completed the lab with excellence!${RESET}"
-        "${CYAN}Superb job! You’ve shown remarkable focus and effort!${RESET}"
-        "${GREEN}Amazing work! You’re making impressive progress!${RESET}"
-        "${YELLOW}You nailed it again! Your consistency is paying off!${RESET}"
-        "${BLUE}Incredible dedication! Keep pushing forward!${RESET}"
-        "${MAGENTA}Excellent work! Your success today is well earned!${RESET}"
-        "${RED}You’ve made it! This is a well-deserved victory!${RESET}"
-        "${CYAN}Wonderful job! Your passion and hard work are shining through!${RESET}"
-        "${GREEN}You’ve done it! Keep up the hard work and success will follow!${RESET}"
-        "${YELLOW}Great execution! You’re truly mastering this!${RESET}"
-        "${BLUE}Impressive! This is just the beginning of your journey!${RESET}"
-        "${MAGENTA}You’ve achieved something great today! Keep it up!${RESET}"
-        "${RED}You’ve made remarkable progress! This is just the start!${RESET}"
-    )
-
-    RANDOM_INDEX=$((RANDOM % ${#MESSAGES[@]}))
-    echo -e "${BOLD}${MESSAGES[$RANDOM_INDEX]}"
+api() { # method path [data] [content-type]
+  local method="$1" path="$2" data="${3:-}" ct="${4:-application/json}"
+  local tok; tok=$(gcloud auth print-access-token)
+  if [ -n "$data" ]; then
+    curl -s -X "$method" -H "Authorization: Bearer $tok" -H "Content-Type: $ct" --data-binary "$data" "https://apigee.googleapis.com/v1$path"
+  else
+    curl -s -X "$method" -H "Authorization: Bearer $tok" "https://apigee.googleapis.com/v1$path"
+  fi
+}
+check_api() { # service
+  if gcloud services list --enabled --format="value(config.name)" 2>/dev/null | grep -qx "$1"; then
+    echo "API $1 already enabled"
+  else
+    echo "WARN: API $1 not listed enabled; trying enable (student may lack permission, will warn-continue)"
+    gcloud services enable "$1" 2>&1 | tail -2 || echo "WARN: enable $1 failed (permission?) - continuing, runtime calls will tell"
+  fi
 }
 
-# Display a random congratulatory message
-random_congrats
+# ---------- project (auto-detect, print) ----------
+PROJECT_ID=$(gcloud config get-value project 2>/dev/null)
+if [ -z "$PROJECT_ID" ] || [ "$PROJECT_ID" = "(unset)" ]; then
+  while :; do read -p "Project ID not auto-detected. Copy PROJECT_ID from lab panel: " PROJECT_ID
+    echo "$PROJECT_ID" | grep -Eq '^[a-z][a-z0-9-]{4,28}[a-z0-9]$' && break; echo "Invalid format, retry"; done
+fi
+export PROJECT_ID GOOGLE_CLOUD_PROJECT="$PROJECT_ID"
+echo "PROJECT_ID=$PROJECT_ID"
+PROJECT_NUMBER=$(gcloud projects describe "$PROJECT_ID" --format="value(projectNumber)")
+echo "PROJECT_NUMBER=$PROJECT_NUMBER"
 
-echo -e "\n"  # Adding one blank line
+# CLI capability check: gcloud apigee may be absent -> we use REST and say so
+if gcloud apigee --help >/dev/null 2>&1; then echo "gcloud apigee present; still using Apigee REST (route printed)"; else echo "gcloud apigee subcommands MISSING -> REST fallback: https://apigee.googleapis.com/v1"; fi
 
-cd
+for s in translate.googleapis.com apigee.googleapis.com logging.googleapis.com compute.googleapis.com; do check_api "$s"; done
 
-remove_files() {
-    # Loop through all files in the current directory
-    for file in *; do
-        # Check if the file name starts with "gsp", "arc", or "shell"
-        if [[ "$file" == gsp* || "$file" == arc* || "$file" == shell* ]]; then
-            # Check if it's a regular file (not a directory)
-            if [[ -f "$file" ]]; then
-                # Remove the file and echo the file name
-                rm "$file"
-                echo "File removed: $file"
-            fi
-        fi
-    done
+# ---------- Task 1a: service account + IAM ----------
+SA="apigee-proxy@${PROJECT_ID}.iam.gserviceaccount.com"
+echo "Validating pre-created service account $SA (runtime list)..."
+if gcloud iam service-accounts list --format="value(email)" | grep -qx "$SA"; then echo "SA exists"; else
+  echo "SA missing in runtime list; creating apigee-proxy (resume-safe)"
+  gcloud iam service-accounts create apigee-proxy --display-name="Apigee Proxy" || true
+fi
+gcloud projects add-iam-policy-binding "$PROJECT_ID" --member="serviceAccount:$SA" --role="roles/logging.logWriter" --condition=None >/dev/null && echo "logWriter granted (read-back next)"
+gcloud projects get-iam-policy "$PROJECT_ID" --format=json | python3 -c "import json,sys; p=json.load(sys.stdin); print('logWriter members:', [b['members'] for b in p.get('bindings',[]) if b['role']=='roles/logging.logWriter'])"
+gcloud iam service-accounts add-iam-policy-binding "$SA" --member="serviceAccount:service-${PROJECT_NUMBER}@gcp-sa-apigee.iam.gserviceaccount.com" --role="roles/iam.serviceAccountTokenCreator" >/dev/null && echo "Apigee Service Agent tokenCreator granted"
+
+# ---------- Task 1b: poll Apigee org/instance ACTIVE (runtime-validated names) ----------
+echo "Listing Apigee instances via REST (never trust guide example names)..."
+INST_JSON=$(api GET "/organizations/$PROJECT_ID/instances")
+echo "$INST_JSON" | python3 -c "import json,sys; d=json.load(sys.stdin); [print(' instance:',i.get('name'),i.get('state')) for i in d.get('instances',[])]" || { echo "ERROR: cannot list instances: $INST_JSON"; exit 1; }
+INSTANCE_NAME=$(echo "$INST_JSON" | python3 -c "
+import json,sys; d=json.load(sys.stdin); names=[i['name'] for i in d.get('instances',[])]
+print('eval-instance' if 'eval-instance' in names else (names[0] if names else ''))")
+[ -z "$INSTANCE_NAME" ] && { echo "ERROR: no Apigee instance provisioned yet for org $PROJECT_ID. Wait and rerun (resume-safe)."; exit 1; }
+echo "INSTANCE_NAME=$INSTANCE_NAME (from REST list)"
+START=$(date +%s); TIMEOUT=1800
+while :; do
+  STATE=$(api GET "/organizations/$PROJECT_ID/instances/$INSTANCE_NAME" | python3 -c "import json,sys; print(json.load(sys.stdin).get('state','UNKNOWN'))" 2>/dev/null || echo UNKNOWN)
+  ELAPSED=$(( $(date +%s)-START )); echo " instance state=$STATE elapsed=${ELAPSED}s"
+  [ "$STATE" = "ACTIVE" ] && break
+  [ "$ELAPSED" -ge "$TIMEOUT" ] && { echo "TIMEOUT waiting ACTIVE after ${TIMEOUT}s; diagnostics:"; api GET "/organizations/$PROJECT_ID/instances/$INSTANCE_NAME"; exit 1; }
+  sleep 15
+done
+ENVS=$(api GET "/organizations/$PROJECT_ID/environments" | python3 -c "import json,sys; print(' '.join(json.load(sys.stdin)))" 2>/dev/null)
+echo "Environments (REST): $ENVS"
+echo "$ENVS" | grep -qw eval || { echo "ERROR: eval environment not found in REST list"; exit 1; }
+ENV_NAME=eval
+START=$(date +%s)
+while :; do
+  ATT=$(api GET "/organizations/$PROJECT_ID/instances/$INSTANCE_NAME/attachments" | python3 -c "import json,sys; d=json.load(sys.stdin); print(' '.join(a.get('environment','') for a in d.get('attachments',[])))" 2>/dev/null)
+  ELAPSED=$(( $(date +%s)-START )); echo " attachments=[$ATT] elapsed=${ELAPSED}s"
+  echo "$ATT" | grep -qw "$ENV_NAME" && break
+  [ "$ELAPSED" -ge 900 ] && { echo "TIMEOUT env attachment"; exit 1; }
+  sleep 10
+done
+echo "***ORG IS READY TO USE***"
+
+# ---------- Build proxy bundle (Tasks 1-5 policies) ----------
+WORK=$(mktemp -d); echo "Bundle workdir: $WORK"
+mkdir -p "$WORK/apiproxy/proxies" "$WORK/apiproxy/targets" "$WORK/apiproxy/policies" "$WORK/apiproxy/resources/properties" "$WORK/apiproxy/resources/jsc"
+cat > "$WORK/apiproxy/translate-v1.xml" <<'XML'
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<APIProxy name="translate-v1"><Policies><Policy>AM-BuildTranslateRequest</Policy><Policy>AM-BuildTranslateResponse</Policy><Policy>AM-BuildLanguagesRequest</Policy><Policy>JS-BuildLanguagesResponse</Policy><Policy>VA-VerifyKey</Policy><Policy>Q-EnforceQuota</Policy><Policy>ML-LogTranslation</Policy><Policy>AM-BuildErrorResponse</Policy></Policies><ProxyEndpoints><ProxyEndpoint>default</ProxyEndpoint></ProxyEndpoints><Resources><Resource>properties://language.properties</Resource><Resource>jsc://JS-BuildLanguagesResponse.js</Resource></Resources><TargetEndpoints><TargetEndpoint>default</TargetEndpoint></TargetEndpoints></APIProxy>
+XML
+cat > "$WORK/apiproxy/proxies/default.xml" <<'XML'
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<ProxyEndpoint name="default">
+  <PreFlow name="PreFlow"><Request><Step><Name>VA-VerifyKey</Name></Step><Step><Name>Q-EnforceQuota</Name></Step></Request><Response/></PreFlow>
+  <Flows>
+    <Flow name="translate">
+      <Request><Step><Name>AM-BuildTranslateRequest</Name></Step></Request>
+      <Response><Step><Name>AM-BuildTranslateResponse</Name></Step><Step><Name>ML-LogTranslation</Name></Step></Response>
+      <Condition>(proxy.pathsuffix MatchesPath "/") and (request.verb = "POST")</Condition>
+    </Flow>
+    <Flow name="getLanguages">
+      <Request><Step><Name>AM-BuildLanguagesRequest</Name></Step></Request>
+      <Response><Step><Name>JS-BuildLanguagesResponse</Name></Step></Response>
+      <Condition>(proxy.pathsuffix MatchesPath "/languages")</Condition>
+    </Flow>
+  </Flows>
+  <PostFlow name="PostFlow"><Request/><Response/></PostFlow>
+  <HTTPProxyConnection><BasePath>/translate/v1</BasePath></HTTPProxyConnection>
+  <RouteRule name="default"><TargetEndpoint>default</TargetEndpoint></RouteRule>
+</ProxyEndpoint>
+XML
+cat > "$WORK/apiproxy/targets/default.xml" <<'XML'
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<TargetEndpoint name="default">
+  <FaultRules>
+    <FaultRule name="BuildErrorResponse">
+      <Step><Name>AM-BuildErrorResponse</Name></Step>
+      <Condition>(fault.name = "ErrorResponseCode")</Condition>
+    </FaultRule>
+  </FaultRules>
+  <PreFlow name="PreFlow"><Request/><Response/></PreFlow>
+  <Flows/>
+  <PostFlow name="PostFlow"><Request/><Response/></PostFlow>
+  <HTTPTargetConnection>
+    <URL>https://translation.googleapis.com/language/translate/v2</URL>
+    <Authentication><GoogleAccessToken><Scope>https://www.googleapis.com/auth/cloud-translation</Scope></GoogleAccessToken></Authentication>
+  </HTTPTargetConnection>
+</TargetEndpoint>
+XML
+printf 'output=es\ncaller=en\n' > "$WORK/apiproxy/resources/properties/language.properties"
+cat > "$WORK/apiproxy/resources/jsc/JS-BuildLanguagesResponse.js" <<'JS'
+var payload = context.getVariable('response.content');
+var payloadObj = JSON.parse(payload);
+var newPayload = JSON.stringify(payloadObj.data.languages);
+context.setVariable('response.content', newPayload);
+JS
+cat > "$WORK/apiproxy/policies/AM-BuildTranslateRequest.xml" <<'XML'
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<AssignMessage name="AM-BuildTranslateRequest">
+  <AssignVariable><Name>text</Name><Template>{jsonPath('$.text',request.content)}</Template></AssignVariable>
+  <AssignVariable><Name>language</Name><Template>{firstnonnull(request.queryparam.lang,propertyset.language.output)}</Template></AssignVariable>
+  <Set><Payload contentType="application/json">{"q":"{text}","target":"{language}"}</Payload></Set>
+  <AssignTo createNew="false" type="request"/>
+</AssignMessage>
+XML
+cat > "$WORK/apiproxy/policies/AM-BuildTranslateResponse.xml" <<'XML'
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<AssignMessage name="AM-BuildTranslateResponse">
+  <AssignVariable><Name>translated</Name><Template>{jsonPath('$.data.translations[0].translatedText',response.content)}</Template></AssignVariable>
+  <Set><Payload contentType="application/json">{"translated":"{translated}"}</Payload></Set>
+  <AssignTo createNew="true" type="response"/>
+</AssignMessage>
+XML
+cat > "$WORK/apiproxy/policies/AM-BuildLanguagesRequest.xml" <<'XML'
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<AssignMessage name="AM-BuildLanguagesRequest">
+  <Set>
+    <Verb>POST</Verb>
+    <Headers><Header name="Content-Type">application/json</Header></Headers>
+    <Payload contentType="application/json">{"target":"{propertyset.language.caller}"}</Payload>
+  </Set>
+  <AssignTo createNew="true" type="request"/>
+</AssignMessage>
+XML
+cat > "$WORK/apiproxy/policies/JS-BuildLanguagesResponse.xml" <<'XML'
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Javascript name="JS-BuildLanguagesResponse"><ResourceURL>jsc://JS-BuildLanguagesResponse.js</ResourceURL></Javascript>
+XML
+cat > "$WORK/apiproxy/policies/VA-VerifyKey.xml" <<'XML'
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<VerifyAPIKey name="VA-VerifyKey"><APIKey ref="request.header.Key"/></VerifyAPIKey>
+XML
+cat > "$WORK/apiproxy/policies/Q-EnforceQuota.xml" <<'XML'
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Quota name="Q-EnforceQuota" type="calendar">
+  <Identifier ref="verifyapikey.VA-VerifyKey.client_id"/>
+  <UseQuotaConfigInAPIProduct stepName="VA-VerifyKey"><DefaultConfig><Allow>5</Allow><Interval>1</Interval><TimeUnit>hour</TimeUnit></DefaultConfig></UseQuotaConfigInAPIProduct>
+  <Distributed>true</Distributed>
+  <Synchronous>true</Synchronous>
+  <StartTime>2026-01-01 00:00:00</StartTime>
+</Quota>
+XML
+cat > "$WORK/apiproxy/policies/ML-LogTranslation.xml" <<'XML'
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<MessageLogging name="ML-LogTranslation">
+  <CloudLogging>
+    <LogName>projects/{organization.name}/logs/translate</LogName>
+    <Message contentType="text/plain">{language}|{text}|{translated}</Message>
+  </CloudLogging>
+</MessageLogging>
+XML
+cat > "$WORK/apiproxy/policies/AM-BuildErrorResponse.xml" <<'XML'
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<AssignMessage name="AM-BuildErrorResponse">
+  <Set><Payload contentType="application/json">{ "error": "Invalid request. Verify the lang query parameter." }</Payload></Set>
+  <AssignTo createNew="true" type="response"/>
+</AssignMessage>
+XML
+
+# ---------- Resume check / import + deploy ----------
+NEED_POLICIES="AM-BuildTranslateRequest AM-BuildTranslateResponse AM-BuildLanguagesRequest JS-BuildLanguagesResponse VA-VerifyKey Q-EnforceQuota ML-LogTranslation AM-BuildErrorResponse"
+SKIP_DEPLOY=0
+LATEST=$(api GET "/organizations/$PROJECT_ID/apis/translate-v1" | python3 -c "import json,sys; d=json.load(sys.stdin); r=d.get('revision',[]); print(r[-1] if r else '')" 2>/dev/null)
+if [ -n "$LATEST" ]; then
+  HAVE=$(api GET "/organizations/$PROJECT_ID/apis/translate-v1/revisions/$LATEST/policies" | python3 -c "import json,sys; print(' '.join(json.load(sys.stdin)))" 2>/dev/null)
+  DEP=$(api GET "/organizations/$PROJECT_ID/environments/$ENV_NAME/apis/translate-v1/deployments" | python3 -c "import json,sys; d=json.load(sys.stdin); print(' '.join(x.get('revision','')+':'+x.get('state','') for x in d.get('deployments',[])))" 2>/dev/null)
+  echo "Existing revision=$LATEST policies=[$HAVE] deployments=[$DEP]"
+  OK=1; for p in $NEED_POLICIES; do echo "$HAVE" | grep -qw "$p" || OK=0; done
+  if [ "$OK" = 1 ] && echo "$DEP" | grep -q "$LATEST:READY"; then echo "RESUME: revision $LATEST already deployed READY with all policies; skipping import/deploy"; SKIP_DEPLOY=1; REV=$LATEST; fi
+fi
+if [ "$SKIP_DEPLOY" = 0 ]; then
+  (cd "$WORK" && zip -qr bundle.zip apiproxy)
+  echo "Importing translate-v1 bundle via REST..."
+  IMP=$(curl -s -X POST -H "Authorization: Bearer $(gcloud auth print-access-token)" -H "Content-Type: application/zip" --data-binary @"$WORK/bundle.zip" "https://apigee.googleapis.com/v1/organizations/$PROJECT_ID/apis?action=import&name=translate-v1")
+  REV=$(echo "$IMP" | python3 -c "import json,sys; print(json.load(sys.stdin).get('revision',''))" 2>/dev/null)
+  [ -z "$REV" ] && { echo "IMPORT FAILED: $IMP"; exit 1; }
+  echo "Imported revision=$REV"
+  echo "Deploying to $ENV_NAME with service account $SA ..."
+  DEPOUT=$(api POST "/organizations/$PROJECT_ID/environments/$ENV_NAME/apis/translate-v1/revisions/$REV/deployments?override=true" "{\"serviceAccount\":\"$SA\"}")
+  echo "$DEPOUT" | head -c 500; echo
+  START=$(date +%s)
+  while :; do
+    ST=$(api GET "/organizations/$PROJECT_ID/environments/$ENV_NAME/apis/translate-v1/revisions/$REV/deployments" | python3 -c "import json,sys; d=json.load(sys.stdin); print(' '.join(x.get('state','') for x in d.get('deployments',[])))" 2>/dev/null)
+    ELAPSED=$(( $(date +%s)-START )); echo " deployment state=[$ST] elapsed=${ELAPSED}s"
+    echo "$ST" | grep -qw READY && break
+    [ "$ELAPSED" -ge 600 ] && { echo "TIMEOUT deployment; diagnostics:"; api GET "/organizations/$PROJECT_ID/environments/$ENV_NAME/apis/translate-v1/revisions/$REV/deployments"; exit 1; }
+    sleep 10
+  done
+fi
+
+# ---------- Task 3: product / developer / app ----------
+PROD_JSON='{"name":"translate-product","displayName":"translate-product","approvalType":"auto","attributes":[{"name":"access","value":"public"}],"environments":["eval"],"operationGroup":{"operationConfigType":"proxy","operationConfigs":[{"apiSource":"translate-v1","operations":[{"resource":"/","methods":["GET","POST"],"quota":{"limit":"10","interval":"1","timeUnit":"minute"}}],"quota":{"limit":"10","interval":"1","timeUnit":"minute"}}]},"quotaCounterScope":"PROXY"}'
+if api GET "/organizations/$PROJECT_ID/apiproducts/translate-product" | grep -q '"name": "translate-product"'; then
+  echo "translate-product exists; updating"; api PUT "/organizations/$PROJECT_ID/apiproducts/translate-product" "$PROD_JSON" >/dev/null
+else
+  api POST "/organizations/$PROJECT_ID/apiproducts" "$PROD_JSON" >/dev/null && echo "translate-product created"
+fi
+api GET "/organizations/$PROJECT_ID/apiproducts/translate-product" | python3 -c "import json,sys; d=json.load(sys.stdin); print('product read-back:', d.get('name'), d.get('environments'), d.get('operationGroup'))"
+DEV_JSON='{"email":"joe@example.com","firstName":"Joe","lastName":"Example","userName":"joeexample"}'
+api POST "/organizations/$PROJECT_ID/developers" "$DEV_JSON" | grep -qi "already exists\|joe@example.com" && echo "developer joe@example.com ready"
+APP_JSON='{"name":"translate-app","apiProducts":["translate-product"]}'
+APPOUT=$(api POST "/organizations/$PROJECT_ID/developers/joe@example.com/apps" "$APP_JSON")
+KEY=$(api GET "/organizations/$PROJECT_ID/developers/joe@example.com/apps/translate-app" | python3 -c "
+import json,sys; d=json.load(sys.stdin)
+for c in d.get('credentials',[]):
+    if 'translate-product' in [p.get('apiproduct') for p in c.get('apiProducts',[])]: print(c['consumerKey']); break
+else:
+    print(d.get('credentials',[{}])[0].get('consumerKey',''))" 2>/dev/null)
+[ -z "$KEY" ] && { echo "ERROR: no API key for translate-app. App response: $APPOUT"; exit 1; }
+echo "KEY=$KEY  (copy this; panel value for tests)"
+
+# ---------- Test via apigeex-test-vm (runtime zone) ----------
+TEST_ZONE=$(gcloud compute instances list --filter="name=('apigeex-test-vm')" --format="value(zone)")
+[ -z "$TEST_ZONE" ] && { echo "ERROR: apigeex-test-vm not found in runtime instance list"; gcloud compute instances list; exit 1; }
+echo "TEST_VM_ZONE=$TEST_ZONE"
+vm_curl() { # $1 = remote curl args string
+  gcloud compute ssh apigeex-test-vm --zone="$TEST_ZONE" --tunnel-through-iap --force-key-file-overwrite --command="curl -s -k -w '\nHTTP:%{http_code}' $1" 2>/dev/null
 }
-
-remove_files
+echo "Polling real route POST /translate/v1?lang=de with valid Key (bounded 10m; 502=retry, 401/403=key/IAM, app404=serving wrong path)..."
+START=$(date +%s)
+while :; do
+  OUT=$(vm_curl "-X POST 'https://eval.example.com/translate/v1?lang=de' -H 'Content-Type: application/json' -H 'Key: $KEY' -d '{\"text\":\"Hello world!\"}'")
+  CODE=$(echo "$OUT" | sed -n 's/.*HTTP://p' | tail -1); BODY=$(echo "$OUT" | sed '$d')
+  CLS=$(classify_http "${CODE:-000}" "$BODY"); ELAPSED=$(( $(date +%s)-START ))
+  echo " code=${CODE:-000} class=$CLS elapsed=${ELAPSED}s body=$(echo "$BODY"|head -c 160)"
+  [ "$CLS" = PASS ] && break
+  if [ "$CLS" = IAM ]; then echo "DIAGNOSTIC: 401/403 = API key/IAM block, not app down. Check KEY/product association above."; fi
+  [ "$ELAPSED" -ge 600 ] && { echo "TIMEOUT readiness. Last body: $BODY"; echo "Deployments:"; api GET "/organizations/$PROJECT_ID/environments/$ENV_NAME/apis/translate-v1/deployments"; exit 1; }
+  sleep 15
+done
+echo "--- Negative/positive checks ---"
+echo "No key (expect 401):"; vm_curl "-X POST 'https://eval.example.com/translate/v1?lang=de' -H 'Content-Type: application/json' -d '{\"text\":\"Hello world!\"}'" | tail -3
+echo "Languages (expect JSON array):"; vm_curl "-X GET 'https://eval.example.com/translate/v1/languages' -H 'Key: $KEY'" | head -c 400; echo
+echo "Default lang es:"; vm_curl "-X POST 'https://eval.example.com/translate/v1' -H 'Content-Type: application/json' -H 'Key: $KEY' -d '{\"text\":\"Hello world!\"}'" | tail -3
+echo "Invalid lang (expect rewritten error):"; vm_curl "-X POST 'https://eval.example.com/translate/v1?lang=invalid' -H 'Content-Type: application/json' -H 'Key: $KEY' -d '{\"text\":\"Hello world!\"}'" | tail -3
+echo "Log check (delay possible): gcloud logging read 'logName : \"translate\"' --limit=5"
+gcloud logging read 'logName : "translate"' --limit=5 --format="value(textPayload)" 2>/dev/null | head -5 || echo "WARN: log not visible yet (short delay); rerun logging read in a minute"
+echo "=== DONE marker=$MARKER revision=$REV KEY=$KEY ==="
+echo "Now click Check my progress for Tasks 1-5."
