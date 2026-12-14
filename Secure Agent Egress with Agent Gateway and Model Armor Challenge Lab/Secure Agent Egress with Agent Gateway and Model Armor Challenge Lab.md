@@ -6,10 +6,10 @@
 
 ## Run commands
 
-Run in Cloud Shell inside the lab session. Fetch by exact commit and grep the marker before running (the commit below is filled in after push; until then use the raw URL from the push report):
+Run in Cloud Shell inside the lab session. Fetch by exact commit and grep the marker before running:
 
 ```bash
-curl -sL "https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/<COMMIT>/Secure%20Agent%20Egress%20with%20Agent%20Gateway%20and%20Model%20Armor%20Challenge%20Lab/gsp542.sh" -o gsp542.sh
+curl -sL "https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/53e68f853a80b2fe5c48dc7f7ac7ab8adf76b522/Secure%20Agent%20Egress%20with%20Agent%20Gateway%20and%20Model%20Armor%20Challenge%20Lab/gsp542.sh" -o gsp542.sh
 grep -n "gsp542 fix1-2026-12-14" gsp542.sh
 bash gsp542.sh
 ```
