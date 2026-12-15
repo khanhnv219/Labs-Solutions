@@ -1,6 +1,15 @@
 #!/bin/bash
 # ARC109 Deploy and Secure Serverless APIs with API Gateway: Challenge Lab
-# arc109 fix4-2026-12-15
+# arc109 fix5-2026-12-15
+# fix5: REST config payload uses the v1 field names openapiDocuments and
+#       gatewayConfig.backendConfig.googleServiceAccount (fix4 sent
+#       openApiDocuments + top-level backendConfig and got HTTP 400 live);
+#       every REST create now fails fast on an "error" response with the
+#       real body printed instead of polling a resource that was never
+#       created; operation names are parsed in full
+#       (projects/.../operations/...) and polled, with operation errors
+#       treated as failures; config existence is verified before the
+#       gateway create.
 # fix4: invoke_function_direct no longer runs inside $(...) - a function
 #       called in command substitution runs in a subshell, so DIRECT_CODE
 #       set inside it never reached the caller and set -u killed fix3 at
@@ -24,7 +33,7 @@
 # Resume-safe: reruns detect finished tasks and skip them.
 
 set -u
-MARKER="arc109 fix4-2026-12-15"
+MARKER="arc109 fix5-2026-12-15"
 echo "=== $MARKER ==="
 
 FUNCTION_NAME="gcfunction"
@@ -486,16 +495,46 @@ create_api_gateway_cli() {
   fi
 }
 
-rest_poll_operation() { # operation name, bounded 20 min
-  local op="$1" waited=0 done_flag=""
+rest_poll_operation() { # full operation resource name, bounded 20 min
+  local op="$1" waited=0 resp=""
   while [ "$waited" -lt 1200 ]; do
-    done_flag="$(curl -s -m 30 -H "Authorization: Bearer $(gcloud auth print-access-token 2>/dev/null)" "https://apigateway.googleapis.com/v1/$op" 2>/dev/null | grep -o '"done": *true' | head -1)"
-    echo "Operation $op done=${done_flag:-false} (waited ${waited}s)"
-    if [ -n "$done_flag" ]; then return 0; fi
+    resp="$(curl -s -m 30 -H "Authorization: Bearer $(gcloud auth print-access-token 2>/dev/null)" "https://apigateway.googleapis.com/v1/$op" 2>/dev/null)"
+    if echo "$resp" | grep -q '"done": *true'; then
+      if echo "$resp" | grep -q '"error"'; then
+        echo "ERROR: operation $op finished with an error: $(echo "$resp" | head -c 600)"
+        return 1
+      fi
+      echo "Operation $op done=true (waited ${waited}s)"
+      return 0
+    fi
+    echo "Operation $op done=false (waited ${waited}s)"
     sleep 30; waited=$((waited+30))
   done
   echo "ERROR: operation $op did not finish within 1200s."
   return 1
+}
+
+# fix5: a REST create that returns an "error" object must fail fast with the
+# real response printed, never fall through to polling a resource that was
+# never created (live failure 15 Dec 2026: config create 400'd on wrong
+# JSON field names, then the script polled a nonexistent gateway for 20 min).
+rest_create_or_fail() { # label, response; polls the returned operation
+  local label="$1" resp="$2"
+  if echo "$resp" | grep -qiE 'ALREADY_EXISTS|already exists'; then
+    echo "$label: ALREADY_EXISTS (REST) - treating as resume success. Response: $(echo "$resp" | head -c 300)"
+    return 0
+  fi
+  if echo "$resp" | grep -q '"error"'; then
+    echo "ERROR: $label create failed (REST). Response: $(echo "$resp" | head -c 800)"
+    return 1
+  fi
+  local op; op="$(echo "$resp" | grep -o '"name": *"projects/[^"]*/operations/[^"]*"' | head -1 | sed 's/.*: *"//;s/"//')"
+  if [ -n "$op" ]; then
+    rest_poll_operation "$op" || return 1
+  else
+    echo "$label create response (no operation name found): $(echo "$resp" | head -c 300)"
+  fi
+  return 0
 }
 
 create_api_gateway_rest() {
@@ -507,27 +546,24 @@ create_api_gateway_rest() {
     echo "Creating API $API_ID via REST"
     local resp; resp="$(curl -s -m 60 -X POST -H "Authorization: Bearer $token" -H 'Content-Type: application/json' \
       "$base?apiId=$API_ID" -d "{\"displayName\":\"$DISPLAY_NAME\"}")"
-    if echo "$resp" | grep -qiE 'ALREADY_EXISTS|already exists'; then
-      echo "API $API_ID: ALREADY_EXISTS (REST) - treating as resume success. Response: $(echo "$resp" | head -c 300)"
-    else
-      local op; op="$(echo "$resp" | grep -o '"name": *"operations/[^"]*"' | head -1 | sed 's/.*: *"//;s/"//')"
-      [ -n "$op" ] && rest_poll_operation "$op" || echo "REST create API response: $(echo "$resp" | head -c 300)"
-    fi
+    rest_create_or_fail "API $API_ID" "$resp" || return 1
   fi
   if curl -s -m 30 -H "Authorization: Bearer $token" "$base/$API_ID/configs/$CONFIG_ID" | grep -q '"name"'; then
     echo "RESUME: API config $CONFIG_ID already exists (REST). Skipping config create."
   else
     echo "Creating API config $CONFIG_ID via REST"
     local b64; b64="$(base64 -w0 openapispec.yaml)"
+    # fix5: REST field names per the v1 reference are openapiDocuments
+    # (lowercase "api") and gatewayConfig.backendConfig.googleServiceAccount;
+    # openApiDocuments / top-level backendConfig are rejected with 400.
     local resp; resp="$(curl -s -m 60 -X POST -H "Authorization: Bearer $token" -H 'Content-Type: application/json' \
       "$base/$API_ID/configs?apiConfigId=$CONFIG_ID" \
-      -d "{\"displayName\":\"$DISPLAY_NAME\",\"openApiDocuments\":[{\"document\":{\"path\":\"openapispec.yaml\",\"contents\":\"$b64\"}}],\"backendConfig\":{\"googleServiceAccount\":\"$BACKEND_SA\"}}")"
-    if echo "$resp" | grep -qiE 'ALREADY_EXISTS|already exists'; then
-      echo "API config $CONFIG_ID: ALREADY_EXISTS (REST) - treating as resume success. Response: $(echo "$resp" | head -c 300)"
-    else
-      local op; op="$(echo "$resp" | grep -o '"name": *"operations/[^"]*"' | head -1 | sed 's/.*: *"//;s/"//')"
-      [ -n "$op" ] && rest_poll_operation "$op" || echo "REST create config response: $(echo "$resp" | head -c 300)"
-    fi
+      -d "{\"displayName\":\"$DISPLAY_NAME\",\"openapiDocuments\":[{\"document\":{\"path\":\"openapispec.yaml\",\"contents\":\"$b64\"}}],\"gatewayConfig\":{\"backendConfig\":{\"googleServiceAccount\":\"$BACKEND_SA\"}}}")"
+    rest_create_or_fail "API config $CONFIG_ID" "$resp" || return 1
+  fi
+  if ! curl -s -m 30 -H "Authorization: Bearer $token" "$base/$API_ID/configs/$CONFIG_ID" | grep -q '"name"'; then
+    echo "ERROR: API config $CONFIG_ID still not visible after create; refusing to create a gateway against a missing config."
+    return 1
   fi
   local st; st="$(gateway_state)"
   if [ -n "$st" ]; then
@@ -537,12 +573,7 @@ create_api_gateway_rest() {
     local resp; resp="$(curl -s -m 60 -X POST -H "Authorization: Bearer $token" -H 'Content-Type: application/json' \
       "https://apigateway.googleapis.com/v1/projects/$PROJECT_ID/locations/$REGION/gateways?gatewayId=$GATEWAY_ID" \
       -d "{\"displayName\":\"$DISPLAY_NAME\",\"apiConfig\":\"projects/$PROJECT_ID/locations/global/apis/$API_ID/configs/$CONFIG_ID\"}")"
-    if echo "$resp" | grep -qiE 'ALREADY_EXISTS|already exists'; then
-      echo "Gateway $GATEWAY_ID: ALREADY_EXISTS (REST) - treating as resume success. Response: $(echo "$resp" | head -c 300)"
-    else
-      local op; op="$(echo "$resp" | grep -o '"name": *"operations/[^"]*"' | head -1 | sed 's/.*: *"//;s/"//')"
-      [ -n "$op" ] && rest_poll_operation "$op" || echo "REST create gateway response: $(echo "$resp" | head -c 300)"
-    fi
+    rest_create_or_fail "Gateway $GATEWAY_ID" "$resp" || return 1
   fi
 }
 
