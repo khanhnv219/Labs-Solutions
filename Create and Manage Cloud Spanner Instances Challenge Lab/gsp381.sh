@@ -1,6 +1,11 @@
 #!/bin/bash
 # GSP381 Create and Manage Cloud Spanner Instances: Challenge Lab
-# Marker: fix1-2026-12-14
+# Marker: fix2-2026-12-14
+# fix2: runtime-detect the databases --instance/--instances flag spelling
+#       from --help (plural checked first, GSP380 lesson); ALREADY_EXISTS on
+#       any create/DDL is a resume success, never a die; instances create
+#       falls back to --processing-units=1000 when --nodes is absent;
+#       REST helper treats HTTP 409 / DDL already-exists as resume.
 # Tasks: 1 instance, 2 database, 3 tables, 4 simple datasets,
 #        5 Customer 500 rows (official gs://spls/gsp381 file, loaded with
 #          idempotent INSERT OR UPDATE batches - lab text allows insert
@@ -9,7 +14,9 @@
 # and reused; rerunning never deletes or recreates a healthy resource.
 set -uo pipefail
 
-MARKER="fix1-2026-12-14"
+MARKER="fix2-2026-12-14"
+INST_FLAG="instance"   # runtime-detected: "instance" or "instances" (fix2)
+NODE_FLAG="--nodes=1"  # runtime-detected (fix2)
 INSTANCE="banking-ops-instance"
 DATABASE="banking-ops-db"
 CSV_GS="gs://spls/gsp381/Customer_List_500.csv"
@@ -45,6 +52,65 @@ poll_ready() { # label timeout_s interval_s getter_fn accept_regex diag_fn
   done
 }
 
+# ---------- fix2: flag-spelling detection + ALREADY_EXISTS tolerance ----------
+# Mock-testable: source this file, point GCLOUD_BIN at a fake gcloud whose
+# --help output you control, call detect_inst_flag / create_or_exists.
+GCLOUD_BIN="${GCLOUD_BIN:-gcloud}"
+detect_inst_flag() { # sets INST_FLAG from databases describe --help
+  local help_out
+  help_out="$("$GCLOUD_BIN" spanner databases describe --help 2>&1 || true)"
+  # Plural first: "--instance" is a prefix of "--instances", so a naive
+  # substring check for the singular matches the plural too (GSP380 lesson).
+  if grep -qE -- '--instances([=[:space:]]|$)' <<<"$help_out"; then
+    INST_FLAG="instances"
+  elif grep -qE -- '--instance([=[:space:]]|$)' <<<"$help_out"; then
+    INST_FLAG="instance"
+  else
+    warn "databases describe --help shows neither --instance nor --instances; keeping --$INST_FLAG and relying on the unrecognized-arguments retry."
+  fi
+  log "Flag detection: spanner databases commands use --$INST_FLAG (from --help)."
+}
+detect_node_flag() { # sets NODE_FLAG from instances create --help
+  local help_out
+  help_out="$("$GCLOUD_BIN" spanner instances create --help 2>&1 || true)"
+  if grep -qE -- '--nodes([=[:space:]]|$)' <<<"$help_out"; then
+    NODE_FLAG="--nodes=1"
+  elif grep -qE -- '--processing-units([=[:space:]]|$)' <<<"$help_out"; then
+    NODE_FLAG="--processing-units=1000"
+  fi
+  log "Flag detection: instances create uses $NODE_FLAG (from --help)."
+}
+create_or_exists() { # label command... ; ALREADY_EXISTS = resume success
+  local label="$1"; shift
+  local out rc
+  out="$("$@" 2>&1)"; rc=$?
+  if (( rc == 0 )); then
+    [[ -n "$out" ]] && echo "$out"
+    return 0
+  fi
+  echo "$out" >&2
+  if grep -qiE 'ALREADY_EXISTS|already exists' <<<"$out"; then
+    log "$label: ALREADY_EXISTS - treating as resume success, continuing."
+    return 0
+  fi
+  if grep -qiE 'unrecognized arguments|no such option|unknown flag' <<<"$out" && [[ "$INST_FLAG" == "instance" ]]; then
+    warn "$label: flag rejected (see stderr above). Retrying once immediately with --instances..."
+    INST_FLAG="instances"
+    # Rebuild the command with the flipped flag spelling.
+    local -a cmd=("$@") i
+    for i in "${!cmd[@]}"; do
+      [[ "${cmd[$i]}" == --instance=* ]] && cmd[$i]="--instances=${cmd[$i]#--instance=}"
+    done
+    out="$("${cmd[@]}" 2>&1)"; rc=$?
+    [[ -n "$out" ]] && echo "$out" >&2
+    if (( rc == 0 )) || grep -qiE 'ALREADY_EXISTS|already exists' <<<"$out"; then
+      log "$label: succeeded with --instances (flag spelling flipped at runtime)."
+      return 0
+    fi
+  fi
+  return 1
+}
+
 # ---------- REST fallback helper (written at runtime, used only if the
 # installed gcloud lacks a Spanner subcommand; route is printed) ----------
 write_rest_helper() {
@@ -62,7 +128,14 @@ def req(method, url, body=None):
         with urllib.request.urlopen(r) as resp:
             return json.loads(resp.read() or b"{}")
     except urllib.error.HTTPError as e:
-        print("REST %s %s -> HTTP %s: %s" % (method, url, e.code, e.read().decode()[:2000]), file=sys.stderr); sys.exit(1)
+        body = e.read().decode()[:2000]
+        print("REST %s %s -> HTTP %s: %s" % (method, url, e.code, body), file=sys.stderr)
+        # fix2: ALREADY_EXISTS (409, or DDL 400 "already exists") is a resume
+        # success for creates/DDL, not a failure.
+        if e.code == 409 or "ALREADY_EXISTS" in body or "already exists" in body.lower():
+            print("REST: ALREADY_EXISTS - treating as resume success.", file=sys.stderr)
+            return {"_already_exists": True}
+        sys.exit(1)
 def wait_op(name, timeout=900):
     start = time.time()
     while time.time() - start < timeout:
@@ -89,14 +162,14 @@ elif action == "create-instance":
     op = req("POST", BASE + "/projects/%s/instances" % PROJECT,
         {"instanceId": INSTANCE, "instance": {"config": "projects/%s/instanceConfigs/regional-%s" % (PROJECT, region),
          "displayName": "Banking Operations", "nodeCount": 1}})
-    wait_op(op["name"])
+    if not op.get("_already_exists"): wait_op(op["name"])
 elif action == "create-database":
     op = req("POST", BASE + "/" + inst_path() + "/databases",
         {"createStatement": "CREATE DATABASE `%s`" % DATABASE})
-    wait_op(op["name"])
+    if not op.get("_already_exists"): wait_op(op["name"])
 elif action == "ddl":
     op = req("PATCH", BASE + "/" + db_path() + ":updateDatabaseDdl", {"statements": [sys.argv[5]]})
-    wait_op(op["name"])
+    if not op.get("_already_exists"): wait_op(op["name"])
 elif action == "commit-fixed":
     muts = [
       {"insertOrUpdate": {"table": "Portfolio", "columns": ["PortfolioId","Name","ShortName","PortfolioInfo"], "values": [["1","Banking","Bnkg","All Banking Business"],["2","Asset Growth","AsstGrwth","All Asset Focused Products"],["3","Insurance","Insurance","All Insurance Focused Products"]]}},
@@ -119,12 +192,14 @@ rest() { python3 /tmp/gsp381_rest.py "$1" "$PROJECT_ID" "$INSTANCE" "$DATABASE" 
 
 # ---------- state getters / diagnostics ----------
 get_instance_state() {
-  if (( USE_REST_ADMIN )); then rest get-instance-state; return; fi
-  gcloud spanner instances describe "$INSTANCE" --project="$PROJECT_ID" --format='value(state)' 2>/dev/null
+  # Normalize to uppercase before comparing (GSP380 fix4 lesson: state
+  # strings can arrive human-cased like "Done" vs enum "JOB_STATE_DONE").
+  if (( USE_REST_ADMIN )); then rest get-instance-state | tr '[:lower:]' '[:upper:]'; return; fi
+  gcloud spanner instances describe "$INSTANCE" --project="$PROJECT_ID" --format='value(state)' 2>/dev/null | tr '[:lower:]' '[:upper:]'
 }
 get_database_state() {
-  if (( USE_REST_ADMIN )); then rest get-database-state; return; fi
-  gcloud spanner databases describe "$DATABASE" --instance="$INSTANCE" --project="$PROJECT_ID" --format='value(state)' 2>/dev/null
+  if (( USE_REST_ADMIN )); then rest get-database-state | tr '[:lower:]' '[:upper:]'; return; fi
+  gcloud spanner databases describe "$DATABASE" --${INST_FLAG}="$INSTANCE" --project="$PROJECT_ID" --format='value(state)' 2>/dev/null | tr '[:lower:]' '[:upper:]'
 }
 diag_instance() {
   echo "--- instance describe ---"; gcloud spanner instances describe "$INSTANCE" --project="$PROJECT_ID" 2>&1 || true
@@ -132,15 +207,15 @@ diag_instance() {
   echo "REST fallback: GET https://spanner.googleapis.com/v1/projects/$PROJECT_ID/instances/$INSTANCE"
 }
 diag_database() {
-  echo "--- database describe ---"; gcloud spanner databases describe "$DATABASE" --instance="$INSTANCE" --project="$PROJECT_ID" 2>&1 || true
-  echo "--- databases list ---"; gcloud spanner databases list --instance="$INSTANCE" --project="$PROJECT_ID" 2>&1 || true
+  echo "--- database describe ---"; gcloud spanner databases describe "$DATABASE" --${INST_FLAG}="$INSTANCE" --project="$PROJECT_ID" 2>&1 || true
+  echo "--- databases list ---"; gcloud spanner databases list --${INST_FLAG}="$INSTANCE" --project="$PROJECT_ID" 2>&1 || true
   echo "REST fallback: GET https://spanner.googleapis.com/v1/projects/$PROJECT_ID/instances/$INSTANCE/databases/$DATABASE"
 }
 
 # ---------- SQL helpers ----------
 sql_query() { # $1 = SQL, prints raw output; non-zero on failure
   if (( USE_REST_DML )); then rest query "$1" 2>&1; return; fi
-  gcloud spanner databases execute-sql "$DATABASE" --instance="$INSTANCE" --project="$PROJECT_ID" --sql="$1" 2>&1
+  gcloud spanner databases execute-sql "$DATABASE" --${INST_FLAG}="$INSTANCE" --project="$PROJECT_ID" --sql="$1" 2>&1
 }
 get_count() { # $1 = table or full SELECT COUNT(*) query
   local q out
@@ -150,14 +225,21 @@ get_count() { # $1 = table or full SELECT COUNT(*) query
 }
 table_exists()  { [[ "$(get_count "SELECT COUNT(*) AS cnt FROM INFORMATION_SCHEMA.TABLES WHERE LOWER(table_name) = LOWER('$1')")" =~ ^[1-9] ]]; }
 column_exists() { [[ "$(get_count "SELECT COUNT(*) AS cnt FROM INFORMATION_SCHEMA.COLUMNS WHERE LOWER(table_name) = LOWER('$1') AND LOWER(column_name) = LOWER('$2')")" =~ ^[1-9] ]]; }
-run_ddl() { # $1 = DDL statement
+run_ddl() { # $1 = DDL statement; "already exists" = resume success (fix2)
   log "DDL: $1"
   if (( USE_REST_ADMIN )); then rest ddl "$1" || die "REST DDL failed: $1"; return; fi
-  gcloud spanner databases ddl update "$DATABASE" --instance="$INSTANCE" --project="$PROJECT_ID" --ddl="$1" \
-    || die "DDL failed: $1 (see output above; rerun is resume-safe)"
+  local out rc
+  out="$(gcloud spanner databases ddl update "$DATABASE" --${INST_FLAG}="$INSTANCE" --project="$PROJECT_ID" --ddl="$1" 2>&1)"; rc=$?
+  [[ -n "$out" ]] && echo "$out" >&2
+  if (( rc == 0 )); then return 0; fi
+  if grep -qiE 'already exists|ALREADY_EXISTS' <<<"$out"; then
+    log "DDL target already exists - treating as resume success: $1"
+    return 0
+  fi
+  die "DDL failed: $1 (see output above; rerun is resume-safe)"
 }
 run_dml() { # $1 = DML statement (CLI route)
-  gcloud spanner databases execute-sql "$DATABASE" --instance="$INSTANCE" --project="$PROJECT_ID" --sql="$1" \
+  gcloud spanner databases execute-sql "$DATABASE" --${INST_FLAG}="$INSTANCE" --project="$PROJECT_ID" --sql="$1" \
     || die "DML failed (see output above; rerun is resume-safe): ${1:0:120}..."
 }
 
@@ -207,6 +289,10 @@ main() {
     log "Route: gcloud CLI for all steps (REST fallback available at https://spanner.googleapis.com/v1 if a call fails)."
   fi
 
+  # fix2: detect flag spellings from the installed gcloud's --help before use.
+  detect_inst_flag
+  detect_node_flag
+
   check_api spanner.googleapis.com
   check_api storage.googleapis.com
 
@@ -242,7 +328,7 @@ main() {
     if (( USE_REST_ADMIN )); then
       rest create-instance "$REGION" || die "REST create-instance failed."
     else
-      gcloud spanner instances create "$INSTANCE" --config="regional-$REGION" --description="Banking Operations" --nodes=1 --project="$PROJECT_ID" \
+      create_or_exists "instance $INSTANCE" gcloud spanner instances create "$INSTANCE" --config="regional-$REGION" --description="Banking Operations" "$NODE_FLAG" --project="$PROJECT_ID" \
         || die "Instance create failed (see output above). REST fallback: POST https://spanner.googleapis.com/v1/projects/$PROJECT_ID/instances"
     fi
   fi
@@ -252,7 +338,7 @@ main() {
 
   # ---- Task 2: database ----
   log "Task 2: listing databases in $INSTANCE..."
-  gcloud spanner databases list --instance="$INSTANCE" --project="$PROJECT_ID" 2>&1 || true
+  gcloud spanner databases list --${INST_FLAG}="$INSTANCE" --project="$PROJECT_ID" 2>&1 || true
   if [[ -n "$(get_database_state)" ]]; then
     log "Database $DATABASE already exists - resuming, skipping create."
   else
@@ -260,7 +346,7 @@ main() {
     if (( USE_REST_ADMIN )); then
       rest create-database || die "REST create-database failed."
     else
-      gcloud spanner databases create "$DATABASE" --instance="$INSTANCE" --project="$PROJECT_ID" \
+      create_or_exists "database $DATABASE" gcloud spanner databases create "$DATABASE" --${INST_FLAG}="$INSTANCE" --project="$PROJECT_ID" \
         || die "Database create failed (see output above)."
     fi
   fi
