@@ -1,6 +1,6 @@
 #!/bin/bash
 # ARC110 - Create a Streaming Data Lake on Cloud Storage: Challenge Lab
-# Version marker: fix1-2026-12-14
+# Version marker: fix2-2026-12-14
 #
 # Flow (per lab text, Manual Last Updated May 18, 2026; Lab Last Tested April 15, 2026):
 #   Task 1: create a Pub/Sub topic (name is randomised per lab instance -> prompted).
@@ -30,16 +30,84 @@
 # RUNNING and the scheduler job enabled so Task 4's check can pass.
 #
 # Sink is Cloud Storage (data lake), NOT BigQuery.
+#
+# fix2 (B3 audit, GSP380 lessons): Dataflow job states are normalised
+# (trim/uppercase/strip JOB_STATE_) before every comparison, with
+# STOPPED/DRAINED/DONE terminal in both polls; ALREADY_EXISTS on topic/
+# bucket/app/scheduler create is a resume success (REST 409 likewise,
+# real stderr printed); the Dataflow region-flag spelling is detected
+# from --help (plural first) with an immediate flip retry; existing-job
+# detection scans every job with the lab name and picks an active one
+# (so the Dataflow API is never bounced under a running job); the
+# submitter poll and both bounded polls print elapsed progress.
 
 set -uo pipefail
 
-MARKER="fix1-2026-12-14"
+MARKER="fix2-2026-12-14"
 echo "=== ARC110 arc110.sh ${MARKER} ==="
 
 # ---------------------------------------------------------------- helpers ---
 die() { echo "ERROR: $*" >&2; exit 1; }
 warn() { echo "WARNING: $*" >&2; }
 step() { echo; echo "--- $* ---"; }
+
+# === B3 helpers begin (mock-testable: extract this block and source it) ===
+# Normalise a state string before comparing: trim, uppercase, strip the
+# JOB_STATE_ enum prefix (gcloud value(state) returns human case like
+# Running/Done while scripts compare JOB_STATE_RUNNING -- GSP380 fix4).
+normalize_state() {
+  printf '%s' "$1" | tr -d '\r' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' \
+    | tr '[:lower:]' '[:upper:]' | sed 's/^JOB_STATE_//'
+}
+# is_active_state RAWSTATE : true for RUNNING/PENDING/QUEUED/UPDATING
+# after normalisation (accepts both JOB_STATE_RUNNING and Running).
+is_active_state() {
+  case "$(normalize_state "$1")" in
+    RUNNING|PENDING|QUEUED|UPDATING) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+# flag_present --flag CMD... : true when CMD --help lists the flag with a
+# word boundary (so --region does not match a --regions-only help text).
+flag_present() {
+  local flag="$1"; shift
+  "$@" --help 2>&1 | grep -qE -- "${flag}([=[:space:]]|$)"
+}
+# create_or_exists LABEL CMD... : run a create command; ALREADY_EXISTS is
+# a resume success, never a die. On "unrecognized arguments" the
+# --region/--regions spelling is flipped once and retried immediately.
+# Real stderr is printed for every failed attempt.
+create_or_exists() {
+  local label="$1"; shift
+  local out rc
+  out="$("$@" 2>&1)"; rc=$?
+  if (( rc == 0 )); then [[ -n "$out" ]] && echo "$out"; return 0; fi
+  echo "$out" >&2
+  if grep -qiE 'ALREADY_EXISTS|already exists' <<<"$out"; then
+    echo "$label: ALREADY_EXISTS -- treating as resume success, continuing."
+    return 0
+  fi
+  if grep -qiE 'unrecognized arguments|no such option|unknown flag' <<<"$out"; then
+    local -a cmd=("$@") i flipped=0
+    for i in "${!cmd[@]}"; do
+      case "${cmd[$i]}" in
+        --region=*)  cmd[$i]="--regions=${cmd[$i]#--region=}"; flipped=1 ;;
+        --regions=*) cmd[$i]="--region=${cmd[$i]#--regions=}"; flipped=1 ;;
+      esac
+    done
+    if (( flipped == 1 )); then
+      warn "$label: flag spelling rejected (see stderr above). Retrying once immediately with the flipped spelling..."
+      out="$("${cmd[@]}" 2>&1)"; rc=$?
+      [[ -n "$out" ]] && echo "$out" >&2
+      if (( rc == 0 )) || grep -qiE 'ALREADY_EXISTS|already exists' <<<"$out"; then
+        echo "$label: succeeded after flag-spelling flip."
+        return 0
+      fi
+    fi
+  fi
+  return 1
+}
+# === B3 helpers end ===
 
 # prompt_value VARNAME "label" "regex" "hint"
 prompt_value() {
@@ -162,8 +230,11 @@ else
   echo "Route: Cloud Scheduler REST API (gcloud scheduler jobs create pubsub not available)"
 fi
 
+DF_REGION_FLAG="--region"   # runtime-detected from --help (fix2)
+if flag_present --regions gcloud dataflow jobs list; then DF_REGION_FLAG="--regions";
+elif flag_present --region gcloud dataflow jobs list; then DF_REGION_FLAG="--region"; fi
 cli_has "gcloud dataflow jobs list" "region" \
-  && echo "Route: gcloud dataflow jobs list/describe for polling" \
+  && echo "Route: gcloud dataflow jobs list/describe for polling (region flag detected from --help: ${DF_REGION_FLAG})" \
   || warn "gcloud dataflow jobs commands look unavailable; polling will fall back to log + GCS output checks."
 
 rest_token() { gcloud auth print-access-token 2>/dev/null; }
@@ -174,21 +245,30 @@ step "APIs (lab requires: disable then enable the Dataflow API before the pipeli
 EXISTING_JOB_ID=""
 EXISTING_JOB_STATE=""
 if cli_has "gcloud dataflow jobs list" "region"; then
-  EXISTING_JOB_ID="$(gcloud dataflow jobs list --project="${PROJECT_ID}" --region="${REGION}" \
-    --filter="name=${JOB_NAME}" --format='value(id)' 2>/dev/null | head -n1 || true)"
-  if [ -n "${EXISTING_JOB_ID}" ]; then
-    EXISTING_JOB_STATE="$(gcloud dataflow jobs describe "${EXISTING_JOB_ID}" \
-      --project="${PROJECT_ID}" --region="${REGION}" \
-      --format='value(currentState)' 2>/dev/null || true)"
-    echo "Found existing Dataflow job ${EXISTING_JOB_ID} state=${EXISTING_JOB_STATE:-unknown}"
+  # Scan EVERY job with the lab name (fix2): the first row can be an old
+  # terminal job while a newer RUNNING job exists, and the API must
+  # never be bounced under a running job.
+  EXISTING_ROWS="$(gcloud dataflow jobs list --project="${PROJECT_ID}" "${DF_REGION_FLAG}=${REGION}" \
+    --filter="name=${JOB_NAME}" --format='csv[no-heading](id,state)' 2>/dev/null || true)"
+  if [ -n "${EXISTING_ROWS}" ]; then
+    echo "Existing Dataflow jobs named ${JOB_NAME} (id,state):"
+    printf '%s\n' "${EXISTING_ROWS}" | sed 's/^/  /'
+    while IFS= read -r row; do
+      [ -n "${row}" ] || continue
+      rid="${row%%,*}"; rstate="${row##*,}"
+      EXISTING_JOB_ID="${rid}"; EXISTING_JOB_STATE="${rstate}"
+      if is_active_state "${rstate}"; then
+        EXISTING_JOB_ID="${rid}"; EXISTING_JOB_STATE="${rstate}"
+        break
+      fi
+    done <<<"${EXISTING_ROWS}"
+    echo "Selected existing Dataflow job ${EXISTING_JOB_ID} state=${EXISTING_JOB_STATE:-unknown}"
   fi
 fi
 
-case "${EXISTING_JOB_STATE}" in
-  JOB_STATE_RUNNING|JOB_STATE_PENDING|JOB_STATE_QUEUED|JOB_STATE_UPDATING)
+if is_active_state "${EXISTING_JOB_STATE}"; then
     echo "A Dataflow job is already active; skipping the Dataflow API disable/enable cycle (resume)."
-    ;;
-  *)
+else
     if api_enabled dataflow.googleapis.com; then
       echo "Disabling dataflow.googleapis.com (lab-directed)..."
       gcloud services disable dataflow.googleapis.com --project="${PROJECT_ID}" --force --quiet 2>&1 \
@@ -197,8 +277,7 @@ case "${EXISTING_JOB_STATE}" in
     else
       echo "dataflow.googleapis.com is not enabled yet; nothing to disable."
     fi
-    ;;
-esac
+fi
 ensure_api dataflow.googleapis.com
 ensure_api pubsub.googleapis.com
 ensure_api cloudscheduler.googleapis.com
@@ -213,13 +292,19 @@ topic_exists() {
 if topic_exists; then
   echo "Topic already exists (resume): projects/${PROJECT_ID}/topics/${TOPIC}"
 elif [ "${USE_GCLOUD_PUBSUB}" -eq 1 ]; then
-  gcloud pubsub topics create "${TOPIC}" --project="${PROJECT_ID}" \
-    || die "Failed to create Pub/Sub topic ${TOPIC}."
+  create_or_exists "Topic ${TOPIC}" gcloud pubsub topics create "${TOPIC}" --project="${PROJECT_ID}" \
+    || die "Failed to create Pub/Sub topic ${TOPIC} (see stderr above)."
 else
   TOKEN="$(rest_token)"; [ -n "${TOKEN}" ] || die "Could not get an access token for the Pub/Sub REST fallback."
-  curl -sS -X PUT -H "Authorization: Bearer ${TOKEN}" -H "Content-Type: application/json" -d '{}' \
-    "https://pubsub.googleapis.com/v1/projects/${PROJECT_ID}/topics/${TOPIC}" \
-    || die "Pub/Sub REST topic creation failed."
+  RESP="$(curl -sS -X PUT -H "Authorization: Bearer ${TOKEN}" -H "Content-Type: application/json" -d '{}' \
+    -w $'\n%{http_code}' \
+    "https://pubsub.googleapis.com/v1/projects/${PROJECT_ID}/topics/${TOPIC}" 2>&1)" || die "Pub/Sub REST topic creation failed: ${RESP}"
+  CODE="${RESP##*$'\n'}"
+  case "${CODE}" in
+    200|201) ;;
+    409) echo "Topic ${TOPIC}: HTTP 409 ALREADY_EXISTS -- treating as resume success." ;;
+    *) echo "${RESP}" >&2; die "Pub/Sub REST topic creation failed with HTTP ${CODE}." ;;
+  esac
 fi
 gcloud pubsub topics describe "${TOPIC}" --project="${PROJECT_ID}" \
   --format='value(name)' 2>/dev/null | grep -q "${TOPIC}" \
@@ -239,11 +324,11 @@ bucket_exists() {
 if bucket_exists; then
   echo "Bucket already exists (resume): gs://${BUCKET}"
 elif [ "${USE_GCLOUD_STORAGE}" -eq 1 ]; then
-  gcloud storage buckets create "gs://${BUCKET}" --project="${PROJECT_ID}" \
-    --location="${REGION}" || die "Failed to create bucket gs://${BUCKET}."
+  create_or_exists "Bucket gs://${BUCKET}" gcloud storage buckets create "gs://${BUCKET}" --project="${PROJECT_ID}" \
+    --location="${REGION}" || die "Failed to create bucket gs://${BUCKET} (see stderr above)."
 else
-  gsutil mb -p "${PROJECT_ID}" -l "${REGION}" "gs://${BUCKET}" \
-    || die "Failed to create bucket gs://${BUCKET}."
+  create_or_exists "Bucket gs://${BUCKET}" gsutil mb -p "${PROJECT_ID}" -l "${REGION}" "gs://${BUCKET}" \
+    || die "Failed to create bucket gs://${BUCKET} (see stderr above)."
 fi
 bucket_exists || die "Bucket gs://${BUCKET} could not be read back after creation."
 echo "Task 3 resource verified: gs://${BUCKET}"
@@ -261,8 +346,8 @@ else
     *) AE_REGION="${REGION}" ;;
   esac
   echo "Creating App Engine app in ${AE_REGION}..."
-  gcloud app create --project="${PROJECT_ID}" --region="${AE_REGION}" --quiet \
-    || die "Failed to create the App Engine app."
+  create_or_exists "App Engine app" gcloud app create --project="${PROJECT_ID}" --region="${AE_REGION}" --quiet \
+    || die "Failed to create the App Engine app (see stderr above)."
   AE_LOCATION="$(gcloud app describe --project="${PROJECT_ID}" \
     --format='value(locationId)' 2>/dev/null || true)"
   [ -n "${AE_LOCATION}" ] || AE_LOCATION="${AE_REGION}"
@@ -282,7 +367,12 @@ if scheduler_describe >/dev/null; then
   CURRENT_SCHEDULE="$(scheduler_describe --format='value(schedule)' || true)"
   echo "Existing job: schedule='${CURRENT_SCHEDULE}' topic='${CURRENT_TOPIC}'"
   EXPECTED_TOPIC="projects/${PROJECT_ID}/topics/${TOPIC}"
-  if [ "${CURRENT_TOPIC}" != "${EXPECTED_TOPIC}" ] || [ "${CURRENT_SCHEDULE}" != "${SCHEDULE}" ]; then
+  # Accept both the full topic path and a bare topic name (fix2).
+  TOPIC_OK=0
+  case "${CURRENT_TOPIC}" in
+    "${EXPECTED_TOPIC}"|"${TOPIC}"|*/topics/"${TOPIC}") TOPIC_OK=1 ;;
+  esac
+  if [ "${TOPIC_OK}" -ne 1 ] || [ "${CURRENT_SCHEDULE}" != "${SCHEDULE}" ]; then
     warn "Existing scheduler job does not match the lab values; updating it."
     gcloud scheduler jobs update pubsub "${SCHEDULER_JOB}" --project="${PROJECT_ID}" \
       --location="${SCHED_LOCATION}" --schedule="${SCHEDULE}" \
@@ -298,17 +388,23 @@ if scheduler_describe >/dev/null; then
       || die "Failed to update scheduler job message body."
   fi
 elif [ "${USE_GCLOUD_SCHEDULER}" -eq 1 ]; then
-  gcloud scheduler jobs create pubsub "${SCHEDULER_JOB}" --project="${PROJECT_ID}" \
+  create_or_exists "Scheduler job ${SCHEDULER_JOB}" gcloud scheduler jobs create pubsub "${SCHEDULER_JOB}" --project="${PROJECT_ID}" \
     --location="${SCHED_LOCATION}" --schedule="${SCHEDULE}" \
     --topic="${TOPIC}" --message-body="${MESSAGE}" \
-    || die "Failed to create scheduler job ${SCHEDULER_JOB}."
+    || die "Failed to create scheduler job ${SCHEDULER_JOB} (see stderr above)."
 else
   TOKEN="$(rest_token)"; [ -n "${TOKEN}" ] || die "Could not get an access token for the Scheduler REST fallback."
   BODY_B64="$(printf '%s' "${MESSAGE}" | base64 | tr -d '\n')"
-  curl -sS -X POST -H "Authorization: Bearer ${TOKEN}" -H "Content-Type: application/json" \
+  RESP="$(curl -sS -X POST -H "Authorization: Bearer ${TOKEN}" -H "Content-Type: application/json" \
+    -w $'\n%{http_code}' \
     -d "{\"name\":\"projects/${PROJECT_ID}/locations/${SCHED_LOCATION}/jobs/${SCHEDULER_JOB}\",\"schedule\":\"${SCHEDULE}\",\"timeZone\":\"Etc/UTC\",\"pubsubTarget\":{\"topicName\":\"projects/${PROJECT_ID}/topics/${TOPIC}\",\"data\":\"${BODY_B64}\"}}" \
-    "https://cloudscheduler.googleapis.com/v1/projects/${PROJECT_ID}/locations/${SCHED_LOCATION}/jobs" \
-    || die "Scheduler REST job creation failed."
+    "https://cloudscheduler.googleapis.com/v1/projects/${PROJECT_ID}/locations/${SCHED_LOCATION}/jobs" 2>&1)" || die "Scheduler REST job creation failed: ${RESP}"
+  CODE="${RESP##*$'\n'}"
+  case "${CODE}" in
+    200|201) ;;
+    409) echo "Scheduler job ${SCHEDULER_JOB}: HTTP 409 ALREADY_EXISTS -- treating as resume success." ;;
+    *) echo "${RESP}" >&2; die "Scheduler REST job creation failed with HTTP ${CODE}." ;;
+  esac
 fi
 scheduler_describe --format='value(name,schedule,state)' \
   || die "Scheduler job ${SCHEDULER_JOB} could not be read back."
@@ -374,11 +470,9 @@ fi
 
 # Resume: reuse an active job instead of submitting a duplicate.
 JOB_ID="${EXISTING_JOB_ID}"
-case "${EXISTING_JOB_STATE}" in
-  JOB_STATE_RUNNING|JOB_STATE_PENDING|JOB_STATE_QUEUED|JOB_STATE_UPDATING)
+if is_active_state "${EXISTING_JOB_STATE}"; then
     echo "Reusing active Dataflow job ${JOB_ID} (${EXISTING_JOB_STATE}); not submitting a duplicate (resume)."
-    ;;
-  *)
+else
     JOB_ID=""
     echo "Submitting Dataflow job '${JOB_NAME}' (window=${WINDOW_MINUTES}min, disk=${WORKER_DISK_TYPE}, machine=${WORKER_MACHINE_TYPE})..."
     # The sample's Pipeline context manager blocks on a streaming job, so submit
@@ -402,9 +496,11 @@ case "${EXISTING_JOB_STATE}" in
     SUBMIT_PID=$!
     echo "Submitter PID=${SUBMIT_PID}; log: ${PIPELINE_DIR}/dataflow-submit.log"
     # Bounded poll for the job id in the submit log (max ~5 min).
+    SUBMIT_START=${SECONDS}
     for i in $(seq 1 30); do
       JOB_ID="$(grep -oE 'job-[a-z0-9]+' dataflow-submit.log 2>/dev/null | head -n1 || true)"
       [ -n "${JOB_ID}" ] && break
+      echo "[${i}/30] waiting for the Dataflow job id in the submit log... elapsed=$((SECONDS-SUBMIT_START))s/300s"
       if ! kill -0 "${SUBMIT_PID}" 2>/dev/null; then
         echo "--- dataflow-submit.log (tail) ---"; tail -n 50 dataflow-submit.log || true
         die "Dataflow submitter exited before a job id appeared. See the log above."
@@ -416,18 +512,28 @@ case "${EXISTING_JOB_STATE}" in
       die "No Dataflow job id appeared within 5 minutes."
     }
     echo "Dataflow job submitted: ${JOB_ID}"
-    ;;
-esac
+fi
 
 job_state() {
-  gcloud dataflow jobs describe "${JOB_ID}" --project="${PROJECT_ID}" \
-    --region="${REGION}" --format='value(currentState)' 2>/dev/null || true
+  local out rc
+  out="$(gcloud dataflow jobs describe "${JOB_ID}" --project="${PROJECT_ID}" \
+    "${DF_REGION_FLAG}=${REGION}" --format='value(currentState)' 2>&1)"; rc=$?
+  if (( rc != 0 )); then
+    if grep -qiE 'unrecognized arguments|no such option|unknown flag' <<<"${out}"; then
+      warn "jobs describe rejected ${DF_REGION_FLAG} (stderr: ${out}). Flipping the spelling and retrying immediately..."
+      if [ "${DF_REGION_FLAG}" = "--region" ]; then DF_REGION_FLAG="--regions"; else DF_REGION_FLAG="--region"; fi
+      out="$(gcloud dataflow jobs describe "${JOB_ID}" --project="${PROJECT_ID}" \
+        "${DF_REGION_FLAG}=${REGION}" --format='value(currentState)' 2>&1)"; rc=$?
+    fi
+    (( rc == 0 )) || { warn "jobs describe failed: ${out}"; printf ''; return 0; }
+  fi
+  printf '%s' "${out}" | head -n1
 }
 
 print_job_diagnostics() {
   echo "--- Dataflow job diagnostics (${JOB_ID}) ---"
   gcloud dataflow jobs describe "${JOB_ID}" --project="${PROJECT_ID}" \
-    --region="${REGION}" 2>&1 | head -n 80 || true
+    "${DF_REGION_FLAG}=${REGION}" 2>&1 | head -n 80 || true
   echo "--- dataflow-submit.log (tail 30) ---"
   tail -n 30 dataflow-submit.log 2>/dev/null || true
   echo "--- Scheduler job ---"
@@ -443,19 +549,21 @@ print_job_diagnostics() {
 # Bounded poll: job must reach RUNNING (max ~10 min).
 step "Polling Dataflow job until RUNNING (bounded, ~10 min)"
 STATE=""
+POLL_START=${SECONDS}
 for i in $(seq 1 40); do
   STATE="$(job_state)"
-  echo "[${i}/40] job ${JOB_ID} state=${STATE:-unknown}"
-  case "${STATE}" in
-    JOB_STATE_RUNNING) break ;;
-    JOB_STATE_FAILED|JOB_STATE_CANCELLED|JOB_STATE_DRAINED|JOB_STATE_DONE)
+  NORM="$(normalize_state "${STATE}")"
+  echo "[${i}/40] job ${JOB_ID} state=${STATE:-unknown} (normalised: ${NORM:-none}) elapsed=$((SECONDS-POLL_START))s/600s"
+  case "${NORM}" in
+    RUNNING) break ;;
+    FAILED|CANCELLED|DRAINED|STOPPED|DONE)
       print_job_diagnostics
       die "Dataflow job ended in state ${STATE} before streaming. See diagnostics above."
       ;;
   esac
   sleep 15
 done
-[ "${STATE}" = "JOB_STATE_RUNNING" ] || {
+[ "$(normalize_state "${STATE}")" = "RUNNING" ] || {
   print_job_diagnostics
   die "Dataflow job did not reach RUNNING within ~10 minutes (last state: ${STATE:-unknown})."
 }
@@ -478,15 +586,16 @@ count_outputs() {
   fi
 }
 OUTPUT_COUNT=0
+OUT_START=${SECONDS}
 for i in $(seq 1 48); do
   OUTPUT_COUNT="$(count_outputs)"
   OUTPUT_COUNT="${OUTPUT_COUNT:-0}"
-  echo "[${i}/48] output files under gs://${BUCKET}/samples/: ${OUTPUT_COUNT}"
+  echo "[${i}/48] output files under gs://${BUCKET}/samples/: ${OUTPUT_COUNT} elapsed=$((SECONDS-OUT_START))s/720s"
   [ "${OUTPUT_COUNT}" -ge 1 ] && break
   # Fail fast if the job dies while we wait for files.
   STATE="$(job_state)"
-  case "${STATE}" in
-    JOB_STATE_FAILED|JOB_STATE_CANCELLED)
+  case "$(normalize_state "${STATE}")" in
+    FAILED|CANCELLED|DRAINED|STOPPED|DONE)
       print_job_diagnostics
       die "Dataflow job died (${STATE}) while waiting for output files."
       ;;
