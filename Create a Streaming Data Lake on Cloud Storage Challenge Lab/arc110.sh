@@ -1,6 +1,6 @@
 #!/bin/bash
 # ARC110 - Create a Streaming Data Lake on Cloud Storage: Challenge Lab
-# Version marker: fix2-2026-12-14
+# Version marker: fix3-2026-12-15
 #
 # Flow (per lab text, Manual Last Updated May 18, 2026; Lab Last Tested April 15, 2026):
 #   Task 1: create a Pub/Sub topic (name is randomised per lab instance -> prompted).
@@ -40,10 +40,24 @@
 # detection scans every job with the lab name and picks an active one
 # (so the Dataflow API is never bounced under a running job); the
 # submitter poll and both bounded polls print elapsed progress.
+#
+# fix3 (2026-12-15, ARC106 live lessons): the Dataflow service identity
+# is created via the beta/alpha track (GA gcloud in labs rejects
+# `services identity`), its serviceAgent binding is read back with a
+# bounded propagation poll before submitting, the Beam submit passes
+# --service_account_email explicitly (Compute default SA, verified
+# exists and enabled), the job id is discovered via `jobs list` by
+# name with real Beam log shapes as fallback (fix2 grepped
+# 'job-[a-z0-9]+', which matches no Dataflow job id or Beam log line),
+# a first FAILED job (the service-agent propagation race ARC106 hit:
+# job FAILED in 18s, same launch succeeded minutes later) waits 90s
+# and resubmits once automatically, and the lab-directed Dataflow API
+# disable/enable cycle runs only on the first run (no job exists yet)
+# so a rerun never resets agent propagation under a fresh job.
 
 set -uo pipefail
 
-MARKER="fix2-2026-12-14"
+MARKER="fix3-2026-12-15"
 echo "=== ARC110 arc110.sh ${MARKER} ==="
 
 # ---------------------------------------------------------------- helpers ---
@@ -152,6 +166,88 @@ ensure_api() {
   fi
 }
 
+
+# === fix3 helpers begin (mock-testable) ===
+# Dataflow service identity: in lab gcloud builds the GA track has no
+# `services identity` command (ARC106 live, 2026-12-15: "Invalid choice:
+# 'identity'" on GA, beta worked). Try beta, then alpha, then GA.
+ensure_dataflow_identity() {
+  local track out rc
+  for track in beta alpha ""; do
+    out="$(gcloud ${track} services identity create --service=dataflow.googleapis.com --project="${PROJECT_ID}" 2>&1)"; rc=$?
+    if (( rc == 0 )); then
+      echo "Dataflow service identity ensured (gcloud ${track:-GA} services identity create)."
+      return 0
+    fi
+    if grep -qiE 'already exists|ALREADY_EXISTS' <<<"$out"; then
+      echo "Dataflow service identity already exists (gcloud ${track:-GA})."
+      return 0
+    fi
+    echo "gcloud ${track:-GA} services identity create failed: $(printf '%s' "$out" | head -n 2)" >&2
+  done
+  warn "Could not create the Dataflow service identity on any track; continuing (enabling the API usually auto-creates it)."
+  return 1
+}
+# dataflow_agent_ready: true when the project policy shows the Dataflow
+# service agent binding (Google auto-grants roles/dataflow.serviceAgent
+# to service-<number>@dataflow-service-producer-prod... on identity
+# creation; ARC106 live read-back showed exactly that binding).
+dataflow_agent_ready() {
+  gcloud projects get-iam-policy "${PROJECT_ID}" --format='yaml(bindings)' 2>/dev/null \
+    | grep -q 'dataflow-service-producer-prod'
+}
+# poll_dataflow_agent TIMEOUT_S: bounded propagation wait, elapsed printed.
+poll_dataflow_agent() {
+  local timeout="${1:-120}" start=${SECONDS}
+  while true; do
+    if dataflow_agent_ready; then
+      echo "Dataflow service agent binding visible (elapsed $((SECONDS-start))s)."
+      return 0
+    fi
+    if (( SECONDS - start >= timeout )); then
+      warn "Dataflow service agent binding not visible after ${timeout}s; submitting anyway (the FAILED-relaunch path covers slow propagation)."
+      return 1
+    fi
+    echo "Waiting for Dataflow service agent propagation... elapsed=$((SECONDS-start))s/${timeout}s"
+    sleep 10
+  done
+}
+# parse_job_id_from_log FILE: Beam (Python) logs "Created job with id:
+# [<id>]" and later "Job <id> is in state <state>"; Dataflow job ids look
+# like 2026-12-15_05_42_07-142031893520004727. The fix2 pattern
+# 'job-[a-z0-9]+' matches none of these (verified against Beam/Airflow
+# JOB_ID_PATTERN, 2026-12-15), so parse all three real shapes.
+parse_job_id_from_log() {
+  local f="$1" id=""
+  [ -f "$f" ] || return 1
+  id="$(grep -oE 'Created job with id: \[[^]]+\]' "$f" 2>/dev/null | head -n1 | sed -E 's/.*\[([^]]+)\].*/\1/' || true)"
+  [ -n "$id" ] && { printf '%s' "$id"; return 0; }
+  id="$(grep -oE 'Job [0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9_]+-[0-9]+ is in state' "$f" 2>/dev/null | head -n1 | awk '{print $2}' || true)"
+  [ -n "$id" ] && { printf '%s' "$id"; return 0; }
+  id="$(grep -oE '[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9]{2}_[0-9]{2}_[0-9]{2}-[0-9]+' "$f" 2>/dev/null | head -n1 || true)"
+  [ -n "$id" ] && { printf '%s' "$id"; return 0; }
+  return 1
+}
+# find_job_id: primary route is the Dataflow API by job name (active job
+# first, else newest by createTime); log parsing is only a fallback.
+find_job_id() {
+  local rows rid rstate rtime best="" best_time=""
+  if cli_has "gcloud dataflow jobs list" "region"; then
+    rows="$(gcloud dataflow jobs list --project="${PROJECT_ID}" "${DF_REGION_FLAG}=${REGION}" \
+      --filter="name=${JOB_NAME}" --format='csv[no-heading](id,state,createTime)' 2>/dev/null || true)"
+    if [ -n "$rows" ]; then
+      while IFS=, read -r rid rstate rtime; do
+        [ -n "$rid" ] || continue
+        if is_active_state "$rstate"; then printf '%s' "$rid"; return 0; fi
+        if [ -z "$best" ] || [[ "$rtime" > "$best_time" ]]; then best="$rid"; best_time="$rtime"; fi
+      done <<<"$rows"
+      [ -n "$best" ] && { printf '%s' "$best"; return 0; }
+    fi
+  fi
+  parse_job_id_from_log "dataflow-submit.log"
+}
+# === fix3 helpers end ===
+
 # cli_has "gcloud ..." "grep-pattern" : checks help output of a subcommand
 cli_has() {
   local cmd="$1" pat="$2"
@@ -249,25 +345,28 @@ if cli_has "gcloud dataflow jobs list" "region"; then
   # terminal job while a newer RUNNING job exists, and the API must
   # never be bounced under a running job.
   EXISTING_ROWS="$(gcloud dataflow jobs list --project="${PROJECT_ID}" "${DF_REGION_FLAG}=${REGION}" \
-    --filter="name=${JOB_NAME}" --format='csv[no-heading](id,state)' 2>/dev/null || true)"
+    --filter="name=${JOB_NAME}" --format='csv[no-heading](id,state,createTime)' 2>/dev/null || true)"
   if [ -n "${EXISTING_ROWS}" ]; then
-    echo "Existing Dataflow jobs named ${JOB_NAME} (id,state):"
+    echo "Existing Dataflow jobs named ${JOB_NAME} (id,state,createTime):"
     printf '%s\n' "${EXISTING_ROWS}" | sed 's/^/  /'
-    while IFS= read -r row; do
-      [ -n "${row}" ] || continue
-      rid="${row%%,*}"; rstate="${row##*,}"
-      EXISTING_JOB_ID="${rid}"; EXISTING_JOB_STATE="${rstate}"
+    EXISTING_JOB_TIME=""
+    while IFS=, read -r rid rstate rtime; do
+      [ -n "${rid}" ] || continue
       if is_active_state "${rstate}"; then
-        EXISTING_JOB_ID="${rid}"; EXISTING_JOB_STATE="${rstate}"
+        EXISTING_JOB_ID="${rid}"; EXISTING_JOB_STATE="${rstate}"; EXISTING_JOB_TIME="${rtime}"
         break
+      fi
+      # No active job: keep the newest terminal one (aggregation lesson).
+      if [ -z "${EXISTING_JOB_ID}" ] || [[ "${rtime}" > "${EXISTING_JOB_TIME}" ]]; then
+        EXISTING_JOB_ID="${rid}"; EXISTING_JOB_STATE="${rstate}"; EXISTING_JOB_TIME="${rtime}"
       fi
     done <<<"${EXISTING_ROWS}"
     echo "Selected existing Dataflow job ${EXISTING_JOB_ID} state=${EXISTING_JOB_STATE:-unknown}"
   fi
 fi
 
-if is_active_state "${EXISTING_JOB_STATE}"; then
-    echo "A Dataflow job is already active; skipping the Dataflow API disable/enable cycle (resume)."
+if [ -n "${EXISTING_JOB_ID}" ]; then
+    echo "A Dataflow job already exists (${EXISTING_JOB_ID}, ${EXISTING_JOB_STATE:-unknown}); skipping the Dataflow API disable/enable cycle (fix3: bounce only on the first run, so a rerun never resets service-agent propagation)."
 else
     if api_enabled dataflow.googleapis.com; then
       echo "Disabling dataflow.googleapis.com (lab-directed)..."
@@ -279,6 +378,7 @@ else
     fi
 fi
 ensure_api dataflow.googleapis.com
+ensure_dataflow_identity || true
 ensure_api pubsub.googleapis.com
 ensure_api cloudscheduler.googleapis.com
 ensure_api appengine.googleapis.com
@@ -468,52 +568,6 @@ fi
 ./df-env/bin/python -c "import apache_beam; print('apache_beam', apache_beam.__version__)" \
   || die "apache_beam is not importable after pip install."
 
-# Resume: reuse an active job instead of submitting a duplicate.
-JOB_ID="${EXISTING_JOB_ID}"
-if is_active_state "${EXISTING_JOB_STATE}"; then
-    echo "Reusing active Dataflow job ${JOB_ID} (${EXISTING_JOB_STATE}); not submitting a duplicate (resume)."
-else
-    JOB_ID=""
-    echo "Submitting Dataflow job '${JOB_NAME}' (window=${WINDOW_MINUTES}min, disk=${WORKER_DISK_TYPE}, machine=${WORKER_MACHINE_TYPE})..."
-    # The sample's Pipeline context manager blocks on a streaming job, so submit
-    # in the background and poll the log + Dataflow API for the job id/state.
-    nohup ./df-env/bin/python PubSubToGCS.py \
-      --project="${PROJECT_ID}" \
-      --region="${REGION}" \
-      --runner=DataflowRunner \
-      --job_name="${JOB_NAME}" \
-      --input_topic="projects/${PROJECT_ID}/topics/${TOPIC}" \
-      --output_path="${OUTPUT_PREFIX}" \
-      --window_size="${WINDOW_MINUTES}" \
-      --num_shards="${NUM_SHARDS}" \
-      --temp_location="gs://${BUCKET}/temp" \
-      --staging_location="gs://${BUCKET}/staging" \
-      --worker_disk_type="${WORKER_DISK_TYPE}" \
-      --machine_type="${WORKER_MACHINE_TYPE}" \
-      --disk_size_gb=30 \
-      --max_num_workers=2 \
-      > dataflow-submit.log 2>&1 &
-    SUBMIT_PID=$!
-    echo "Submitter PID=${SUBMIT_PID}; log: ${PIPELINE_DIR}/dataflow-submit.log"
-    # Bounded poll for the job id in the submit log (max ~5 min).
-    SUBMIT_START=${SECONDS}
-    for i in $(seq 1 30); do
-      JOB_ID="$(grep -oE 'job-[a-z0-9]+' dataflow-submit.log 2>/dev/null | head -n1 || true)"
-      [ -n "${JOB_ID}" ] && break
-      echo "[${i}/30] waiting for the Dataflow job id in the submit log... elapsed=$((SECONDS-SUBMIT_START))s/300s"
-      if ! kill -0 "${SUBMIT_PID}" 2>/dev/null; then
-        echo "--- dataflow-submit.log (tail) ---"; tail -n 50 dataflow-submit.log || true
-        die "Dataflow submitter exited before a job id appeared. See the log above."
-      fi
-      sleep 10
-    done
-    [ -n "${JOB_ID}" ] || {
-      echo "--- dataflow-submit.log (tail) ---"; tail -n 50 dataflow-submit.log || true
-      die "No Dataflow job id appeared within 5 minutes."
-    }
-    echo "Dataflow job submitted: ${JOB_ID}"
-fi
-
 job_state() {
   local out rc
   out="$(gcloud dataflow jobs describe "${JOB_ID}" --project="${PROJECT_ID}" \
@@ -546,27 +600,132 @@ print_job_diagnostics() {
   fi
 }
 
-# Bounded poll: job must reach RUNNING (max ~10 min).
-step "Polling Dataflow job until RUNNING (bounded, ~10 min)"
-STATE=""
-POLL_START=${SECONDS}
-for i in $(seq 1 40); do
-  STATE="$(job_state)"
-  NORM="$(normalize_state "${STATE}")"
-  echo "[${i}/40] job ${JOB_ID} state=${STATE:-unknown} (normalised: ${NORM:-none}) elapsed=$((SECONDS-POLL_START))s/600s"
-  case "${NORM}" in
-    RUNNING) break ;;
-    FAILED|CANCELLED|DRAINED|STOPPED|DONE)
-      print_job_diagnostics
-      die "Dataflow job ended in state ${STATE} before streaming. See diagnostics above."
-      ;;
-  esac
-  sleep 15
-done
-[ "$(normalize_state "${STATE}")" = "RUNNING" ] || {
-  print_job_diagnostics
-  die "Dataflow job did not reach RUNNING within ~10 minutes (last state: ${STATE:-unknown})."
+# Worker SA (fix3): Beam's DataflowRunner defaults to the Compute default
+# SA implicitly; ARC106 failed with an implicit/default mismatch, so pass
+# it explicitly after verifying it exists and is not disabled.
+WORKER_SA=""
+PROJECT_NUMBER="$(gcloud projects describe "${PROJECT_ID}" --format='value(projectNumber)' 2>/dev/null || true)"
+if [ -n "${PROJECT_NUMBER}" ]; then
+  CANDIDATE_SA="${PROJECT_NUMBER}-compute@developer.gserviceaccount.com"
+  SA_DESC="$(gcloud iam service-accounts describe "${CANDIDATE_SA}" --project="${PROJECT_ID}" 2>&1 || true)"
+  if grep -qiE 'disabled:[[:space:]]*true' <<<"${SA_DESC}"; then
+    warn "Compute default SA ${CANDIDATE_SA} is disabled; submitting without an explicit worker SA."
+  elif grep -q "${CANDIDATE_SA}" <<<"${SA_DESC}"; then
+    WORKER_SA="${CANDIDATE_SA}"
+    echo "Worker service account: ${WORKER_SA} (exists, enabled)"
+  else
+    warn "Could not verify worker SA ${CANDIDATE_SA} (describe output: $(printf '%s' "${SA_DESC}" | head -n 2)); submitting without an explicit worker SA."
+  fi
+else
+  warn "Could not read the project number; submitting without an explicit worker SA."
+fi
+SA_ARGS=()
+[ -n "${WORKER_SA}" ] && SA_ARGS+=("--service_account_email=${WORKER_SA}")
+
+# submit_job: launch the Beam submitter in the background and discover the
+# job id via the Dataflow API by name (log shapes as fallback). Sets the
+# JOB_ID global; call it plainly, never inside $(...).
+submit_job() {
+  JOB_ID=""
+  echo "Submitting Dataflow job '${JOB_NAME}' (window=${WINDOW_MINUTES}min, disk=${WORKER_DISK_TYPE}, machine=${WORKER_MACHINE_TYPE}, worker SA: ${WORKER_SA:-default})..."
+  # The sample's Pipeline context manager blocks on a streaming job, so submit
+  # in the background and poll the Dataflow API + log for the job id/state.
+  nohup ./df-env/bin/python PubSubToGCS.py \
+    --project="${PROJECT_ID}" \
+    --region="${REGION}" \
+    --runner=DataflowRunner \
+    --job_name="${JOB_NAME}" \
+    --input_topic="projects/${PROJECT_ID}/topics/${TOPIC}" \
+    --output_path="${OUTPUT_PREFIX}" \
+    --window_size="${WINDOW_MINUTES}" \
+    --num_shards="${NUM_SHARDS}" \
+    --temp_location="gs://${BUCKET}/temp" \
+    --staging_location="gs://${BUCKET}/staging" \
+    --worker_disk_type="${WORKER_DISK_TYPE}" \
+    --machine_type="${WORKER_MACHINE_TYPE}" \
+    --disk_size_gb=30 \
+    --max_num_workers=2 \
+    ${SA_ARGS[@]+"${SA_ARGS[@]}"} \
+    > dataflow-submit.log 2>&1 &
+  SUBMIT_PID=$!
+  echo "Submitter PID=${SUBMIT_PID}; log: ${PIPELINE_DIR}/dataflow-submit.log"
+  local start=${SECONDS} deadline=$((SECONDS+300)) n=0
+  while [ "${SECONDS}" -lt "${deadline}" ]; do
+    n=$((n+1))
+    JOB_ID="$(find_job_id || true)"
+    [ -n "${JOB_ID}" ] && break
+    echo "[${n}] waiting for the Dataflow job id (jobs list by name, log fallback)... elapsed=$((SECONDS-start))s/300s"
+    if ! kill -0 "${SUBMIT_PID}" 2>/dev/null; then
+      # Submitter exited: one last API check before giving up (fix3: an
+      # exited submitter can still have created the job).
+      JOB_ID="$(find_job_id || true)"
+      [ -n "${JOB_ID}" ] && break
+      echo "--- dataflow-submit.log (tail) ---"; tail -n 50 dataflow-submit.log || true
+      echo "Dataflow submitter exited before a job id appeared. See the log above." >&2
+      return 1
+    fi
+    sleep 10
+  done
+  if [ -z "${JOB_ID}" ]; then
+    echo "--- dataflow-submit.log (tail) ---"; tail -n 50 dataflow-submit.log || true
+    echo "No Dataflow job id appeared within 5 minutes." >&2
+    return 1
+  fi
+  echo "Dataflow job submitted: ${JOB_ID}"
+  return 0
 }
+
+# wait_running: poll until RUNNING (max ~10 min). Returns 0=RUNNING,
+# 1=terminal state (LAST_STATE set), 2=timeout. Interval is overridable
+# for mock tests via DF_POLL_INTERVAL.
+LAST_STATE=""
+wait_running() {
+  local start=${SECONDS} deadline=$((SECONDS+600)) n=0 state norm
+  while [ "${SECONDS}" -lt "${deadline}" ]; do
+    n=$((n+1))
+    state="$(job_state)"
+    norm="$(normalize_state "${state}")"
+    echo "[${n}] job ${JOB_ID} state=${state:-unknown} (normalised: ${norm:-none}) elapsed=$((SECONDS-start))s/600s"
+    case "${norm}" in
+      RUNNING) LAST_STATE="${state}"; return 0 ;;
+      FAILED|CANCELLED|DRAINED|STOPPED|DONE) LAST_STATE="${state}"; return 1 ;;
+    esac
+    sleep "${DF_POLL_INTERVAL:-15}"
+  done
+  LAST_STATE="$(job_state)"
+  return 2
+}
+
+# Resume: reuse an active job instead of submitting a duplicate.
+JOB_ID="${EXISTING_JOB_ID}"
+RELAUNCHED=0
+if is_active_state "${EXISTING_JOB_STATE}"; then
+    echo "Reusing active Dataflow job ${JOB_ID} (${EXISTING_JOB_STATE}); not submitting a duplicate (resume)."
+else
+    poll_dataflow_agent 120 || true
+    submit_job || die "Dataflow submission failed (see log above)."
+fi
+
+# Bounded poll: job must reach RUNNING (max ~10 min per attempt).
+step "Polling Dataflow job until RUNNING (bounded, ~10 min)"
+wait_running; WAIT_RC=$?
+if [ "${WAIT_RC}" -eq 1 ] && [ "$(normalize_state "${LAST_STATE}")" = "FAILED" ] && [ "${RELAUNCHED}" -eq 0 ]; then
+  # ARC106 race: a job launched seconds after identity creation FAILED
+  # with "service agent cannot access the worker SA"; the identical
+  # launch succeeded minutes later once propagation finished.
+  print_job_diagnostics
+  warn "First job FAILED (${LAST_STATE}). Waiting 90s for service-agent propagation, then resubmitting once (no API bounce)..."
+  sleep 90
+  ensure_dataflow_identity || true
+  poll_dataflow_agent 60 || true
+  submit_job || die "Dataflow resubmission failed (see log above)."
+  RELAUNCHED=1
+  wait_running; WAIT_RC=$?
+fi
+if [ "${WAIT_RC}" -ne 0 ]; then
+  print_job_diagnostics
+  die "Dataflow job did not reach RUNNING (last state: ${LAST_STATE:-unknown}). See diagnostics above; re-run this script to resume."
+fi
 echo "Dataflow job is RUNNING: ${JOB_ID}"
 
 # Make sure fresh messages flow into the now-running pipeline.
@@ -595,7 +754,24 @@ for i in $(seq 1 48); do
   # Fail fast if the job dies while we wait for files.
   STATE="$(job_state)"
   case "$(normalize_state "${STATE}")" in
-    FAILED|CANCELLED|DRAINED|STOPPED|DONE)
+    FAILED)
+      if [ "${RELAUNCHED}" -eq 0 ]; then
+        print_job_diagnostics
+        warn "Job FAILED while waiting for output files. Waiting 90s for propagation, resubmitting once..."
+        sleep 90
+        ensure_dataflow_identity || true
+        poll_dataflow_agent 60 || true
+        submit_job || die "Dataflow resubmission failed (see log above)."
+        RELAUNCHED=1
+        wait_running || { print_job_diagnostics; die "Resubmitted Dataflow job did not reach RUNNING (last state: ${LAST_STATE:-unknown})."; }
+        gcloud scheduler jobs run "${SCHEDULER_JOB}" --project="${PROJECT_ID}" --location="${SCHED_LOCATION}" --quiet >/dev/null 2>&1 || true
+        OUT_START=${SECONDS}
+      else
+        print_job_diagnostics
+        die "Dataflow job died (${STATE}) while waiting for output files."
+      fi
+      ;;
+    CANCELLED|DRAINED|STOPPED|DONE)
       print_job_diagnostics
       die "Dataflow job died (${STATE}) while waiting for output files."
       ;;

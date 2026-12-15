@@ -1,7 +1,7 @@
 #!/bin/bash
 # ARC112 - Deploy and Manage Applications on Google App Engine: Challenge Lab
 # Course: Deploy and Manage Applications on Google App Engine (course_templates/671)
-# Script version marker: fix2-2026-12-14
+# Script version marker: fix3-2026-12-15
 # Matched to lab manual last updated 2026-09-29 (3 tasks, Cloud Shell):
 #   Task 1: Initialize App Engine in the specified region + download Hello World app
 #   Task 2: Deploy the application (standard env, automatic_scaling max_instances: 1)
@@ -21,6 +21,14 @@
 # mismatch, polls print elapsed time, and the API-enable check captures
 # the real exit code and stderr.
 #
+# fix3 (2026-12-15): the sample is fetched with a sparse, shallow clone
+# (fix2 full-cloned all of python-docs-samples, several minutes of silent
+# download for one hello_world folder), app creation polls describe for
+# up to 120s instead of dying on the first empty read-back (the REST
+# create route returns a long-running operation), and the readiness poll
+# tolerates up to 3 consecutive 401/403 responses before declaring an IAM
+# block (deploy propagation grace).
+#
 # Run in Cloud Shell. The script prompts only for values randomised per lab
 # instance that cannot be detected: the App Engine region (only when no app
 # exists yet) and the target greeting message. Copy both exactly from your
@@ -28,7 +36,7 @@
 
 set -o pipefail
 
-SCRIPT_MARKER="fix2-2026-12-14"
+SCRIPT_MARKER="fix3-2026-12-15"
 SAMPLE_REPO="https://github.com/GoogleCloudPlatform/python-docs-samples.git"
 SAMPLE_DIR="python-docs-samples/appengine/standard_python3/hello_world"
 DEFAULT_MESSAGE="Hello World!"
@@ -289,10 +297,19 @@ ensure_app() {
   prompt_region
   info "Creating App Engine app in region $REGION ..."
   app_create "$REGION" || die "App creation failed. Check the region value against Task 1 and rerun."
-  desc="$(app_describe)"
-  loc="$(echo "$desc" | awk '{print $1}')"
-  host="$(echo "$desc" | awk '{print $2}')"
-  [ -n "$loc" ] || die "App still not visible after create. Wait a minute and rerun (resume-safe)."
+  # App creation is a long-running operation on the REST route: poll the
+  # read-back for up to ~120s instead of dying on the first empty reply.
+  local poll_start=$SECONDS
+  loc=""
+  while [ $((SECONDS-poll_start)) -lt 120 ]; do
+    desc="$(app_describe)"
+    loc="$(echo "$desc" | awk '{print $1}')"
+    host="$(echo "$desc" | awk '{print $2}')"
+    [ -n "$loc" ] && break
+    info "App not visible yet after create; waiting... elapsed=$((SECONDS-poll_start))s/120s"
+    sleep 10
+  done
+  [ -n "$loc" ] || die "App still not visible 120s after create. Wait a minute and rerun (resume-safe)."
   REGION="$loc"
   info "App Engine app ready. Region: $REGION  Hostname: $host"
 }
@@ -312,11 +329,22 @@ download_sample() {
   cd "$HOME" || die "Cannot cd to \$HOME"
   if [ -d "$SAMPLE_DIR" ]; then
     info "Sample already present at ~/$SAMPLE_DIR (resuming; not re-cloning)"
+  elif [ -d "python-docs-samples/.git" ]; then
+    info "~/python-docs-samples exists but $SAMPLE_DIR is missing; sparse-checking it out..."
+    git -C python-docs-samples sparse-checkout set appengine/standard_python3/hello_world \
+      || die "~/python-docs-samples exists but $SAMPLE_DIR is missing and sparse-checkout failed. Listing:"$'\n'"$(ls python-docs-samples/appengine 2>/dev/null)"
   elif [ -d "python-docs-samples" ]; then
     die "~/python-docs-samples exists but $SAMPLE_DIR is missing. Listing:"$'\n'"$(ls python-docs-samples/appengine 2>/dev/null)"
   else
-    info "Cloning $SAMPLE_REPO into \$HOME ..."
-    git clone "$SAMPLE_REPO" || die "git clone failed. Check network and rerun."
+    info "Cloning $SAMPLE_REPO into \$HOME (sparse: appengine/standard_python3/hello_world only)..."
+    if git clone --depth 1 --filter=blob:none --sparse "$SAMPLE_REPO" python-docs-samples; then
+      git -C python-docs-samples sparse-checkout set appengine/standard_python3/hello_world || true
+    fi
+    if [ ! -d "$SAMPLE_DIR" ]; then
+      warn "Sparse clone did not yield $SAMPLE_DIR; falling back to a full clone..."
+      rm -rf python-docs-samples
+      git clone "$SAMPLE_REPO" || die "git clone failed. Check network and rerun."
+    fi
   fi
   [ -f "$SAMPLE_DIR/app.yaml" ] || die "app.yaml not found in $SAMPLE_DIR"
   [ -f "$SAMPLE_DIR/main.py" ]  || die "main.py not found in $SAMPLE_DIR"
@@ -330,7 +358,7 @@ download_sample() {
   if [ -n "$zone" ]; then
     info "Detected pre-provisioned VM lab-setup in zone $zone (older 4-task form); cloning there too."
     if gcloud compute ssh lab-setup --project="$PROJECT_ID" --zone="$zone" --quiet \
-        --command="test -d $SAMPLE_DIR || (cd ~ && git clone $SAMPLE_REPO)" 2>&1 | tail -n 3; then
+        --command="test -d $SAMPLE_DIR || (cd ~ && git clone --depth 1 --filter=blob:none --sparse $SAMPLE_REPO python-docs-samples && git -C python-docs-samples sparse-checkout set appengine/standard_python3/hello_world)" 2>&1 | tail -n 3; then
       info "lab-setup VM clone done (or already present)."
     else
       warn "Clone on lab-setup VM failed; continuing with the Cloud Shell copy (current lab form needs only Cloud Shell)."
@@ -405,15 +433,21 @@ diagnostics() {
 
 # Poll until the version is SERVING and GET / returns the expected message.
 poll_serving() { # poll_serving <url> <expected-substring> <label>
-  local url="$1" expected="$2" label="$3" i verdict serving start=$SECONDS
+  local url="$1" expected="$2" label="$3" i verdict serving start=$SECONDS fail_count=0
   info "Polling $url$APP_ROUTE for: $expected ($label)"
   for i in $(seq 1 30); do
     fetch_app "$url"
     serving="$(serving_status)"
     verdict="$(classify_readiness "$HTTP_CODE" "$serving")"
     if [ "$verdict" = "FAIL" ]; then
-      diagnostics
-      die "HTTP $HTTP_CODE from the app URL: identity/IAM is blocking the request. Check the app URL and rerun."
+      fail_count=$((fail_count+1))
+      if [ "$fail_count" -ge 3 ]; then
+        diagnostics
+        die "HTTP $HTTP_CODE from the app URL on 3 consecutive polls: identity/IAM is blocking the request. Check the app URL and rerun."
+      fi
+      warn "HTTP $HTTP_CODE (poll $fail_count/3 before declaring an IAM block; deploy propagation grace)."
+    else
+      fail_count=0
     fi
     if [ "$HTTP_CODE" = "200" ] && echo "$HTTP_BODY" | grep -Fq "$expected"; then
       info "Serving OK: HTTP 200 with expected message ($label)."
