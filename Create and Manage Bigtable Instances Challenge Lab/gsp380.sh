@@ -1,6 +1,6 @@
 #!/bin/bash
 # GSP380 Create and Manage Bigtable Instances: Challenge Lab
-# marker: fix5-2026-12-14
+# marker: fix6-2026-12-14
 # Tasks: 1 instance+autoscaling | 2 tables+Dataflow imports+questions |
 #        3 replication cluster c2 | 4 backup+restore | 5 delete all
 # Resume-safe: rerun skips finished steps. Pauses once before Task 5 deletes.
@@ -171,10 +171,21 @@ poll_cluster_ready() { # $1 cluster, $2 timeout
   gcloud bigtable clusters describe "$1" "${CLUSTERS_DESCRIBE_FLAG}=$INSTANCE" 2>&1 | tail -n 30
   return 1
 }
-job_state() { # $1 job name -> prints normalized state of newest matching job
-  local raw
-  raw="$(gcloud dataflow jobs list --region="$REGION" --filter="name=$1" --format='value(state)' 2>/dev/null | head -n1)"
-  norm_state "$raw"
+job_state() { # $1 job name -> normalized state; reruns can leave several jobs
+  # with the same name, so aggregate by priority instead of trusting list order:
+  # any active job wins (wait for the newest import), then DONE, then failures.
+  local states st
+  states="$(gcloud dataflow jobs list --region="$REGION" --filter="name=$1" --format='value(state)' 2>/dev/null)"
+  [ -z "$states" ] && return 0
+  for st in $states; do
+    case "$(norm_state "$st")" in
+      RUNNING|PENDING|QUEUED|DRAINING|UPDATING) norm_state "$st"; return 0 ;;
+    esac
+  done
+  for st in $states; do
+    [ "$(norm_state "$st")" = "DONE" ] && { printf 'DONE'; return 0; }
+  done
+  norm_state "$(printf '%s' "$states" | head -n1)"
 }
 poll_job() { # $1 job name, $2 timeout
   local start=$SECONDS deadline=$((SECONDS + $2)) state=""
@@ -240,9 +251,10 @@ table_exists() { # $1 table; 0 = exists, 1 = not yet. CLI argument errors fail f
   rm -f "$err"; return 1
 }
 poll_table() { # $1 table, $2 timeout (genuine propagation delay only; CLI errors fail fast in table_exists)
-  local deadline=$((SECONDS + $2))
+  local start=$SECONDS deadline=$((SECONDS + $2))
   while [ $SECONDS -lt $deadline ]; do
     table_exists "$1" && { log "table $1 exists"; return 0; }
+    log "table $1 not visible yet (elapsed $((SECONDS-start))s, timeout $2s)"
     sleep 15
   done
   warn "Table $1 did not appear in $2s. Current tables:"
@@ -564,7 +576,7 @@ task5() {
 }
 
 main() {
-  echo "[gsp380] GSP380 fix5-2026-12-14 starting"
+  echo "[gsp380] GSP380 fix6-2026-12-14 starting"
   check_cli
   detect_project
   detect_zone
