@@ -3,18 +3,19 @@
 Course: https://www.skills.google/course_templates/650 (skill badge; challenge lab = GSP380)
 Lab: https://www.skills.google/focuses/92500
 
-Script marker: `fix5-2026-12-14` — always grep for it before running.
+Script marker: `fix6-2026-12-14` — always grep for it before running.
 
 ## Run in Cloud Shell
 
 ```bash
-curl -LO https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/3175a9676b2dbd0535c2c20ae7a78f92f9c7ba42/Create%20and%20Manage%20Bigtable%20Instances%20Challenge%20Lab/gsp380.sh
-grep -n "fix5-2026-12-14" gsp380.sh
+curl -LO https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/e94c8a68c1e5ebe2c7b4dc1c3e619749d3e5b237/Create%20and%20Manage%20Bigtable%20Instances%20Challenge%20Lab/gsp380.sh
+grep -n "fix6-2026-12-14" gsp380.sh
 chmod +x gsp380.sh
 ./gsp380.sh
 ```
 
-Script commit: `3175a9676b2dbd0535c2c20ae7a78f92f9c7ba42` (commit-pinned URL above; verified raw contains marker `fix5-2026-12-14`).
+Script commit: `e94c8a68c1e5ebe2c7b4dc1c3e619749d3e5b237` (commit-pinned URL above; verified raw contains marker `fix6-2026-12-14`).
+- fix6 (audit 14/12, after the live pass): `job_state` now aggregates every job with the same name by priority (any active job wins, then DONE, then failures) instead of trusting `jobs list` order -- reruns can leave an old DONE job beside a newer RUNNING import, and reading the old one would skip the wait and verify partial data. `poll_table` prints elapsed/timeout progress (the 900s restore poll was silent, which looked like a hang twice on 14/12). Mock tests: 8 job-state cases + poll progress, all pass.
 - fix5 (live failure 14/12): the Task 2 checkpoint requires the staging bucket `gs://<PROJECT_ID>` to be **multi-regional**; fix4 created it regional in the lab region and the checkpoint scored 10/20 with "Please create the multi-regional cloud storage bucket". The script now creates the bucket with `--location=US`, reads back location + locationType, and if a regional bucket with that name already exists it deletes it (Dataflow temp files only) and recreates it multi-regional before launching Dataflow -- this also applies on resume runs, because the checker inspects the bucket itself.
 - fix4 (live failure 14/12): `dataflow jobs list --format='value(state)'` returns human states (`Done`, `Running`) while the script compared against `JOB_STATE_DONE`, so the poll loop printed `job import-sessions state: Done` forever on a finished job. Script now normalizes every state (trim, uppercase, strip `JOB_STATE_` prefix) before comparing, exits the poll on the first terminal state, and prints elapsed time in each poll line; Bigtable READY polls are normalized the same way.
 
@@ -41,7 +42,7 @@ fix2 (live failure 14/12/2026): the installed gcloud spells the tables-list flag
 - **APIs:** check-first; a permission error on enable is a warning, not a stop. Dataflow API is restarted once only if a job launch fails (per lab note), then the launch is retried.
 - **CLI variance:** script checks each `gcloud bigtable/dataflow` subcommand and the `--edition` flag at run time and prints the route used, with a Bigtable Admin REST fallback (`https://bigtableadmin.googleapis.com/v2/projects/<PROJECT>/instances`, `edition=ENTERPRISE`) if the CLI lacks it.
 
-## Task 2 questions (mirror-reported, UNVERIFIED — confirm in the lab UI)
+## Task 2 questions (verified live 14/12/2026 — lab passed with these answers)
 
 - Q1 (user engagements): `red_shoes`
 - Q2 (product recommendations): `green_jacket` and `green_hat`
@@ -57,7 +58,7 @@ Verify with cbt after the imports finish, e.g.
 
 ## Unverified (only the live lab session can confirm)
 
-- Exact Task 2 question wording and the two answers above (official page crawl omits the question text; answers come from a community mirror).
+- Exact Task 2 question wording (official page crawl omits the question text; the two answers above were accepted in the live lab on 14/12/2026).
 - Whether the lab panel Zone equals the Cloud Shell default zone in your instance (script prints the detected zone for comparison).
 - `gcloud` field paths used for autoscaling read-back on your SDK version (script falls back to an idempotent update if read-back is empty).
 - Dataflow job-name reuse after a FAILED job of the same name (script relaunches with the lab-required name; if the launch is rejected for a name conflict, check Dataflow > Jobs and rerun).
