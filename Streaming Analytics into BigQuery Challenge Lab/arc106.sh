@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 # ARC106 — Streaming Analytics into BigQuery: Challenge Lab
-# Version marker: fix3-2026-12-15
+# Version marker: fix4-2026-12-15
+# fix4: Dataflow launch ensures the Dataflow service identity and passes
+# the Compute Engine default SA explicitly (--service-account-email /
+# environment.serviceAccountEmail); fix3 relied on the implicit worker
+# SA and died live with FAILED_PRECONDITION "service account exists and
+# is enabled".
 # fix3: leaner polls per user feedback 15 Dec 2026 -- job RUNNING poll
 # 600s/15s (was 900s/20s), BigQuery rows poll 360s/10s (was 600s/15s).
 #
@@ -67,7 +72,7 @@
 
 set -u
 
-SCRIPT_VERSION="fix3-2026-12-15"
+SCRIPT_VERSION="fix4-2026-12-15"
 
 # Bounded-poll knobs (overridable for tests).
 JOB_POLL_INTERVAL="${ARC106_JOB_POLL_INTERVAL:-15}"
@@ -588,6 +593,23 @@ except Exception as e:
     job_id="$active_id"
     info "Job $job_id already active — resuming, skipping launch."
   else
+    # fix4 (live failure 15 Dec 2026): classic launch died with
+    # FAILED_PRECONDITION "Please make sure the service account exists
+    # and is enabled" -- the implicit default worker SA was not usable.
+    # Create the Dataflow service identity first and pass the Compute
+    # Engine default SA explicitly as the worker service account.
+    gcloud services identity create --service=dataflow.googleapis.com --project="$PROJECT_ID" >/dev/null 2>&1 \
+      && info "Dataflow service identity ensured." \
+      || warn "Dataflow service identity create failed (may already exist); continuing."
+    PROJECT_NUMBER="$(gcloud projects describe "$PROJECT_ID" --format='value(projectNumber)' 2>/dev/null | tr -d '[:space:]')"
+    WORKER_SA="${PROJECT_NUMBER}-compute@developer.gserviceaccount.com"
+    if gcloud iam service-accounts describe "$WORKER_SA" --project="$PROJECT_ID" >/dev/null 2>&1; then
+      info "Worker service account: $WORKER_SA (exists)"
+    else
+      warn "Compute Engine default SA $WORKER_SA not found; listing service accounts:"
+      gcloud iam service-accounts list --project="$PROJECT_ID" --format='value(email)' 2>&1 | head -n 10
+      die "Worker service account $WORKER_SA does not exist; Dataflow cannot launch without one. Create/enable it, then rerun (script resumes at Task 4)."
+    fi
     if [[ -n "$existing" ]]; then
       info "Existing job(s) are in terminal state(s) (last seen: '$existing_state'); launching a fresh job with the lab name."
     fi
@@ -597,6 +619,7 @@ except Exception as e:
         create_or_exists "Dataflow job $JOB" gcloud dataflow jobs run "$JOB" \
           --gcs-location "$CLASSIC_TEMPLATE" \
           "$DF_REGION_FLAG=$REGION" --project="$PROJECT_ID" \
+          --service-account-email "$WORKER_SA" \
           --staging-location "gs://$PROJECT_ID/temp" \
           --parameters "inputTopic=projects/$PROJECT_ID/topics/$TOPIC,outputTableSpec=$PROJECT_ID:$DATASET.$TABLE" \
           || die "Dataflow launch failed (classic CLI route). See the error above; rerun to resume."
@@ -606,6 +629,7 @@ except Exception as e:
         create_or_exists "Dataflow job $JOB" gcloud dataflow flex-template run "$JOB" \
           --template-file-gcs-location "$FLEX_TEMPLATE" \
           "$DF_REGION_FLAG=$REGION" --project="$PROJECT_ID" \
+          --service-account-email "$WORKER_SA" \
           --temp-location "gs://$PROJECT_ID/temp" \
           --parameters "inputTopic=projects/$PROJECT_ID/topics/$TOPIC,outputTableSpec=$PROJECT_ID:$DATASET.$TABLE" \
           || die "Dataflow launch failed (flex CLI route). See the error above; rerun to resume."
@@ -614,7 +638,7 @@ except Exception as e:
         info "Launching classic template via REST templates:launch: $CLASSIC_TEMPLATE"
         rest_call POST \
           "https://dataflow.googleapis.com/v1b3/projects/$PROJECT_ID/locations/$REGION/templates:launch?gcsPath=$CLASSIC_TEMPLATE" \
-          "{\"jobName\":\"$JOB\",\"parameters\":{\"inputTopic\":\"projects/$PROJECT_ID/topics/$TOPIC\",\"outputTableSpec\":\"$PROJECT_ID:$DATASET.$TABLE\"},\"environment\":{\"tempLocation\":\"gs://$PROJECT_ID/temp\"}}" \
+          "{\"jobName\":\"$JOB\",\"parameters\":{\"inputTopic\":\"projects/$PROJECT_ID/topics/$TOPIC\",\"outputTableSpec\":\"$PROJECT_ID:$DATASET.$TABLE\"},\"environment\":{\"tempLocation\":\"gs://$PROJECT_ID/temp\",\"serviceAccountEmail\":\"$WORKER_SA\"}}" \
           >/dev/null || die "Dataflow launch failed (REST route)."
         ;;
     esac
