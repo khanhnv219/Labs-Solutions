@@ -1,7 +1,7 @@
 #!/bin/bash
 # ARC101 - Monitor and Manage Google Cloud Resources: Challenge Lab
 # Course: Monitor and Manage Google Cloud Resources (course_templates/653)
-# Marker: fix2-2026-12-14
+# Marker: fix3-2026-12-14
 # Matched against lab manual last updated November 5, 2026 (focuses/60441).
 # Tasks: 1) bucket + Storage Object Viewer for second user
 #        2) Pub/Sub topic
@@ -9,11 +9,18 @@
 #           verified by uploading travel.jpg and polling for the thumbnail object
 #        4) alerting policy "Active Cloud Run Function Instances" (> 0) with
 #           email notification channel
+# fix3 (B3 audit, GSP380 lessons): ALREADY_EXISTS on bucket/topic/channel/
+# policy create is a resume success, function state is normalised before
+# comparison with terminal-failure exit, deploy/monitoring flags are
+# detected from --help with immediate flip/REST retry on "unrecognized
+# arguments", policy/channel existence matching tolerates JSON spacing
+# and prints the list on mismatch, the API-enable check reads the real
+# exit code, and the Task 1 IAM resume check verifies member AND role.
 # Runs straight through. No destructive steps, so no pauses.
 # Resume-safe: every task checks its finished state first and skips if done.
 
 set -u
-MARKER="fix2-2026-12-14"
+MARKER="fix3-2026-12-14"
 echo "=== ARC101 script marker: $MARKER ==="
 
 # ---------- helpers ----------
@@ -43,13 +50,64 @@ poll_until() {
   done
 }
 
-# Classify a function state string: ACTIVE passes, anything else does not.
+# === B3 helpers begin (mock-testable: extract this block and source it) ===
+# Normalise a state string before comparing: trim, uppercase, strip the
+# JOB_STATE_ enum prefix (gcloud value(state) can return human case like
+# Active while scripts compare ACTIVE -- GSP380 fix4 lesson).
+normalize_state() {
+  printf '%s' "$1" | tr -d '\r' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' \
+    | tr '[:lower:]' '[:upper:]' | sed 's/^JOB_STATE_//'
+}
+# Classify a function state string (normalised first): ACTIVE passes (0),
+# terminal failures return 2, anything else is still-in-progress (1).
 classify_function_state() {
-  case "$1" in
+  case "$(normalize_state "$1")" in
     ACTIVE) return 0 ;;
+    FAILED|CANCELLED|DRAINED|STOPPED) return 2 ;;
     *) return 1 ;;
   esac
 }
+# flag_present --flag CMD... : true when CMD --help lists the flag with a
+# word boundary (so --region does not match a --regions-only help text).
+flag_present() {
+  local flag="$1"; shift
+  "$@" --help 2>&1 | grep -qE -- "${flag}([=[:space:]]|$)"
+}
+# create_or_exists LABEL CMD... : run a create command; ALREADY_EXISTS is
+# a resume success, never a die. On "unrecognized arguments" the
+# --region/--regions spelling is flipped once and retried immediately.
+# Real stderr is printed for every failed attempt.
+create_or_exists() {
+  local label="$1"; shift
+  local out rc
+  out="$("$@" 2>&1)"; rc=$?
+  if (( rc == 0 )); then [[ -n "$out" ]] && echo "$out"; return 0; fi
+  echo "$out" >&2
+  if grep -qiE 'ALREADY_EXISTS|already exists' <<<"$out"; then
+    log "$label: ALREADY_EXISTS -- treating as resume success, continuing."
+    return 0
+  fi
+  if grep -qiE 'unrecognized arguments|no such option|unknown flag' <<<"$out"; then
+    local -a cmd=("$@") i flipped=0
+    for i in "${!cmd[@]}"; do
+      case "${cmd[$i]}" in
+        --region=*)  cmd[$i]="--regions=${cmd[$i]#--region=}"; flipped=1 ;;
+        --regions=*) cmd[$i]="--region=${cmd[$i]#--regions=}"; flipped=1 ;;
+      esac
+    done
+    if (( flipped == 1 )); then
+      warn "$label: flag spelling rejected (see stderr above). Retrying once immediately with the flipped spelling..."
+      out="$("${cmd[@]}" 2>&1)"; rc=$?
+      [[ -n "$out" ]] && echo "$out" >&2
+      if (( rc == 0 )) || grep -qiE 'ALREADY_EXISTS|already exists' <<<"$out"; then
+        log "$label: succeeded after flag-spelling flip."
+        return 0
+      fi
+    fi
+  fi
+  return 1
+}
+# === B3 helpers end ===
 
 prompt_validated() {
   # usage: prompt_validated VARNAME "prompt text" "regex"
@@ -165,8 +223,10 @@ for api in storage.googleapis.com pubsub.googleapis.com cloudfunctions.googleapi
     log "API already enabled: $api"
   else
     log "Enabling API: $api"
-    if ! gcloud services enable "$api" --project="$PROJECT_ID" 2>&1 | tail -n 3; then
-      warn "could not enable $api (student accounts often lack permission); continuing - it may already work"
+    api_out="$(gcloud services enable "$api" --project="$PROJECT_ID" 2>&1)"; api_rc=$?
+    if [ "$api_rc" -ne 0 ]; then
+      warn "could not enable $api (student accounts often lack permission); continuing - it may already work. gcloud output:"
+      printf '%s\n' "$api_out" | tail -n 3 >&2
     fi
   fi
 done
@@ -184,11 +244,12 @@ if bucket_exists; then
   log "Resume: bucket already exists, skipping creation"
 else
   if [ "$STORAGE_ROUTE" = "gcloud storage" ]; then
-    gcloud storage buckets create "gs://$BUCKET_NAME" --project="$PROJECT_ID" --location="$REGION" \
-      || die "bucket creation failed"
+    create_or_exists "Bucket gs://$BUCKET_NAME" gcloud storage buckets create "gs://$BUCKET_NAME" --project="$PROJECT_ID" --location="$REGION" \
+      || die "bucket creation failed (see stderr above)"
   else
-    gsutil mb -p "$PROJECT_ID" -l "$REGION" "gs://$BUCKET_NAME" || die "bucket creation failed"
+    create_or_exists "Bucket gs://$BUCKET_NAME" gsutil mb -p "$PROJECT_ID" -l "$REGION" "gs://$BUCKET_NAME" || die "bucket creation failed (see stderr above)"
   fi
+  bucket_exists || die "bucket gs://$BUCKET_NAME still not visible after creation"
 fi
 # Read back effective location
 if [ "$STORAGE_ROUTE" = "gcloud storage" ]; then
@@ -200,8 +261,9 @@ log "Bucket location read back: ${BUCKET_LOC:-unknown}"
 
 log "Task 1: grant Storage Object Viewer to $BUCKET_USER on project $PROJECT_ID"
 iam_has_binding() {
-  gcloud projects get-iam-policy "$PROJECT_ID" --format=json 2>/dev/null \
-    | grep -q "\"user:$BUCKET_USER\""
+  # Verify member AND role (fix3): the user holding some other role must
+  # not make the script skip the Storage Object Viewer grant.
+  member_has_project_role "user:$BUCKET_USER" "roles/storage.objectViewer"
 }
 if iam_has_binding; then
   log "Resume: IAM binding for $BUCKET_USER already present (verify role in output below)"
@@ -222,7 +284,7 @@ log "Task 2: Pub/Sub topic $TOPIC_NAME"
 if gcloud pubsub topics describe "$TOPIC_NAME" --project="$PROJECT_ID" >/dev/null 2>&1; then
   log "Resume: topic already exists, skipping creation"
 else
-  gcloud pubsub topics create "$TOPIC_NAME" --project="$PROJECT_ID" || die "topic creation failed"
+  create_or_exists "Topic $TOPIC_NAME" gcloud pubsub topics create "$TOPIC_NAME" --project="$PROJECT_ID" || die "topic creation failed (see stderr above)"
 fi
 gcloud pubsub topics describe "$TOPIC_NAME" --project="$PROJECT_ID" --format='value(name)' \
   | sed 's/^/Topic read back: /'
@@ -289,6 +351,21 @@ function_state() {
 function_active() {
   local s; s="$(function_state)"
   classify_function_state "$s"
+}
+# Poll for ACTIVE with elapsed progress; exit 1 immediately on a terminal
+# failure state instead of burning the full timeout (fix3).
+poll_function_active() { # timeout_s interval_s
+  local timeout_s="$1" interval_s="$2" start=$SECONDS elapsed=0 s rc
+  while :; do
+    s="$(function_state)"
+    classify_function_state "$s"; rc=$?
+    elapsed=$((SECONDS - start))
+    log "Function state: '${s:-<none>}' (normalised: $(normalize_state "$s")) elapsed ${elapsed}s / ${timeout_s}s"
+    if [ "$rc" -eq 0 ]; then log "Function ACTIVE state: OK (after ${elapsed}s)"; return 0; fi
+    if [ "$rc" -eq 2 ]; then warn "Function reached terminal failure state '${s}'; stopping the poll early."; return 1; fi
+    if [ "$elapsed" -ge "$timeout_s" ]; then warn "Function ACTIVE state: not ready after ${elapsed}s (timeout ${timeout_s}s)"; return 1; fi
+    sleep "$interval_s"
+  done
 }
 trigger_ok() {
   gcloud functions describe "$FUNCTION_NAME" --gen2 --region="$REGION" --project="$PROJECT_ID" \
@@ -369,17 +446,43 @@ cat > package.json <<'EOF_PKG'
 }
 EOF_PKG
 
+# Detect the deploy trigger-flag spelling from --help (fix3): the lab-text
+# route is --trigger-resource/--trigger-event; newer Gen2 CLIs spell the
+# storage trigger --trigger-bucket. The detected route is printed.
+TRIGGER_ROUTE="resource"
+if flag_present --trigger-resource gcloud functions deploy; then
+  TRIGGER_ROUTE="resource"; log "Deploy trigger flags (from --help): --trigger-resource/--trigger-event"
+elif flag_present --trigger-bucket gcloud functions deploy; then
+  TRIGGER_ROUTE="bucket"; log "Deploy trigger flags (from --help): --trigger-bucket"
+else
+  warn "gcloud functions deploy --help shows neither --trigger-resource nor --trigger-bucket; trying the lab-text route and relying on the unrecognized-arguments flip."
+fi
 deploy_function() {
-  gcloud functions deploy "$FUNCTION_NAME" \
-    --gen2 \
-    --runtime=nodejs22 \
-    --trigger-resource="$BUCKET_NAME" \
-    --trigger-event=google.storage.object.finalize \
-    --entry-point=thumbnail \
-    --region="$REGION" \
-    --project="$PROJECT_ID" \
-    --source=. \
-    --quiet
+  local out rc
+  if [ "$TRIGGER_ROUTE" = "bucket" ]; then
+    out="$(gcloud functions deploy "$FUNCTION_NAME" \
+      --gen2 --runtime=nodejs22 \
+      --trigger-bucket="$BUCKET_NAME" \
+      --trigger-location="$REGION" \
+      --entry-point=thumbnail \
+      --region="$REGION" --project="$PROJECT_ID" --source=. --quiet 2>&1)"; rc=$?
+  else
+    out="$(gcloud functions deploy "$FUNCTION_NAME" \
+      --gen2 --runtime=nodejs22 \
+      --trigger-resource="$BUCKET_NAME" \
+      --trigger-event=google.storage.object.finalize \
+      --entry-point=thumbnail \
+      --region="$REGION" --project="$PROJECT_ID" --source=. --quiet 2>&1)"; rc=$?
+  fi
+  [[ -n "$out" ]] && printf '%s\n' "$out" >&2
+  if [ "$rc" -ne 0 ] && [ "${DEPLOY_FLIPPED:-0}" = "0" ] && printf '%s' "$out" | grep -qiE 'unrecognized arguments|no such option|unknown flag'; then
+    warn "Deploy flag rejected by this gcloud (see stderr above). Flipping the trigger-flag spelling and retrying once immediately..."
+    DEPLOY_FLIPPED=1
+    if [ "$TRIGGER_ROUTE" = "resource" ]; then TRIGGER_ROUTE="bucket"; else TRIGGER_ROUTE="resource"; fi
+    deploy_function
+    return $?
+  fi
+  return "$rc"
 }
 
 if function_active && trigger_ok; then
@@ -389,7 +492,7 @@ else
   for attempt in 1 2 3 4 5; do
     log "Deploy attempt $attempt/5..."
     if deploy_function; then
-      if poll_until 600 20 "Function ACTIVE state" function_active; then
+      if poll_function_active 600 20; then
         DEPLOY_OK=1; break
       fi
     fi
@@ -487,9 +590,25 @@ if [ -n "$CHANNEL_NAME" ]; then
   log "Resume: email notification channel already exists: $CHANNEL_NAME"
 else
   if [ "$MONITORING_ROUTE" = "cli" ]; then
-    CHANNEL_NAME="$(gcloud alpha monitoring channels create --project="$PROJECT_ID" \
+    chan_out="$(gcloud alpha monitoring channels create --project="$PROJECT_ID" \
       --display-name="ARC101 personal email" --type=email \
-      --channel-labels="email_address=$PERSONAL_EMAIL" --format='value(name)' 2>/dev/null || true)"
+      --channel-labels="email_address=$PERSONAL_EMAIL" --format='value(name)' 2>&1)"; chan_rc=$?
+    if [ "$chan_rc" -eq 0 ]; then
+      CHANNEL_NAME="$(printf '%s' "$chan_out" | tail -n 1)"
+    else
+      echo "$chan_out" >&2
+      if printf '%s' "$chan_out" | grep -qiE 'ALREADY_EXISTS|already exists'; then
+        log "Notification channel: ALREADY_EXISTS -- treating as resume success, re-reading its name."
+        CHANNEL_NAME="$(channel_name_existing || true)"
+      elif printf '%s' "$chan_out" | grep -qiE 'unrecognized arguments|no such option|unknown flag'; then
+        warn "Monitoring CLI flag rejected (see stderr above). Switching to the Monitoring REST route immediately..."
+        MONITORING_ROUTE="rest"
+        CHANNEL_NAME="$(curl -s -X POST -H "Authorization: Bearer $(rest_token)" -H 'Content-Type: application/json' \
+          -d "{\"type\":\"email\",\"displayName\":\"ARC101 personal email\",\"labels\":{\"email_address\":\"$PERSONAL_EMAIL\"}}" \
+          "https://monitoring.googleapis.com/v3/projects/$PROJECT_ID/notificationChannels" 2>/dev/null \
+          | grep -o '"name": "[^"]*"' | head -n 1 | cut -d'"' -f4)"
+      fi
+    fi
   else
     CHANNEL_NAME="$(curl -s -X POST -H "Authorization: Bearer $(rest_token)" -H 'Content-Type: application/json' \
       -d "{\"type\":\"email\",\"displayName\":\"ARC101 personal email\",\"labels\":{\"email_address\":\"$PERSONAL_EMAIL\"}}" \
@@ -505,12 +624,19 @@ fi
 
 policy_exists() {
   if [ "$MONITORING_ROUTE" = "cli" ]; then
-    gcloud alpha monitoring policies list --project="$PROJECT_ID" --format='value(displayName)' 2>/dev/null \
-      | grep -qx "$POLICY_NAME"
+    local names
+    names="$(gcloud alpha monitoring policies list --project="$PROJECT_ID" --format='value(displayName)' 2>/dev/null || true)"
+    if printf '%s\n' "$names" | grep -qxF "$POLICY_NAME"; then return 0; fi
+    log "Existing alert policies (displayName): ${names:-<none listed>}"
+    return 1
   else
-    curl -s -H "Authorization: Bearer $(rest_token)" \
-      "https://monitoring.googleapis.com/v3/projects/$PROJECT_ID/alertPolicies" 2>/dev/null \
-      | grep -q "\"displayName\": \"$POLICY_NAME\""
+    local body
+    body="$(curl -s -H "Authorization: Bearer $(rest_token)" \
+      "https://monitoring.googleapis.com/v3/projects/$PROJECT_ID/alertPolicies" 2>/dev/null || true)"
+    # Match both JSON spacings ("displayName": "X" and "displayName":"X").
+    if printf '%s' "$body" | grep -qE "\"displayName\": ?\"$POLICY_NAME\""; then return 0; fi
+    log "Existing alert policies (displayName values): $(printf '%s' "$body" | grep -oE '"displayName": ?"[^"]*"' | head -n 10)"
+    return 1
   fi
 }
 
@@ -547,8 +673,19 @@ else
 }
 EOF_POL
   if [ "$MONITORING_ROUTE" = "cli" ]; then
-    gcloud alpha monitoring policies create --project="$PROJECT_ID" \
-      --policy-from-file=alert-policy.json || die "alert policy creation failed (CLI route)"
+    if create_or_exists "Alert policy $POLICY_NAME" gcloud alpha monitoring policies create --project="$PROJECT_ID" \
+      --policy-from-file=alert-policy.json; then
+      :
+    elif policy_exists; then
+      log "Alert policy present after CLI attempt -- continuing."
+    else
+      warn "CLI policy create failed (see stderr above). Trying the Monitoring REST route..."
+      curl -s -X POST -H "Authorization: Bearer $(rest_token)" -H 'Content-Type: application/json' \
+        -d @alert-policy.json \
+        "https://monitoring.googleapis.com/v3/projects/$PROJECT_ID/alertPolicies" \
+        | head -c 500; echo
+      policy_exists || die "alert policy creation failed (CLI and REST routes)"
+    fi
   else
     curl -s -X POST -H "Authorization: Bearer $(rest_token)" -H 'Content-Type: application/json' \
       -d @alert-policy.json \
