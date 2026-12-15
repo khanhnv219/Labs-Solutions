@@ -1,7 +1,7 @@
 # Deploy and Secure Serverless APIs with API Gateway: Challenge Lab || [ARC109](https://www.skills.google/focuses/61484?parent=catalog) ||
 
 Course: [Deploy and Secure Serverless APIs with API Gateway (course 662)](https://www.skills.google/course_templates/662) — this script covers **only the challenge lab** (ARC109), not the other labs in the course.
-Manual Last Updated October 13, 2026. Script marker: `arc109 fix3-2026-12-14`. fix3 treats ALREADY_EXISTS on any create (API, config, gateway, topic, subscription, CLI and REST) as a resume success with real stderr printed, runtime-detects the functions-list regions flag and api-gateway create flags from `--help` (missing expected flags route creation to REST), and prints elapsed progress during deploy-retry waits.
+Manual Last Updated October 13, 2026. Script marker: `arc109 fix4-2026-12-15`. fix4 fixes a live failure from 15 Dec 2026: the direct-invoke helper ran inside `$(...)`, so the HTTP code it set never reached the caller and `set -u` stopped the script right after the function went ACTIVE; the helper now sets its results in the current shell. fix3 treats ALREADY_EXISTS on any create (API, config, gateway, topic, subscription, CLI and REST) as a resume success with real stderr printed, runtime-detects the functions-list regions flag and api-gateway create flags from `--help` (missing expected flags route creation to REST), and prints elapsed progress during deploy-retry waits.
 
 ## Panel values you must copy
 
@@ -14,8 +14,8 @@ Project ID is auto-detected from `gcloud config` and printed (prompted only if d
 ## Run the following commands in CloudShell
 
 ```bash
-curl -LO https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/f6e7313b7b26040b5230b80b7aec6cd96656ca40/Getting%20Started%20with%20API%20Gateway%20Challenge%20Lab/arc109.sh
-grep -n "arc109 fix3-2026-12-14" arc109.sh
+curl -LO https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/e966288487e3668409d500011e6c44abad4492d8/Getting%20Started%20with%20API%20Gateway%20Challenge%20Lab/arc109.sh
+grep -n "arc109 fix4-2026-12-15" arc109.sh
 chmod +x arc109.sh
 ./arc109.sh
 ```
