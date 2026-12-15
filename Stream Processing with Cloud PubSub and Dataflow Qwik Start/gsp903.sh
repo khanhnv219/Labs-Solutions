@@ -3,7 +3,7 @@
 # Course: Create a Streaming Data Lake on Cloud Storage (course_templates/705)
 # Lab guide: https://www.skills.google/focuses/18457 (Manual Last Updated
 # November 24, 2026; Lab Last Tested April 15, 2026)
-# Version marker: fix1-2026-12-15
+# Version marker: fix2-2026-12-15
 #
 # Task map (current guide):
 #   Setup checkpoint: disable (--force) then enable the Dataflow API.
@@ -24,7 +24,7 @@
 # resume-safe: existing resources are detected and skipped, an active
 # Dataflow job is reused, and the Dataflow API bounce runs once.
 
-MARKER="fix1-2026-12-15"
+MARKER="fix2-2026-12-15"
 set -uo pipefail
 
 echo "=== GSP903 Stream Processing with Cloud Pub/Sub and Dataflow ($MARKER) ==="
@@ -241,13 +241,19 @@ DF_REGION_FLAG="--region"
 gcloud dataflow jobs list --help 2>&1 | grep -q -- '--region' || DF_REGION_FLAG="--location"
 
 find_job_id() {
-  local min_time="${1:-}" rows rid rstate rtime best="" best_time=""
+  # fix2 (live 15 Dec 2026): this gcloud's jobs list csv returns an
+  # EMPTY createTime field, so comparing it against the submit-start
+  # time skipped every row and the running job was never found. Skip
+  # the time filter when createTime is empty, and exclude the known
+  # previous job id ($2) so a stale FAILED job is still ignored.
+  local min_time="${1:-}" exclude_id="${2:-}" rows rid rstate rtime best="" best_time=""
   rows="$(gcloud dataflow jobs list --project="$PROJECT_ID" "$DF_REGION_FLAG=$REGION" \
     --filter="name=$JOB_NAME" --format='csv[no-heading](id,state,createTime)' 2>/dev/null || true)"
   if [ -n "$rows" ]; then
     while IFS=, read -r rid rstate rtime; do
       [ -n "$rid" ] || continue
-      if [ -n "$min_time" ] && [[ "$rtime" < "$min_time" ]]; then continue; fi
+      [ -n "$exclude_id" ] && [ "$rid" = "$exclude_id" ] && continue
+      if [ -n "$min_time" ] && [ -n "$rtime" ] && [[ "$rtime" < "$min_time" ]]; then continue; fi
       if is_active_state "$rstate"; then printf '%s' "$rid"; return 0; fi
       if [ -z "$best" ] || [[ "$rtime" > "$best_time" ]]; then best="$rid"; best_time="$rtime"; fi
     done <<<"$rows"
@@ -273,6 +279,7 @@ print_job_diagnostics() {
 }
 
 submit_job() {
+  local prev_job_id="${JOB_ID:-}"
   JOB_ID=""
   local submit_min_time
   submit_min_time="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -298,11 +305,11 @@ submit_job() {
   info "Submitter PID=$submit_pid; log: $PIPELINE_DIR/dataflow-submit.log"
   while [ "$SECONDS" -lt "$deadline" ]; do
     n=$((n+1))
-    JOB_ID="$(find_job_id "$submit_min_time" || true)"
+    JOB_ID="$(find_job_id "$submit_min_time" "$prev_job_id" || true)"
     [ -n "$JOB_ID" ] && break
     info "[$n] waiting for the Dataflow job id... elapsed=$((SECONDS-start))s/300s"
     if ! kill -0 "$submit_pid" 2>/dev/null; then
-      JOB_ID="$(find_job_id "$submit_min_time" || true)"
+      JOB_ID="$(find_job_id "$submit_min_time" "$prev_job_id" || true)"
       [ -n "$JOB_ID" ] && break
       echo "--- dataflow-submit.log (tail) ---"; tail -n 50 dataflow-submit.log || true
       echo "Dataflow submitter exited before a job id appeared. See the log above." >&2
