@@ -1,6 +1,12 @@
 #!/bin/bash
 # ARC109 Deploy and Secure Serverless APIs with API Gateway: Challenge Lab
-# arc109 fix3-2026-12-14
+# arc109 fix4-2026-12-15
+# fix4: invoke_function_direct no longer runs inside $(...) - a function
+#       called in command substitution runs in a subshell, so DIRECT_CODE
+#       set inside it never reached the caller and set -u killed fix3 at
+#       the Task 1 verify line (live failure 15 Dec 2026, function was
+#       already ACTIVE). The helper now sets DIRECT_BODY/DIRECT_CODE
+#       globals in the current shell; callers read them directly.
 # fix3: ALREADY_EXISTS on any create (API, config, gateway, topic,
 #       subscription) is a resume success with real stderr printed, never a
 #       die (describe-guards stay, this covers describe races/flag misses);
@@ -18,7 +24,7 @@
 # Resume-safe: reruns detect finished tasks and skip them.
 
 set -u
-MARKER="arc109 fix3-2026-12-14"
+MARKER="arc109 fix4-2026-12-15"
 echo "=== $MARKER ==="
 
 FUNCTION_NAME="gcfunction"
@@ -274,12 +280,12 @@ function_state() {
 function_uri() {
   gcloud functions describe "$FUNCTION_NAME" --region="$REGION" --gen2 --project="$PROJECT_ID" --format='value(serviceConfig.uri)' 2>/dev/null | tr -d '[:space:]'
 }
-invoke_function_direct() { # echoes body; sets DIRECT_CODE
+DIRECT_BODY=""; DIRECT_CODE=""
+invoke_function_direct() { # sets DIRECT_BODY and DIRECT_CODE globals; call WITHOUT $(...) so the globals survive (fix4)
   local uri="$1"
   DIRECT_BODY="$(curl -s -m 30 -w '\n%{http_code}' "$uri/" 2>/dev/null || true)"
   DIRECT_CODE="$(echo "$DIRECT_BODY" | tail -1)"
   DIRECT_BODY="$(echo "$DIRECT_BODY" | sed '$d')"
-  echo "$DIRECT_BODY"
 }
 
 wait_function_active() { # bounded 5 min
@@ -374,7 +380,7 @@ if [ -n "$EXISTING_STATE" ]; then
   echo "Function already exists (state: $EXISTING_STATE). Checking which code version is live (resume detection)."
   wait_function_active || exit 1
   URI="$(function_uri)"
-  BODY="$(invoke_function_direct "$URI")"
+  invoke_function_direct "$URI"; BODY="$DIRECT_BODY"
   echo "Direct invoke GET $URI/ -> HTTP $DIRECT_CODE body: $BODY"
   case "$BODY" in
     *"Message sent to Topic demo-topic"*)
@@ -398,7 +404,7 @@ if [ -z "$URI" ]; then
 else
   echo "Function URI (from describe): $URI"
 fi
-BODY="$(invoke_function_direct "$URI")"
+invoke_function_direct "$URI"; BODY="$DIRECT_BODY"
 echo "Task 1 verify: GET $URI/ -> HTTP $DIRECT_CODE body: $BODY"
 if [ "$TASK3_CODE_DEPLOYED" = "0" ]; then
   case "$BODY" in
@@ -589,7 +595,7 @@ poll_gateway_route() { # bounded seconds; returns 0 on 200, 3 on persistent 404+
         print_gateway_diagnostics; print_function_diagnostics; return 1 ;;
       PASS_READY_404)
         echo "Gateway is ACTIVE and serving, but $ROUTE_PATH returned 404. Verifying backend directly before deciding:"
-        local b; b="$(invoke_function_direct "$URI")"
+        local b; invoke_function_direct "$URI"; b="$DIRECT_BODY"
         echo "Backend direct GET $URI/ -> HTTP $DIRECT_CODE body: $b"
         echo "Backend reachable; gateway route mismatch suspected (stale config backend or spec path). Retrying route for a real 200..." ;;
       *) echo "Route not ready yet; retrying..." ;;
@@ -661,7 +667,7 @@ else
   deploy_function || exit 1
   wait_function_active || exit 1
   URI="$(function_uri)"; [ -n "$URI" ] || URI="https://${FUNCTION_NAME}-${PROJECT_NUMBER}.${REGION}.run.app"
-  BODY="$(invoke_function_direct "$URI")"
+  invoke_function_direct "$URI"; BODY="$DIRECT_BODY"
   echo "Task 3 code verify (direct): GET $URI/ -> HTTP $DIRECT_CODE body: $BODY"
 fi
 
