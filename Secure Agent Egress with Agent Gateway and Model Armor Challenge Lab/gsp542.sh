@@ -2,7 +2,7 @@
 # GSP542 Secure Agent Egress with Agent Gateway and Model Armor: Challenge Lab
 # Course 1841, lab https://www.skills.google/course_templates/1841/labs/650317
 # Manual Last Updated November 10, 2026; Lab Last Tested November 10, 2026.
-# Version marker: fix4-2026-12-15
+# Version marker: fix5-2026-12-15
 #
 # The lab is Terraform-based: a starter main.tf in the project assets
 # bucket carries TODO sections for Tasks 2-4. This script downloads the
@@ -32,7 +32,7 @@
 # section so it can be aligned. Reruns resume: Terraform state and
 # already-patched sections are detected.
 
-MARKER="fix4-2026-12-15"
+MARKER="fix5-2026-12-15"
 set -uo pipefail
 
 echo "=== GSP542 Secure Agent Egress ($MARKER) ==="
@@ -352,7 +352,7 @@ if [ ! -x df-env/bin/python ]; then
   python3 -m venv df-env || die "venv creation failed."
   ./df-env/bin/pip install -q -U pip || true
 fi
-./df-env/bin/pip install -q "google-cloud-aiplatform[agent_engines]>=1.149.0" "google-adk" \
+./df-env/bin/pip install -q "google-cloud-aiplatform[agent_engines]>=1.149.0,<1.154.0" "google-adk[a2a,agent-identity]==1.34.0" \
   || die "pip install of google-cloud-aiplatform[agent_engines] / google-adk failed."
 [ -f deploy_agent.py ] || die "deploy_agent.py not found in $AGENT_DIR. Listing:"$'\n'"$(ls -la | head -n 30)"
 
