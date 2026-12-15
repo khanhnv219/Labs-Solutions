@@ -2,13 +2,52 @@
 # GSP542 Secure Agent Egress with Agent Gateway and Model Armor: Challenge Lab
 # Course 1841, lab https://www.skills.google/course_templates/1841/labs/650317
 # Manual Last Updated November 10, 2026; Lab Last Tested November 10, 2026.
-# Version marker: fix6-2026-12-15
+# Version marker: fix9-2026-12-15
 #
 # The lab is Terraform-based: a starter main.tf in the project assets
 # bucket carries TODO sections for Tasks 2-4. This script downloads the
 # assets, completes the TODOs exactly as the lab text directs, applies
 # Terraform stage by stage with the lab's own retry notes, deploys the
-# agent with deploy_agent.py, pauses for the manual Playground
+# agent with 
+# --- fix9: gateway name read-back (never hand-build the resource name) ---
+resolve_gateway_name() {
+  local gw
+  gw="$(gcloud network-services agent-gateways list --location="$REGION" \
+        --project="$PROJECT_ID" --format='value(name)' 2>/dev/null | head -1)"
+  if [ -z "$gw" ]; then
+    echo "[fix9][ERROR] No Agent Gateway found in $REGION; stop before deploy." >&2
+    return 1
+  fi
+  case "$gw" in
+    projects/*/locations/*/agentGateways/*) echo "$gw" ;;
+    *) echo "[fix9][ERROR] Unexpected gateway name format: $gw" >&2; return 1 ;;
+  esac
+}
+check_mcp_invoker_sa() {
+  if gcloud iam service-accounts describe "agent-mcp-invoker@$PROJECT_ID.iam.gserviceaccount.com" \
+       --project="$PROJECT_ID" >/dev/null 2>&1; then
+    echo "agent-mcp-invoker@$PROJECT_ID.iam.gserviceaccount.com"
+  else
+    echo "[fix9][ERROR] agent-mcp-invoker SA not found; list SAs and stop." >&2
+    gcloud iam service-accounts list --project="$PROJECT_ID" --format='value(email)' >&2
+    return 1
+  fi
+}
+grant_registry_before_deploy() {
+  local pn sa
+  pn="$(gcloud projects describe "$PROJECT_ID" --format='value(projectNumber)')"
+  sa="service-${pn}@gcp-sa-aiplatform-re.iam.gserviceaccount.com"
+  gcloud projects add-iam-policy-binding "$PROJECT_ID" \
+    --member="serviceAccount:$sa" --role="roles/agentregistry.viewer" \
+    --condition=None >/dev/null 2>&1 || \
+    echo "[fix9][WARN] registry viewer grant failed for $sa; discovery may 403." >&2
+  gcloud projects add-iam-policy-binding "$PROJECT_ID" \
+    --member="serviceAccount:$sa" --role="roles/aiplatform.user" \
+    --condition=None >/dev/null 2>&1 || true
+}
+# --- end fix9 ---
+
+deploy_agent.py, pauses for the manual Playground
 # prompt-injection test, then verifies the Model Armor BLOCKED event
 # in Cloud Logging.
 #
@@ -35,8 +74,31 @@
 # if a TODO shape is not recognised the script stops and prints the
 # section so it can be aligned. Reruns resume: Terraform state and
 # already-patched sections are detected.
+# fix7: the starter agent/tools.py does a lazy relative import
+# (`from . import agent as _agent`) inside list_mcp_connections, but
+# Agent Engine loads tools.py as a top-level module, so the call dies
+# with "attempted relative import with no known parent package"
+# (live 2026-12-15). fix7 rewrites that import with an absolute
+# fallback, verifies the replacement really happened (never prints
+# "patched" on a no-op), byte-compiles the file, and invalidates the
+# recorded engine so a rerun redeploys instead of resuming the broken
+# deployment.
+# fix8: two live-proven holes in fix7 (2026-12-15). (1) fix7's
+# UNCHANGED shortcut accepted any file containing both fallback strings
+# without byte-compiling, so the double-try IndentationError file a
+# manual patch produced live would have resumed broken. fix8
+# canonicalises the import block (original, single try/except, and the
+# broken double-try form all become one canonical block) and
+# byte-compiles on every path. (2) Engine resume trusted the state
+# file alone, so a tools.py fixed by hand outside the script still
+# resumed the stale engine and the Playground prompt hit the old code
+# (live 15:48). fix8 keys resume on a hash of the agent sources: any
+# source change since the recorded deploy forces a redeploy, and after
+# deploying it verifies the engine's updateTime is at/after the deploy
+# start (an update-in-place deploy keeps the same engine id, so the
+# id alone never proves fresh code).
 
-MARKER="fix6-2026-12-15"
+MARKER="fix9-2026-12-15"
 set -uo pipefail
 
 echo "=== GSP542 Secure Agent Egress ($MARKER) ==="
@@ -384,11 +446,106 @@ fi
   || die "pip install of google-cloud-aiplatform[agent_engines] / google-adk failed."
 [ -f deploy_agent.py ] || die "deploy_agent.py not found in $AGENT_DIR. Listing:"$'\n'"$(ls -la | head -n 30)"
 
-ENGINE_NAME=""
-if [ -f "$STATE_FILE" ] && grep -q '^engine=' "$STATE_FILE"; then
-  ENGINE_NAME="$(grep '^engine=' "$STATE_FILE" | tail -n 1 | cut -d= -f2-)"
-  info "Agent already deployed in an earlier run: $ENGINE_NAME (resume)."
-else
+step "Task 5 (prep): canonicalise the tools.py relative import for Agent Engine"
+# Agent Engine loads agent/tools.py as a top-level module, so the
+# starter's lazy `from . import agent as _agent` raises ImportError
+# at tool-call time. Canonicalise the import block to a single
+# try/except with an absolute fallback. The patcher recognises the
+# original bare import, an already-correct single try/except, and the
+# broken double-try form a manual patch produced live on 2026-12-15;
+# anything else stops the script with the surrounding lines printed.
+# The file is byte-compiled on EVERY path, including UNCHANGED.
+TOOLS_PY="$AGENT_DIR/agent/tools.py"
+[ -f "$TOOLS_PY" ] || die "agent/tools.py not found at $TOOLS_PY. Listing:"$'\n'"$(find "$AGENT_DIR" -maxdepth 2 -name 'tools.py' | head -n 10)"
+# GSP542_TOOLS_PATCHER_BEGIN
+TOOLS_PATCH_OUT="$(python3 - "$TOOLS_PY" <<'PYEOF'
+import py_compile, re, sys
+path = sys.argv[1]
+src = open(path).read()
+lines = src.splitlines()
+
+def excerpt():
+    lo = max(0, 49)
+    hi = min(len(lines), 72)
+    for n in range(lo, hi):
+        print(f"  {n+1}: {lines[n]}")
+
+# Match, in order: broken double-try, single try/except, bare import.
+double_try = re.compile(
+    r'(?m)^(?P<ind>[ \t]*)try:[ \t]*\n'
+    r'[ \t]*try:[ \t]*\n'
+    r'[ \t]*from \. import agent(?P<alias> as _agent)?[ \t]*\n'
+    r'(?P=ind)except ImportError:[ \t]*\n'
+    r'[ \t]*from agent import agent(?: as _agent)?[ \t]*\n'
+    r'(?P=ind)except ImportError:[ \t]*\n'
+    r'[ \t]*from agent import agent(?: as _agent)?[ \t]*$')
+single_try = re.compile(
+    r'(?m)^(?P<ind>[ \t]*)try:[ \t]*\n'
+    r'(?P=ind)[ \t]+from \. import agent(?P<alias> as _agent)?[ \t]*\n'
+    r'(?P=ind)except ImportError:[ \t]*\n'
+    r'(?P=ind)[ \t]+from agent import agent(?: as _agent)?[ \t]*$')
+bare = re.compile(r'(?m)^(?P<ind>[ \t]*)from \. import agent(?P<alias> as _agent)?[ \t]*$')
+
+m = double_try.search(src) or single_try.search(src) or bare.search(src)
+if not m:
+    print("PATCH_FAIL: no recognised tools.py import block. Lines 50-72:")
+    excerpt()
+    sys.exit(3)
+ind = m.group('ind')
+alias = m.group('alias') or ''
+canonical = (f"{ind}try:\n"
+             f"{ind}    from . import agent{alias}\n"
+             f"{ind}except ImportError:\n"
+             f"{ind}    from agent import agent{alias}")
+src2 = src[:m.start()] + canonical + src[m.end():]
+changed = src2 != src
+if changed:
+    open(path, 'w').write(src2)
+try:
+    py_compile.compile(path, doraise=True)
+except py_compile.PyCompileError as e:
+    print(f"PATCH_FAIL: tools.py still does not compile after canonicalisation: {e}")
+    lines = open(path).read().splitlines()
+    excerpt()
+    sys.exit(3)
+print(("CHANGED" if changed else "UNCHANGED") +
+      ": tools.py import block canonical (single try/except, absolute fallback); byte-compile OK.")
+PYEOF
+)"
+TOOLS_PATCH_RC=$?
+printf '%s\n' "$TOOLS_PATCH_OUT"
+[ "$TOOLS_PATCH_RC" -eq 0 ] || die "tools.py import patch failed (see above). Send lines 50-72 of agent/tools.py for alignment."
+# GSP542_TOOLS_PATCHER_END
+
+# Resume is keyed on the agent source hash, not on the state file
+# alone: a source edited by hand between runs must redeploy.
+agent_source_hash() {
+  ( cd "$AGENT_DIR" && find agent -type f -name '*.py' ! -path '*/__pycache__/*' | sort \
+      && echo deploy_agent.py ) | while IFS= read -r f; do
+        [ -f "$AGENT_DIR/$f" ] && sha256sum "$AGENT_DIR/$f"
+      done | sha256sum | cut -d' ' -f1
+}
+CURRENT_HASH="$(agent_source_hash)"
+[ -n "$CURRENT_HASH" ] || die "Could not hash the agent sources under $AGENT_DIR."
+info "Agent source hash: $CURRENT_HASH"
+
+state_get() { [ -f "$STATE_FILE" ] && grep "^$1=" "$STATE_FILE" | tail -n 1 | cut -d= -f2- || true; }
+state_set() {
+  touch "$STATE_FILE"
+  if grep -q "^$1=" "$STATE_FILE"; then sed -i "s|^$1=.*|$1=$2|" "$STATE_FILE"; else echo "$1=$2" >> "$STATE_FILE"; fi
+}
+
+ENGINE_NAME="$(state_get engine)"
+DEPLOYED_HASH="$(state_get deployed_hash)"
+if [ -n "$ENGINE_NAME" ] && [ "$DEPLOYED_HASH" = "$CURRENT_HASH" ]; then
+  info "Agent already deployed with identical sources: $ENGINE_NAME (resume)."
+elif [ -n "$ENGINE_NAME" ]; then
+  warn "Agent sources changed since the recorded deploy (hash $DEPLOYED_HASH -> $CURRENT_HASH); redeploying instead of resuming stale engine $ENGINE_NAME."
+  ENGINE_NAME=""
+fi
+
+if [ -z "$ENGINE_NAME" ]; then
+  DEPLOY_START_EPOCH="$(date +%s)"
   attempt=0
   while true; do
     attempt=$((attempt+1))
@@ -403,7 +560,44 @@ else
     warn "Deployment attempt $attempt did not finish cleanly; waiting 60s and retrying (lab note: permission errors clear after ~1 minute)..."
     sleep 60
   done
-  echo "engine=$ENGINE_NAME" >> "$STATE_FILE"
+  state_set engine "$ENGINE_NAME"
+  state_set deployed_hash "$CURRENT_HASH"
+  state_set deployed_at "$DEPLOY_START_EPOCH"
+  # Freshness proof: an update-in-place deploy keeps the same engine
+  # id, so verify updateTime (or createTime) is at/after deploy start
+  # instead of trusting the id. Best-effort: warn, never die, when the
+  # read-back route is unavailable.
+  VERIFY_OUT="$(./df-env/bin/python - "$ENGINE_NAME" "$DEPLOY_START_EPOCH" "$PROJECT_ID" "$REGION" <<'PYEOF' 2>&1
+import sys
+name, start, project, location = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4]
+try:
+    import vertexai
+    from vertexai import agent_engines
+    vertexai.init(project=project, location=location)
+    eng = agent_engines.get(name)
+    api = getattr(eng, 'api_resource', eng)
+    ct = getattr(api, 'create_time', None)
+    ut = getattr(api, 'update_time', None)
+    def ts(t):
+        return int(t.timestamp()) if t is not None and hasattr(t, 'timestamp') else None
+    cts, uts = ts(ct), ts(ut)
+    print(f"create_time={ct} update_time={ut}")
+    fresh = max([x for x in (cts, uts) if x is not None], default=None)
+    if fresh is not None and fresh >= start - 180:
+        print("FRESH: engine timestamp is at/after deploy start.")
+    elif fresh is not None:
+        print("STALE: engine timestamp predates deploy start; the deploy may not have updated this engine.")
+    else:
+        print("UNKNOWN: engine timestamps unavailable.")
+except Exception as e:
+    print(f"UNKNOWN: engine read-back failed ({type(e).__name__}: {e}).")
+PYEOF
+)"
+  printf '%s\n' "$VERIFY_OUT" | sed 's/^/    /'
+  case "$VERIFY_OUT" in
+    *STALE*) warn "Engine $ENGINE_NAME does not look freshly deployed. Send the deploy output above before prompting in the Playground." ;;
+    *UNKNOWN*) warn "Could not verify engine freshness by read-back. Compare the engine id and updateTime in the Console deployment list with the deploy start time before prompting." ;;
+  esac
 fi
 info "Reasoning engine: $ENGINE_NAME"
 
