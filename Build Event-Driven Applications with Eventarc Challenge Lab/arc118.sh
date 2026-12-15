@@ -1,18 +1,23 @@
 #!/usr/bin/env bash
 # ARC118 "Build Event-Driven Applications with Eventarc: Challenge Lab"
-# Script version marker: fix2-2026-12-14
+# Script version marker: fix3-2026-12-14
 # Matched against the current lab manual (Manual Last Updated April 16, 2026,
 # skills.google focuses/63244, course_templates/727):
 #   Task 1 Pub/Sub topic <PROJECT_ID>-topic + subscription <PROJECT_ID>-topic-sub
 #   Task 2 Cloud Run sink "pubsub-events" from image gcr.io/cloudrun/hello
 #   Task 3 Eventarc Pub/Sub trigger "pubsub-events-trigger"
 #          (--transport-topic=<PROJECT_ID>-topic), then publish a test message.
+# fix3 (B3 audit, GSP380 lessons): ALREADY_EXISTS on topic/subscription/
+# trigger create is a resume success (REST 409 likewise), flag spellings
+# are detected from --help with an immediate flip/REST-route retry on
+# "unrecognized arguments", trigger/Run states are normalised before
+# comparison with terminal-failure exit, and every poll prints elapsed.
 # Supersedes the old "Get Started with Eventarc Challenge Lab" script (same lab,
 # old title): adds API check-first, resume-safe skips, bounded Eventarc
 # service-agent retries, real readiness polling and log-verified delivery.
 set -uo pipefail
 
-SCRIPT_MARKER="fix2-2026-12-14"
+SCRIPT_MARKER="fix3-2026-12-14"
 echo "=== ARC118 solution script ${SCRIPT_MARKER} ==="
 
 POLL_INTERVAL="${POLL_INTERVAL:-10}"
@@ -34,6 +39,56 @@ log()  { echo "[arc118] $*"; }
 warn() { echo "[arc118][WARN] $*" >&2; }
 die()  { echo "[arc118][ERROR] $*" >&2; exit 1; }
 step() { CURRENT_STEP="$*"; echo; echo "----- STEP: $* -----"; }
+
+# === B3 helpers begin (mock-testable: extract this block and source it) ===
+# Normalise a state string before comparing: trim, uppercase, strip the
+# JOB_STATE_ enum prefix (gcloud value(state) can return human case like
+# Active/Done while scripts compare ACTIVE/DONE -- GSP380 fix4 lesson).
+normalize_state() {
+  printf '%s' "$1" | tr -d '\r' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' \
+    | tr '[:lower:]' '[:upper:]' | sed 's/^JOB_STATE_//'
+}
+# flag_present --flag CMD... : true when CMD --help lists the flag with a
+# word boundary (so --region does not match a --regions-only help text).
+flag_present() {
+  local flag="$1"; shift
+  "$@" --help 2>&1 | grep -qE -- "${flag}([=[:space:]]|$)"
+}
+# create_or_exists LABEL CMD... : run a create command; ALREADY_EXISTS is
+# a resume success, never a die. On "unrecognized arguments" the
+# --region/--regions spelling is flipped once and retried immediately.
+# Real stderr is printed for every failed attempt.
+create_or_exists() {
+  local label="$1"; shift
+  local out rc
+  out="$("$@" 2>&1)"; rc=$?
+  if (( rc == 0 )); then [[ -n "$out" ]] && echo "$out"; return 0; fi
+  echo "$out" >&2
+  if grep -qiE 'ALREADY_EXISTS|already exists' <<<"$out"; then
+    log "$label: ALREADY_EXISTS -- treating as resume success, continuing."
+    return 0
+  fi
+  if grep -qiE 'unrecognized arguments|no such option|unknown flag' <<<"$out"; then
+    local -a cmd=("$@") i flipped=0
+    for i in "${!cmd[@]}"; do
+      case "${cmd[$i]}" in
+        --region=*)  cmd[$i]="--regions=${cmd[$i]#--region=}"; flipped=1 ;;
+        --regions=*) cmd[$i]="--region=${cmd[$i]#--regions=}"; flipped=1 ;;
+      esac
+    done
+    if (( flipped == 1 )); then
+      warn "$label: flag spelling rejected (see stderr above). Retrying once immediately with the flipped spelling..."
+      out="$("${cmd[@]}" 2>&1)"; rc=$?
+      [[ -n "$out" ]] && echo "$out" >&2
+      if (( rc == 0 )) || grep -qiE 'ALREADY_EXISTS|already exists' <<<"$out"; then
+        log "$label: succeeded after flag-spelling flip."
+        return 0
+      fi
+    fi
+  fi
+  return 1
+}
+# === B3 helpers end ===
 
 command -v gcloud >/dev/null 2>&1 || die "gcloud CLI not found. Run this script in Cloud Shell."
 command -v python3 >/dev/null 2>&1 || warn "python3 not found; JSON parsing fallbacks will be used where possible."
@@ -62,7 +117,10 @@ log "Topic: ${TOPIC} | Subscription: ${SUBSCRIPTION} | Service: ${SERVICE} | Tri
 step "Determine region"
 REGION=""
 # Resume path: if the sink already exists, its region is the lab region.
-EXISTING_SVC_REGION="$(gcloud run services list --platform=managed --format='value(metadata.name,metadata.labels[cloud.googleapis.com/location])' 2>/dev/null | awk -v s="${SERVICE}" '$1==s{print $2; exit}' || true)"
+SVC_LIST="$(gcloud run services list --platform=managed --format='value(metadata.name,metadata.labels[cloud.googleapis.com/location])' 2>/dev/null || true)"
+# Match both the short name and a full resource path ending in /<name>.
+EXISTING_SVC_REGION="$(printf '%s\n' "${SVC_LIST}" | awk -v s="${SERVICE}" '{n=$1; sub(/.*\//,"",n); if (n==s) {print $2; exit}}' || true)"
+[[ -n "${EXISTING_SVC_REGION}" ]] || log "Existing Cloud Run services (name, location): ${SVC_LIST:-<none listed>}"
 if [[ -n "${EXISTING_SVC_REGION}" ]]; then
   REGION="${EXISTING_SVC_REGION}"
   log "Region (detected from existing service ${SERVICE}): ${REGION}"
@@ -97,17 +155,25 @@ else
 fi
 
 RUN_ROUTE="cli"
+RUN_REGION_FLAG="--region"
 if gcloud run deploy --help 2>/dev/null | grep -q -- '--image'; then
-  log "Cloud Run route: gcloud run deploy"
+  # Detect the region flag spelling from --help, plural first (word
+  # boundary, so --region never matches a --regions-only help text).
+  if flag_present --regions gcloud run deploy; then RUN_REGION_FLAG="--regions";
+  elif flag_present --region gcloud run deploy; then RUN_REGION_FLAG="--region"; fi
+  log "Cloud Run route: gcloud run deploy (region flag detected from --help: ${RUN_REGION_FLAG})"
 else
   RUN_ROUTE="console"; log "Cloud Run route: Console fallback (gcloud run deploy unavailable)"
 fi
 
 EVENTARC_ROUTE="cli"
-if gcloud eventarc triggers create --help 2>/dev/null | grep -q -- '--transport-topic'; then
-  log "Eventarc route: gcloud eventarc triggers create --transport-topic"
+if flag_present --transport-topic gcloud eventarc triggers create \
+   && flag_present --destination-run-service gcloud eventarc triggers create \
+   && flag_present --service-account gcloud eventarc triggers create \
+   && flag_present --location gcloud eventarc triggers create; then
+  log "Eventarc route: gcloud eventarc triggers create (all create flags verified from --help)"
 else
-  EVENTARC_ROUTE="rest"; log "Eventarc route: Eventarc REST API (gcloud eventarc triggers create --transport-topic unavailable)"
+  EVENTARC_ROUTE="rest"; log "Eventarc route: Eventarc REST API (an expected create flag is missing from gcloud eventarc triggers create --help)"
 fi
 
 access_token() { gcloud auth print-access-token 2>/dev/null; }
@@ -191,22 +257,32 @@ log "Existing subscriptions:"; gcloud pubsub subscriptions list --format='value(
 topic_exists() { gcloud pubsub topics describe "${TOPIC}" >/dev/null 2>&1; }
 sub_exists()   { gcloud pubsub subscriptions describe "${SUBSCRIPTION}" >/dev/null 2>&1; }
 
+rest_put_or_exists() { # $1 label $2 url $3 body ; HTTP 409 = resume success
+  local label="$1" url="$2" body="$3" tok resp code
+  tok="$(access_token)"; [[ -n "${tok}" ]] || return 1
+  resp="$(curl -sS -X PUT -H "Authorization: Bearer ${tok}" -H "Content-Type: application/json" \
+    -w $'\n%{http_code}' "${url}" -d "${body}" 2>&1)" || { echo "${resp}" >&2; return 1; }
+  code="${resp##*$'\n'}"
+  case "${code}" in
+    200|201) return 0 ;;
+    409) log "$label: HTTP 409 ALREADY_EXISTS -- treating as resume success."; return 0 ;;
+    *) echo "${resp}" >&2; warn "$label: REST create returned HTTP ${code}."; return 1 ;;
+  esac
+}
 create_topic_rest() {
-  local tok; tok="$(access_token)"; [[ -n "${tok}" ]] || return 1
-  curl -sS -X PUT -H "Authorization: Bearer ${tok}" -H "Content-Type: application/json" \
-    "https://pubsub.googleapis.com/v1/projects/${PROJECT_ID}/topics/${TOPIC}" -d '{}' >/dev/null
+  rest_put_or_exists "Topic ${TOPIC}" \
+    "https://pubsub.googleapis.com/v1/projects/${PROJECT_ID}/topics/${TOPIC}" '{}'
 }
 create_sub_rest() {
-  local tok; tok="$(access_token)"; [[ -n "${tok}" ]] || return 1
-  curl -sS -X PUT -H "Authorization: Bearer ${tok}" -H "Content-Type: application/json" \
+  rest_put_or_exists "Subscription ${SUBSCRIPTION}" \
     "https://pubsub.googleapis.com/v1/projects/${PROJECT_ID}/subscriptions/${SUBSCRIPTION}" \
-    -d "{\"topic\":\"projects/${PROJECT_ID}/topics/${TOPIC}\"}" >/dev/null
+    "{\"topic\":\"projects/${PROJECT_ID}/topics/${TOPIC}\"}"
 }
 
 if topic_exists; then
   log "Topic ${TOPIC} already exists — skipping creation (resume-safe)."
 else
-  if [[ "${PUBSUB_ROUTE}" == "cli" ]]; then gcloud pubsub topics create "${TOPIC}" || die "Topic creation failed via CLI."
+  if [[ "${PUBSUB_ROUTE}" == "cli" ]]; then create_or_exists "Topic ${TOPIC}" gcloud pubsub topics create "${TOPIC}" || die "Topic creation failed via CLI (see stderr above)."
   else create_topic_rest || die "Topic creation failed via REST."; fi
 fi
 topic_exists || die "Topic ${TOPIC} still not found after creation."
@@ -215,7 +291,7 @@ log "Topic verified: $(gcloud pubsub topics describe "${TOPIC}" --format='value(
 if sub_exists; then
   log "Subscription ${SUBSCRIPTION} already exists — skipping creation (resume-safe)."
 else
-  if [[ "${PUBSUB_ROUTE}" == "cli" ]]; then gcloud pubsub subscriptions create "${SUBSCRIPTION}" --topic="${TOPIC}" || die "Subscription creation failed via CLI."
+  if [[ "${PUBSUB_ROUTE}" == "cli" ]]; then create_or_exists "Subscription ${SUBSCRIPTION}" gcloud pubsub subscriptions create "${SUBSCRIPTION}" --topic="${TOPIC}" || die "Subscription creation failed via CLI (see stderr above)."
   else create_sub_rest || die "Subscription creation failed via REST."; fi
 fi
 sub_exists || die "Subscription ${SUBSCRIPTION} still not found after creation."
@@ -254,13 +330,13 @@ classify_http() { # $1 http code, $2 ready True/False/Unknown -> echoes PASS/FAI
   case "${code}" in
     200|201|204) echo "PASS" ;;
     401|403) echo "FAIL" ;;
-    404) [[ "${ready}" == "True" ]] && echo "PASS" || echo "FAIL" ;;
+    404) [[ "$(normalize_state "${ready}")" == "TRUE" ]] && echo "PASS" || echo "FAIL" ;;
     *) echo "FAIL" ;;
   esac
 }
 
 poll_run_ready() {
-  local deadline=$((SECONDS + RUN_READY_TIMEOUT)) ready code verdict url
+  local start=$SECONDS deadline=$((SECONDS + RUN_READY_TIMEOUT)) ready code verdict url
   while (( SECONDS < deadline )); do
     ready="$(svc_ready)"
     url="$(svc_url)"
@@ -269,7 +345,7 @@ poll_run_ready() {
       code="$(curl -sS -o /tmp/arc118-hello-body.txt -w '%{http_code}' --max-time 15 "${url}/" 2>/dev/null || echo 000)"
     fi
     verdict="$(classify_http "${code}" "${ready}")"
-    log "Run readiness: Ready=${ready} GET / -> HTTP ${code} (${verdict})"
+    log "Run readiness: Ready=${ready} GET / -> HTTP ${code} (${verdict}) elapsed=$((SECONDS-start))s/${RUN_READY_TIMEOUT}s"
     [[ "${verdict}" == "PASS" ]] && return 0
     sleep "${POLL_INTERVAL}"
   done
@@ -295,7 +371,7 @@ fi
 if [[ "${DEPLOYED}" == "0" ]]; then
   if [[ "${RUN_ROUTE}" == "cli" ]]; then
     ATTEMPT=1
-    until gcloud run deploy "${SERVICE}" --image="${IMAGE}" --platform=managed --region="${REGION}" --allow-unauthenticated --quiet; do
+    until gcloud run deploy "${SERVICE}" --image="${IMAGE}" --platform=managed "${RUN_REGION_FLAG}=${REGION}" --allow-unauthenticated --quiet; do
       if (( ATTEMPT >= 3 )); then die "Cloud Run deploy failed after 3 attempts."; fi
       warn "Deploy attempt ${ATTEMPT} failed; waiting 20s (IAM/API propagation) and retrying..."
       ATTEMPT=$((ATTEMPT+1)); sleep 20
@@ -371,19 +447,39 @@ fi
 if [[ "${NEED_CREATE:-0}" == "1" ]]; then
   ATTEMPT=1
   while true; do
-    if [[ "${EVENTARC_ROUTE}" == "cli" ]]; then create_trigger_cli && break; else create_trigger_rest && break; fi
+    CREATE_OUT=""
+    if [[ "${EVENTARC_ROUTE}" == "cli" ]]; then CREATE_OUT="$(create_trigger_cli 2>&1)" && break; else CREATE_OUT="$(create_trigger_rest 2>&1)" && break; fi
+    echo "${CREATE_OUT}" >&2
+    if grep -qiE 'ALREADY_EXISTS|already exists' <<<"${CREATE_OUT}"; then
+      log "Trigger ${TRIGGER}: ALREADY_EXISTS -- treating as resume success."
+      break
+    fi
+    if grep -qiE 'unrecognized arguments|no such option|unknown flag' <<<"${CREATE_OUT}" && [[ "${EVENTARC_ROUTE}" == "cli" ]]; then
+      warn "Trigger create flag rejected by this gcloud (see stderr above). Switching to the Eventarc REST route immediately..."
+      EVENTARC_ROUTE="rest"
+      continue
+    fi
     if (( ATTEMPT >= 6 )); then die "Eventarc trigger creation failed after 6 attempts. Common cause: Eventarc service agent still propagating — wait a minute and re-run this script (it resumes safely)."; fi
     warn "Trigger creation attempt ${ATTEMPT} failed (often Eventarc service-agent propagation); waiting 20s and retrying..."
     ATTEMPT=$((ATTEMPT+1)); sleep 20
   done
 fi
 
-# Poll trigger Ready condition (platform state, bounded).
+# Poll trigger Ready condition (platform state, bounded). State is
+# normalised first (True/Active human case vs TRUE/ACTIVE), terminal
+# failures exit immediately instead of polling to the timeout.
+TSTART=$SECONDS
 DEADLINE=$((SECONDS + TRIGGER_READY_TIMEOUT))
 while (( SECONDS < DEADLINE )); do
   TSTATE="$(trigger_ready)"
-  log "Trigger state: ${TSTATE}"
-  [[ "${TSTATE}" == "True" || "${TSTATE}" == "ACTIVE" ]] && break
+  TNORM="$(normalize_state "${TSTATE}")"
+  log "Trigger state: ${TSTATE} (normalised: ${TNORM}) elapsed=$((SECONDS-TSTART))s/${TRIGGER_READY_TIMEOUT}s"
+  case "${TNORM}" in
+    TRUE|ACTIVE|READY) break ;;
+    FAILED|CANCELLED|DRAINED|STOPPED)
+      gcloud eventarc triggers describe "${TRIGGER}" --location="${REGION}" 2>/dev/null | sed 's/^/  /' || true
+      die "Trigger reached terminal state '${TSTATE}'; see describe output above." ;;
+  esac
   sleep "${POLL_INTERVAL}"
 done
 trigger_matches || warn "Trigger read-back does not fully match expectations; inspect the describe output below."
@@ -402,9 +498,10 @@ delivery_seen() { # $1 RFC3339 lower bound
   return 1
 }
 poll_delivery() { # $1 timeout seconds, $2 since timestamp
-  local deadline=$((SECONDS + $1))
+  local start=$SECONDS deadline=$((SECONDS + $1))
   while (( SECONDS < deadline )); do
     delivery_seen "$2" && return 0
+    log "Waiting for Eventarc delivery log... elapsed=$((SECONDS-start))s/$1s"
     sleep "${POLL_INTERVAL}"
   done
   return 1
