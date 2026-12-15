@@ -1,7 +1,7 @@
 #!/bin/bash
 # ARC112 - Deploy and Manage Applications on Google App Engine: Challenge Lab
 # Course: Deploy and Manage Applications on Google App Engine (course_templates/671)
-# Script version marker: fix1-2026-12-14
+# Script version marker: fix2-2026-12-14
 # Matched to lab manual last updated 2026-09-29 (3 tasks, Cloud Shell):
 #   Task 1: Initialize App Engine in the specified region + download Hello World app
 #   Task 2: Deploy the application (standard env, automatic_scaling max_instances: 1)
@@ -13,6 +13,14 @@
 # 2026-12-14: appengine/standard_python3/hello_world, runtime python312,
 # main.py serves GET / returning "Hello World!".
 #
+# fix2 (B3 audit, GSP380 lessons): ALREADY_EXISTS on app create is a
+# resume success (REST 409 likewise, real stderr printed), the app-create
+# --region flag is verified from --help with a REST-route fallback, the
+# version serving status is normalised before comparison, the traffic
+# split match accepts any >=0.99 format and prints the versions list on
+# mismatch, polls print elapsed time, and the API-enable check captures
+# the real exit code and stderr.
+#
 # Run in Cloud Shell. The script prompts only for values randomised per lab
 # instance that cannot be detected: the App Engine region (only when no app
 # exists yet) and the target greeting message. Copy both exactly from your
@@ -20,7 +28,7 @@
 
 set -o pipefail
 
-SCRIPT_MARKER="fix1-2026-12-14"
+SCRIPT_MARKER="fix2-2026-12-14"
 SAMPLE_REPO="https://github.com/GoogleCloudPlatform/python-docs-samples.git"
 SAMPLE_DIR="python-docs-samples/appengine/standard_python3/hello_world"
 DEFAULT_MESSAGE="Hello World!"
@@ -41,16 +49,65 @@ die()  { echo "[arc112][ERROR] $*" >&2; exit 1; }
 #   401 / 403                            -> FAIL (identity/IAM still blocking)
 #   anything else                        -> RETRY
 # ---------------------------------------------------------------------------
+# === B3 helpers begin (mock-testable: extract this block and source it) ===
+# Normalise a state string before comparing: trim, uppercase, strip the
+# JOB_STATE_ enum prefix (gcloud value(state) can return human case like
+# Serving while scripts compare SERVING -- GSP380 fix4 lesson).
+normalize_state() {
+  printf '%s' "$1" | tr -d '\r' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' \
+    | tr '[:lower:]' '[:upper:]' | sed 's/^JOB_STATE_//'
+}
+# flag_present --flag CMD... : true when CMD --help lists the flag with a
+# word boundary (so --region does not match a --regions-only help text).
+flag_present() {
+  local flag="$1"; shift
+  "$@" --help 2>&1 | grep -qE -- "${flag}([=[:space:]]|$)"
+}
+# create_or_exists LABEL CMD... : run a create command; ALREADY_EXISTS is
+# a resume success, never a die. On "unrecognized arguments" the
+# --region/--regions spelling is flipped once and retried immediately.
+# Real stderr is printed for every failed attempt.
+create_or_exists() {
+  local label="$1"; shift
+  local out rc
+  out="$("$@" 2>&1)"; rc=$?
+  if (( rc == 0 )); then [[ -n "$out" ]] && echo "$out"; return 0; fi
+  echo "$out" >&2
+  if grep -qiE 'ALREADY_EXISTS|already exists' <<<"$out"; then
+    info "$label: ALREADY_EXISTS -- treating as resume success, continuing."
+    return 0
+  fi
+  if grep -qiE 'unrecognized arguments|no such option|unknown flag' <<<"$out"; then
+    local -a cmd=("$@") i flipped=0
+    for i in "${!cmd[@]}"; do
+      case "${cmd[$i]}" in
+        --region=*)  cmd[$i]="--regions=${cmd[$i]#--region=}"; flipped=1 ;;
+        --regions=*) cmd[$i]="--region=${cmd[$i]#--regions=}"; flipped=1 ;;
+      esac
+    done
+    if (( flipped == 1 )); then
+      warn "$label: flag spelling rejected (see stderr above). Retrying once immediately with the flipped spelling..."
+      out="$("${cmd[@]}" 2>&1)"; rc=$?
+      [[ -n "$out" ]] && echo "$out" >&2
+      if (( rc == 0 )) || grep -qiE 'ALREADY_EXISTS|already exists' <<<"$out"; then
+        info "$label: succeeded after flag-spelling flip."
+        return 0
+      fi
+    fi
+  fi
+  return 1
+}
 classify_readiness() {
   local code="$1" serving="$2"
   case "$code" in
     200) echo "PASS" ;;
     404)
-      if [ "$serving" = "SERVING" ]; then echo "PASS"; else echo "RETRY"; fi ;;
+      if [ "$(normalize_state "$serving")" = "SERVING" ]; then echo "PASS"; else echo "RETRY"; fi ;;
     401|403) echo "FAIL" ;;
     *) echo "RETRY" ;;
   esac
 }
+# === B3 helpers end ===
 
 # ---------------------------------------------------------------------------
 # CLI existence checks + REST fallback routing (printed).
@@ -65,7 +122,11 @@ ROUTE_VERSIONS="cli"
 check_cli_routes() {
   say "Checking gcloud CLI surface"
   if cli_ok "gcloud app describe"; then ROUTE_DESCRIBE="cli"; else ROUTE_DESCRIBE="rest"; fi
-  if cli_ok "gcloud app create";   then ROUTE_CREATE="cli";   else ROUTE_CREATE="rest"; fi
+  if cli_ok "gcloud app create" && flag_present --region gcloud app create; then
+    ROUTE_CREATE="cli"
+  else
+    ROUTE_CREATE="rest"
+  fi
   if cli_ok "gcloud app versions list"; then ROUTE_VERSIONS="cli"; else ROUTE_VERSIONS="rest"; fi
   info "app describe route: $ROUTE_DESCRIBE"
   info "app create   route: $ROUTE_CREATE"
@@ -97,25 +158,38 @@ except Exception:
   fi
 }
 
-app_create() { # app_create <region>
+app_create() { # app_create <region> ; ALREADY_EXISTS = resume success
   local region="$1"
   if [ "$ROUTE_CREATE" = "cli" ]; then
-    gcloud app create --project="$PROJECT_ID" --region="$region" --quiet
+    create_or_exists "App Engine app" gcloud app create --project="$PROJECT_ID" --region="$region" --quiet
   else
-    curl -s -X POST -H "Authorization: Bearer $(access_token)" \
+    local resp code
+    resp="$(curl -sS -X POST -H "Authorization: Bearer $(access_token)" \
       -H "Content-Type: application/json" \
+      -w $'\n%{http_code}' \
       -d "{\"id\":\"$PROJECT_ID\",\"locationId\":\"$region\"}" \
-      "https://appengine.googleapis.com/v1/apps?appsId=$PROJECT_ID"
-    echo ""
+      "https://appengine.googleapis.com/v1/apps?appsId=$PROJECT_ID" 2>&1)" || { echo "$resp" >&2; return 1; }
+    code="${resp##*$'\n'}"
+    case "$code" in
+      200|201) return 0 ;;
+      409) info "App Engine app: HTTP 409 ALREADY_EXISTS -- treating as resume success."; return 0 ;;
+      *) echo "$resp" >&2; warn "App create REST route returned HTTP $code."; return 1 ;;
+    esac
   fi
 }
 
 # Print serving status of the version receiving traffic (SERVING or empty).
 serving_status() {
   if [ "$ROUTE_VERSIONS" = "cli" ]; then
-    gcloud app versions list --project="$PROJECT_ID" --service="$SERVICE" \
-      --format='value(servingStatus,trafficSplit)' 2>/dev/null \
-      | awk '$2=="1.00" || $2=="1" {print $1; exit}'
+    local rows st
+    rows="$(gcloud app versions list --project="$PROJECT_ID" --service="$SERVICE" \
+      --format='value(servingStatus,trafficSplit)' 2>/dev/null || true)"
+    # Accept any traffic-split format for "all traffic" (1, 1.0, 1.00).
+    st="$(printf '%s\n' "$rows" | awk '$2+0>=0.99 {print $1; exit}')"
+    if [ -z "$st" ]; then
+      info "Versions (servingStatus,trafficSplit): ${rows:-<none listed>}" >&2
+    fi
+    printf '%s' "$st"
   else
     curl -s -H "Authorization: Bearer $(access_token)" \
       "https://appengine.googleapis.com/v1/apps/$PROJECT_ID/services/$SERVICE/versions" 2>/dev/null \
@@ -123,7 +197,7 @@ serving_status() {
 try:
     d=json.load(sys.stdin)
     for v in d.get("versions",[]):
-        if v.get("trafficSplit",0) in (1,1.0):
+        if float(v.get("trafficSplit",0) or 0) >= 0.99:
             print(v.get("servingStatus","")); break
 except Exception:
     pass'
@@ -155,10 +229,13 @@ ensure_api() { # ensure_api <api>
     return 0
   fi
   info "API not listed as enabled, trying to enable: $api"
-  if gcloud services enable "$api" --project="$PROJECT_ID" 2>&1 | tail -n 3; then
+  local api_out api_rc
+  api_out="$(gcloud services enable "$api" --project="$PROJECT_ID" 2>&1)"; api_rc=$?
+  if [ "$api_rc" -eq 0 ]; then
     info "API enable requested: $api"
   else
-    warn "Could not enable $api (student accounts often lack permission). Continuing; later steps verify the API actually works."
+    warn "Could not enable $api (student accounts often lack permission). Continuing; later steps verify the API actually works. gcloud output:"
+    printf '%s\n' "$api_out" | tail -n 5 >&2
   fi
 }
 
@@ -328,7 +405,7 @@ diagnostics() {
 
 # Poll until the version is SERVING and GET / returns the expected message.
 poll_serving() { # poll_serving <url> <expected-substring> <label>
-  local url="$1" expected="$2" label="$3" i verdict serving
+  local url="$1" expected="$2" label="$3" i verdict serving start=$SECONDS
   info "Polling $url$APP_ROUTE for: $expected ($label)"
   for i in $(seq 1 30); do
     fetch_app "$url"
@@ -345,7 +422,7 @@ poll_serving() { # poll_serving <url> <expected-substring> <label>
     if [ "$verdict" = "PASS" ] && [ "$HTTP_CODE" = "404" ]; then
       warn "Version is SERVING but GET $APP_ROUTE returned an app 404; content check still pending. Body: $(echo "$HTTP_BODY" | head -c 120)"
     fi
-    info "Attempt $i/30: HTTP $HTTP_CODE serving=${serving:-?} verdict=$verdict; waiting 10s ..."
+    info "Attempt $i/30: HTTP $HTTP_CODE serving=${serving:-?} verdict=$verdict elapsed=$((SECONDS-start))s/300s; waiting 10s ..."
     sleep 10
   done
   diagnostics
