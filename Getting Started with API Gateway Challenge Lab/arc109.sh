@@ -1,6 +1,13 @@
 #!/bin/bash
 # ARC109 Deploy and Secure Serverless APIs with API Gateway: Challenge Lab
-# arc109 fix2-2026-12-14
+# arc109 fix3-2026-12-14
+# fix3: ALREADY_EXISTS on any create (API, config, gateway, topic,
+#       subscription) is a resume success with real stderr printed, never a
+#       die (describe-guards stay, this covers describe races/flag misses);
+#       runtime flag detection from --help for functions list regions flag
+#       and api-gateway create flags (missing --location/--openapi-spec
+#       routes to REST); REST creates print ALREADY_EXISTS resume;
+#       deploy retry wait prints elapsed progress.
 # Manual Last Updated October 13, 2026 (skills.google focuses/61484, course 662)
 # Tasks: 1) Gen2 Cloud Run function gcfunction (nodejs22, public) returning "Hello World!"
 #        2) API Gateway gcfunction-api exposing GET /gcfunction via openapispec.yaml
@@ -11,7 +18,7 @@
 # Resume-safe: reruns detect finished tasks and skip them.
 
 set -u
-MARKER="arc109 fix2-2026-12-14"
+MARKER="arc109 fix3-2026-12-14"
 echo "=== $MARKER ==="
 
 FUNCTION_NAME="gcfunction"
@@ -71,7 +78,30 @@ else
   exit 1
 fi
 echo "Existing functions in $REGION (before changes):"
-gcloud functions list --regions="$REGION" --project="$PROJECT_ID" --format='value(name,state)' 2>/dev/null || echo "(none listed / list failed)"
+# fix3: list flag spelling varies (--regions vs --region); detect from
+# --help, and if the list is still rejected, print stderr and retry once
+# with the other spelling immediately (no silent poll).
+if gcloud functions list --help 2>&1 | grep -qE -- '--regions([=[:space:]]|$)'; then
+  FUNCTIONS_LIST_REGION_FLAG="--regions"
+elif gcloud functions list --help 2>&1 | grep -qE -- '--region([=[:space:]]|$)'; then
+  FUNCTIONS_LIST_REGION_FLAG="--region"
+else
+  FUNCTIONS_LIST_REGION_FLAG="--regions"
+fi
+echo "Flag detection: gcloud functions list uses $FUNCTIONS_LIST_REGION_FLAG (from --help)."
+if FN_LIST_OUT="$(gcloud functions list $FUNCTIONS_LIST_REGION_FLAG="$REGION" --project="$PROJECT_ID" --format='value(name,state)' 2>&1)"; then
+  [ -n "$FN_LIST_OUT" ] && echo "$FN_LIST_OUT" || echo "(none listed)"
+else
+  echo "$FN_LIST_OUT" >&2
+  if echo "$FN_LIST_OUT" | grep -qiE 'unrecognized arguments|no such option|unknown flag'; then
+    ALT_FLAG="--region"; [ "$FUNCTIONS_LIST_REGION_FLAG" = "--region" ] && ALT_FLAG="--regions"
+    echo "Retrying functions list immediately with $ALT_FLAG..."
+    FUNCTIONS_LIST_REGION_FLAG="$ALT_FLAG"
+    gcloud functions list $FUNCTIONS_LIST_REGION_FLAG="$REGION" --project="$PROJECT_ID" --format='value(name,state)' 2>&1 || echo "(none listed / list failed)"
+  else
+    echo "(none listed / list failed)"
+  fi
+fi
 echo "Existing Pub/Sub topics (before changes):"
 gcloud pubsub topics list --project="$PROJECT_ID" --format='value(name)' 2>/dev/null || echo "(none listed / list failed)"
 
@@ -136,6 +166,30 @@ grant_if_missing() { # member role label
 grant_if_missing "${PROJECT_NUMBER}@cloudbuild.gserviceaccount.com" "roles/artifactregistry.writer" "Cloud Build can push Gen2 build artifacts"
 grant_if_missing "$BACKEND_SA" "roles/pubsub.publisher" "Function runtime SA can publish to demo-topic"
 
+# ---------- fix3: ALREADY_EXISTS tolerance + flag detection ----------
+# create_or_exists <label> <command...>: prints real stderr; ALREADY_EXISTS
+# (or "already exists") is a resume success, any other failure returns 1.
+create_or_exists() {
+  local label="$1"; shift
+  local out rc
+  out="$("$@" 2>&1)"; rc=$?
+  if [ "$rc" = "0" ]; then
+    [ -n "$out" ] && echo "$out"
+    return 0
+  fi
+  echo "$out" >&2
+  if echo "$out" | grep -qiE 'ALREADY_EXISTS|already exists'; then
+    echo "$label: ALREADY_EXISTS - treating as resume success, continuing."
+    return 0
+  fi
+  return 1
+}
+# flag_present <help-command...> <flag>: 0 if --help advertises the flag.
+flag_present() {
+  local flag="$1"; shift
+  "$@" --help 2>&1 | grep -qE -- "${flag}([=[:space:]]|$)"
+}
+
 # ---------- CLI capability check + REST fallback route ----------
 echo "--- CLI capability check ---"
 USE_REST_GATEWAY=0
@@ -145,6 +199,21 @@ else
   USE_REST_GATEWAY=1
   echo "ROUTE: gcloud api-gateway CLI missing -> REST fallback via https://apigateway.googleapis.com/v1 will be used for API/config/gateway creation."
 fi
+# fix3: verify the create flags this script relies on; route to REST if the
+# installed CLI spells them differently (never guess a spelling silently).
+if [ "$USE_REST_GATEWAY" = "0" ]; then
+  if flag_present "--location" gcloud api-gateway gateways create && \
+     flag_present "--api-config" gcloud api-gateway gateways create && \
+     flag_present "--openapi-spec" gcloud api-gateway api-configs create && \
+     flag_present "--backend-auth-service-account" gcloud api-gateway api-configs create; then
+    echo "Flag detection: api-gateway create flags confirmed from --help (--location, --api-config, --openapi-spec, --backend-auth-service-account)."
+  else
+    USE_REST_GATEWAY=1
+    echo "Flag detection: installed api-gateway CLI lacks an expected create flag (see --help); routing API/config/gateway creation to REST instead of guessing spellings."
+  fi
+fi
+# fix3: FUNCTIONS_LIST_REGION_FLAG was detected from --help above (before
+# the pre-change listing) and is reused for any later list call.
 API_DISPLAY_FLAG=""
 if [ "$USE_REST_GATEWAY" = "0" ] && gcloud api-gateway apis create --help 2>/dev/null | grep -q -- '--display-name'; then
   API_DISPLAY_FLAG="--display-name=$DISPLAY_NAME"
@@ -198,7 +267,9 @@ print_gateway_diagnostics() {
 }
 
 function_state() {
-  gcloud functions describe "$FUNCTION_NAME" --region="$REGION" --gen2 --project="$PROJECT_ID" --format='value(state)' 2>/dev/null | tr -d '[:space:]'
+  # Uppercase-normalized (GSP380 fix4 lesson: human-cased state strings
+  # like "Done" must never fail an enum comparison like "ACTIVE").
+  gcloud functions describe "$FUNCTION_NAME" --region="$REGION" --gen2 --project="$PROJECT_ID" --format='value(state)' 2>/dev/null | tr -d '[:space:]' | tr '[:lower:]' '[:upper:]'
 }
 function_uri() {
   gcloud functions describe "$FUNCTION_NAME" --region="$REGION" --gen2 --project="$PROJECT_ID" --format='value(serviceConfig.uri)' 2>/dev/null | tr -d '[:space:]'
@@ -234,7 +305,9 @@ deploy_function() { # bounded retries for API propagation (lab note: wait a few 
       return 0
     fi
     echo "Deploy attempt $attempt failed; waiting 45s (API propagation) then retrying."
-    sleep 45; attempt=$((attempt+1))
+    local w=0
+    while [ "$w" -lt 45 ]; do sleep 15; w=$((w+15)); echo "  ...waiting for API propagation (${w}s/45s)"; done
+    attempt=$((attempt+1))
   done
   echo "ERROR: function deploy failed after 3 attempts."
   print_function_diagnostics
@@ -363,11 +436,11 @@ echo "openapispec.yaml backend address: $URI"
 
 gateway_state() {
   if [ "$USE_REST_GATEWAY" = "0" ]; then
-    gcloud api-gateway gateways describe "$GATEWAY_ID" --location="$REGION" --project="$PROJECT_ID" --format='value(state)' 2>/dev/null | tr -d '[:space:]'
+    gcloud api-gateway gateways describe "$GATEWAY_ID" --location="$REGION" --project="$PROJECT_ID" --format='value(state)' 2>/dev/null | tr -d '[:space:]' | tr '[:lower:]' '[:upper:]'
   else
     curl -s -m 30 -H "Authorization: Bearer $(gcloud auth print-access-token 2>/dev/null)" \
       "https://apigateway.googleapis.com/v1/projects/$PROJECT_ID/locations/$REGION/gateways/$GATEWAY_ID" 2>/dev/null \
-      | grep -o '"state": *"[^"]*"' | head -1 | sed 's/.*: *"//;s/"//'
+      | grep -o '"state": *"[^"]*"' | head -1 | sed 's/.*: *"//;s/"//' | tr '[:lower:]' '[:upper:]'
   fi
 }
 gateway_hostname() {
@@ -386,14 +459,14 @@ create_api_gateway_cli() {
   else
     echo "Creating API $API_ID"
     # shellcheck disable=SC2086
-    gcloud api-gateway apis create "$API_ID" $API_DISPLAY_FLAG --project="$PROJECT_ID" --quiet || return 1
+    create_or_exists "API $API_ID" gcloud api-gateway apis create "$API_ID" $API_DISPLAY_FLAG --project="$PROJECT_ID" --quiet || return 1
   fi
   if gcloud api-gateway api-configs describe "$CONFIG_ID" --api="$API_ID" --project="$PROJECT_ID" >/dev/null 2>&1; then
     echo "RESUME: API config $CONFIG_ID already exists. Skipping config create (route check below will catch a stale backend)."
   else
     echo "Creating API config $CONFIG_ID from openapispec.yaml (backend SA: $BACKEND_SA)"
     # shellcheck disable=SC2086
-    gcloud api-gateway api-configs create "$CONFIG_ID" --api="$API_ID" --openapi-spec=openapispec.yaml \
+    create_or_exists "API config $CONFIG_ID" gcloud api-gateway api-configs create "$CONFIG_ID" --api="$API_ID" --openapi-spec=openapispec.yaml \
       --backend-auth-service-account="$BACKEND_SA" $CONFIG_DISPLAY_FLAG --project="$PROJECT_ID" --quiet || return 1
   fi
   local st; st="$(gateway_state)"
@@ -402,7 +475,7 @@ create_api_gateway_cli() {
   else
     echo "Creating gateway $GATEWAY_ID in $REGION (lab note: creation takes ~10 minutes)"
     # shellcheck disable=SC2086
-    gcloud api-gateway gateways create "$GATEWAY_ID" --api="$API_ID" --api-config="$CONFIG_ID" \
+    create_or_exists "Gateway $GATEWAY_ID" gcloud api-gateway gateways create "$GATEWAY_ID" --api="$API_ID" --api-config="$CONFIG_ID" \
       --location="$REGION" $GATEWAY_DISPLAY_FLAG --project="$PROJECT_ID" --quiet || return 1
   fi
 }
@@ -426,31 +499,44 @@ create_api_gateway_rest() {
     echo "RESUME: API $API_ID already exists (REST). Skipping API create."
   else
     echo "Creating API $API_ID via REST"
-    local op; op="$(curl -s -m 60 -X POST -H "Authorization: Bearer $token" -H 'Content-Type: application/json' \
-      "$base?apiId=$API_ID" -d "{\"displayName\":\"$DISPLAY_NAME\"}" | grep -o '"name": *"operations/[^"]*"' | head -1 | sed 's/.*: *"//;s/"//')"
-    [ -n "$op" ] && rest_poll_operation "$op" || true
+    local resp; resp="$(curl -s -m 60 -X POST -H "Authorization: Bearer $token" -H 'Content-Type: application/json' \
+      "$base?apiId=$API_ID" -d "{\"displayName\":\"$DISPLAY_NAME\"}")"
+    if echo "$resp" | grep -qiE 'ALREADY_EXISTS|already exists'; then
+      echo "API $API_ID: ALREADY_EXISTS (REST) - treating as resume success. Response: $(echo "$resp" | head -c 300)"
+    else
+      local op; op="$(echo "$resp" | grep -o '"name": *"operations/[^"]*"' | head -1 | sed 's/.*: *"//;s/"//')"
+      [ -n "$op" ] && rest_poll_operation "$op" || echo "REST create API response: $(echo "$resp" | head -c 300)"
+    fi
   fi
   if curl -s -m 30 -H "Authorization: Bearer $token" "$base/$API_ID/configs/$CONFIG_ID" | grep -q '"name"'; then
     echo "RESUME: API config $CONFIG_ID already exists (REST). Skipping config create."
   else
     echo "Creating API config $CONFIG_ID via REST"
     local b64; b64="$(base64 -w0 openapispec.yaml)"
-    local op; op="$(curl -s -m 60 -X POST -H "Authorization: Bearer $token" -H 'Content-Type: application/json' \
+    local resp; resp="$(curl -s -m 60 -X POST -H "Authorization: Bearer $token" -H 'Content-Type: application/json' \
       "$base/$API_ID/configs?apiConfigId=$CONFIG_ID" \
-      -d "{\"displayName\":\"$DISPLAY_NAME\",\"openApiDocuments\":[{\"document\":{\"path\":\"openapispec.yaml\",\"contents\":\"$b64\"}}],\"backendConfig\":{\"googleServiceAccount\":\"$BACKEND_SA\"}}" \
-      | grep -o '"name": *"operations/[^"]*"' | head -1 | sed 's/.*: *"//;s/"//')"
-    [ -n "$op" ] && rest_poll_operation "$op" || true
+      -d "{\"displayName\":\"$DISPLAY_NAME\",\"openApiDocuments\":[{\"document\":{\"path\":\"openapispec.yaml\",\"contents\":\"$b64\"}}],\"backendConfig\":{\"googleServiceAccount\":\"$BACKEND_SA\"}}")"
+    if echo "$resp" | grep -qiE 'ALREADY_EXISTS|already exists'; then
+      echo "API config $CONFIG_ID: ALREADY_EXISTS (REST) - treating as resume success. Response: $(echo "$resp" | head -c 300)"
+    else
+      local op; op="$(echo "$resp" | grep -o '"name": *"operations/[^"]*"' | head -1 | sed 's/.*: *"//;s/"//')"
+      [ -n "$op" ] && rest_poll_operation "$op" || echo "REST create config response: $(echo "$resp" | head -c 300)"
+    fi
   fi
   local st; st="$(gateway_state)"
   if [ -n "$st" ]; then
     echo "RESUME: Gateway $GATEWAY_ID already exists (state: $st). Skipping gateway create."
   else
     echo "Creating gateway $GATEWAY_ID via REST (takes ~10 minutes)"
-    local op; op="$(curl -s -m 60 -X POST -H "Authorization: Bearer $token" -H 'Content-Type: application/json' \
+    local resp; resp="$(curl -s -m 60 -X POST -H "Authorization: Bearer $token" -H 'Content-Type: application/json' \
       "https://apigateway.googleapis.com/v1/projects/$PROJECT_ID/locations/$REGION/gateways?gatewayId=$GATEWAY_ID" \
-      -d "{\"displayName\":\"$DISPLAY_NAME\",\"apiConfig\":\"projects/$PROJECT_ID/locations/global/apis/$API_ID/configs/$CONFIG_ID\"}" \
-      | grep -o '"name": *"operations/[^"]*"' | head -1 | sed 's/.*: *"//;s/"//')"
-    [ -n "$op" ] && rest_poll_operation "$op" || true
+      -d "{\"displayName\":\"$DISPLAY_NAME\",\"apiConfig\":\"projects/$PROJECT_ID/locations/global/apis/$API_ID/configs/$CONFIG_ID\"}")"
+    if echo "$resp" | grep -qiE 'ALREADY_EXISTS|already exists'; then
+      echo "Gateway $GATEWAY_ID: ALREADY_EXISTS (REST) - treating as resume success. Response: $(echo "$resp" | head -c 300)"
+    else
+      local op; op="$(echo "$resp" | grep -o '"name": *"operations/[^"]*"' | head -1 | sed 's/.*: *"//;s/"//')"
+      [ -n "$op" ] && rest_poll_operation "$op" || echo "REST create gateway response: $(echo "$resp" | head -c 300)"
+    fi
   fi
 }
 
@@ -558,14 +644,14 @@ echo "=== Task 3: Pub/Sub topic $TOPIC_ID ==="
 if gcloud pubsub topics describe "$TOPIC_ID" --project="$PROJECT_ID" >/dev/null 2>&1; then
   echo "RESUME: Topic $TOPIC_ID already exists. Skipping topic create."
 else
-  gcloud pubsub topics create "$TOPIC_ID" --project="$PROJECT_ID" || { echo "ERROR: topic create failed."; exit 1; }
+  create_or_exists "Topic $TOPIC_ID" gcloud pubsub topics create "$TOPIC_ID" --project="$PROJECT_ID" || { echo "ERROR: topic create failed."; exit 1; }
 fi
 # Lab: keep "create a default subscription" enabled. CLI topic create makes
 # none, so create the default subscription explicitly (name demo-topic-sub).
 if gcloud pubsub subscriptions describe "$SUBSCRIPTION_ID" --project="$PROJECT_ID" >/dev/null 2>&1; then
   echo "RESUME: Subscription $SUBSCRIPTION_ID already exists. Skipping subscription create."
 else
-  gcloud pubsub subscriptions create "$SUBSCRIPTION_ID" --topic="$TOPIC_ID" --project="$PROJECT_ID" || { echo "ERROR: subscription create failed."; exit 1; }
+  create_or_exists "Subscription $SUBSCRIPTION_ID" gcloud pubsub subscriptions create "$SUBSCRIPTION_ID" --topic="$TOPIC_ID" --project="$PROJECT_ID" || { echo "ERROR: subscription create failed."; exit 1; }
 fi
 
 if [ "$TASK3_CODE_DEPLOYED" = "1" ]; then
