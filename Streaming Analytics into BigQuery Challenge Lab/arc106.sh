@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ARC106 — Streaming Analytics into BigQuery: Challenge Lab
-# Version marker: fix5-2026-12-15
+# Version marker: fix6-2026-12-15
 # fix4: Dataflow launch ensures the Dataflow service identity and passes
 # the Compute Engine default SA explicitly (--service-account-email /
 # environment.serviceAccountEmail); fix3 relied on the implicit worker
@@ -72,7 +72,7 @@
 
 set -u
 
-SCRIPT_VERSION="fix5-2026-12-15"
+SCRIPT_VERSION="fix6-2026-12-15"
 
 # Bounded-poll knobs (overridable for tests).
 JOB_POLL_INTERVAL="${ARC106_JOB_POLL_INTERVAL:-15}"
@@ -611,6 +611,26 @@ except Exception as e:
     WORKER_SA="${PROJECT_NUMBER}-compute@developer.gserviceaccount.com"
     if gcloud iam service-accounts describe "$WORKER_SA" --project="$PROJECT_ID" >/dev/null 2>&1; then
       info "Worker service account: $WORKER_SA (exists)"
+      # fix6 (live failure 15 Dec 2026): job launched then FAILED with
+      # "The Dataflow service agent cannot access the worker service
+      # account" -- grant the service agent the dataflow.serviceAgent
+      # role ON the worker SA and the worker role on the project, then
+      # wait briefly for propagation before launching.
+      SERVICE_AGENT="service-${PROJECT_NUMBER}@dataflow-service-producer-prod.iam.gserviceaccount.com"
+      if gcloud iam service-accounts add-iam-policy-binding "$WORKER_SA" --project="$PROJECT_ID" \
+           --member="serviceAccount:${SERVICE_AGENT}" --role="roles/dataflow.serviceAgent" --condition=None >/dev/null 2>&1; then
+        info "Granted roles/dataflow.serviceAgent to $SERVICE_AGENT on worker SA."
+      else
+        warn "Granting dataflow.serviceAgent on the worker SA failed (see policy); the job may fail with the service-agent access error."
+      fi
+      if gcloud projects add-iam-policy-binding "$PROJECT_ID" \
+           --member="serviceAccount:${WORKER_SA}" --role="roles/dataflow.worker" --condition=None >/dev/null 2>&1; then
+        info "Granted roles/dataflow.worker to worker SA on the project."
+      else
+        warn "Granting roles/dataflow.worker failed (binding may already exist or student lacks setIamPolicy); continuing."
+      fi
+      info "Waiting 45s for IAM propagation before launch..."
+      sleep 45
     else
       warn "Compute Engine default SA $WORKER_SA not found; listing service accounts:"
       gcloud iam service-accounts list --project="$PROJECT_ID" --format='value(email)' 2>&1 | head -n 10
