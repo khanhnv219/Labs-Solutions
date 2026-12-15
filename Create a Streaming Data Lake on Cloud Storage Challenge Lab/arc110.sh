@@ -1,6 +1,6 @@
 #!/bin/bash
 # ARC110 - Create a Streaming Data Lake on Cloud Storage: Challenge Lab
-# Version marker: fix4-2026-12-15
+# Version marker: fix5-2026-12-15
 #
 # Flow (per lab text, Manual Last Updated May 18, 2026; Lab Last Tested April 15, 2026):
 #   Task 1: create a Pub/Sub topic (name is randomised per lab instance -> prompted).
@@ -57,7 +57,7 @@
 
 set -uo pipefail
 
-MARKER="fix4-2026-12-15"
+MARKER="fix5-2026-12-15"
 echo "=== ARC110 arc110.sh ${MARKER} ==="
 
 # ---------------------------------------------------------------- helpers ---
@@ -193,15 +193,32 @@ ensure_dataflow_identity() {
 # to service-<number>@dataflow-service-producer-prod... on identity
 # creation; ARC106 live read-back showed exactly that binding).
 dataflow_agent_ready() {
-  gcloud projects get-iam-policy "${PROJECT_ID}" --format='yaml(bindings)' 2>/dev/null \
-    | grep -q 'dataflow-service-producer-prod'
+  # fix5: surface getIamPolicy failures once; a denied policy read is
+  # "unknown", not "agent missing" (live 15 Dec 2026: binding never
+  # visible across two runs while submits reached the Dataflow API).
+  local out rc
+  out="$(gcloud projects get-iam-policy "${PROJECT_ID}" --format='yaml(bindings)' 2>&1)"; rc=$?
+  if [ "${rc}" -ne 0 ]; then
+    if [ -z "${AGENT_POLICY_WARNED:-}" ]; then
+      AGENT_POLICY_WARNED=1
+      warn "Could not read the project IAM policy (rc=${rc}): $(printf '%s' "${out}" | head -n 2)"
+      warn "Treating Dataflow service agent state as unknown; the submit + relaunch path covers propagation."
+    fi
+    return 2
+  fi
+  printf '%s' "${out}" | grep -q 'dataflow-service-producer-prod'
 }
 # poll_dataflow_agent TIMEOUT_S: bounded propagation wait, elapsed printed.
 poll_dataflow_agent() {
-  local timeout="${1:-120}" start=${SECONDS}
+  local timeout="${1:-120}" start=${SECONDS} rc
   while true; do
-    if dataflow_agent_ready; then
+    dataflow_agent_ready; rc=$?
+    if [ "${rc}" -eq 0 ]; then
       echo "Dataflow service agent binding visible (elapsed $((SECONDS-start))s)."
+      return 0
+    fi
+    if [ "${rc}" -eq 2 ]; then
+      echo "Dataflow service agent state unknown (policy unreadable); submitting without the propagation wait."
       return 0
     fi
     if (( SECONDS - start >= timeout )); then
@@ -641,7 +658,6 @@ submit_job() {
     --num_shards="${NUM_SHARDS}" \
     --temp_location="gs://${BUCKET}/temp" \
     --staging_location="gs://${BUCKET}/staging" \
-    --machine_type="${WORKER_MACHINE_TYPE}" \
     --disk_size_gb=30 \
     --max_num_workers=2 \
     ${SA_ARGS[@]+"${SA_ARGS[@]}"} \
@@ -702,7 +718,18 @@ if is_active_state "${EXISTING_JOB_STATE}"; then
     echo "Reusing active Dataflow job ${JOB_ID} (${EXISTING_JOB_STATE}); not submitting a duplicate (resume)."
 else
     poll_dataflow_agent 120 || true
-    submit_job || die "Dataflow submission failed (see log above)."
+    if ! submit_job; then
+      # fix5 (live 15 Dec 2026): submit died at workflow creation with
+      # "Unable to get machine type information ... Http(403)" -- the
+      # service agent's Compute permissions were still propagating.
+      # Wait, re-ensure identity, and submit once more before dying.
+      warn "First submission failed. Waiting 90s for service-agent propagation, then submitting once more..."
+      sleep 90
+      ensure_dataflow_identity || true
+      poll_dataflow_agent 60 || true
+      submit_job || die "Dataflow submission failed twice (see logs above)."
+      RELAUNCHED=1
+    fi
 fi
 
 # Bounded poll: job must reach RUNNING (max ~10 min per attempt).
