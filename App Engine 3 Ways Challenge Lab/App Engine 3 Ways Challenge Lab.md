@@ -2,7 +2,9 @@
 
 Course: **Deploy and Manage Applications on Google App Engine** ([course_templates/671](https://www.skills.google/course_templates/671)) — this guide covers only its challenge lab, **ARC112** ([focuses/63241](https://www.skills.google/focuses/63241?parent=catalog)).
 
-Script version marker: **fix1-2026-12-14** (matched to the lab manual last updated 2026-09-29).
+Script version marker: **fix2-2026-12-14** (matched to the lab manual last updated 2026-09-29).
+
+fix2 (B3 audit, GSP380 lessons): ALREADY_EXISTS on App Engine app create is a resume success (REST HTTP 409 likewise, real stderr printed); the app-create --region flag is verified from `--help` with a REST-route fallback; the version serving status is normalised before comparison; the traffic-split match accepts any >=0.99 format and prints the versions list on mismatch; polls print elapsed time; the API-enable check captures the real exit code and stderr.
 
 ## Before you start — copy these values from your lab panel
 
@@ -15,13 +17,13 @@ Script version marker: **fix1-2026-12-14** (matched to the lab manual last updat
 ## Run (in Cloud Shell)
 
 ```bash
-curl -LO "https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/1b5ac21bbe1ab3edb899bee280efc025ce4c4e66/App%20Engine%203%20Ways%20Challenge%20Lab/arc112.sh"
-grep -n "fix1-2026-12-14" arc112.sh
+curl -LO "https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/e9f5c14c881e86981db1bd234845a6b11f99cbf3/App%20Engine%203%20Ways%20Challenge%20Lab/arc112.sh"
+grep -n "fix2-2026-12-14" arc112.sh
 chmod +x arc112.sh
 ./arc112.sh
 ```
 
-Do not run the script if the `grep` finds no `fix1-2026-12-14` marker — that means a stale cached copy.
+Do not run the script if the `grep` finds no `fix2-2026-12-14` marker — that means a stale cached copy.
 
 ## What the script does (task by task)
 
