@@ -1,7 +1,7 @@
 #!/bin/bash
 # ARC101 - Monitor and Manage Google Cloud Resources: Challenge Lab
 # Course: Monitor and Manage Google Cloud Resources (course_templates/653)
-# Marker: fix4-2026-12-15
+# Marker: fix5-2026-12-15
 # fix4: leaner polls per user feedback 15 Dec 2026 -- thumbnail
 # verification polls 120s/10s with a re-upload between rounds (was
 # 300s/15s passive waits), metric-data poll 300s/15s (was 600s/30s).
@@ -23,7 +23,7 @@
 # Resume-safe: every task checks its finished state first and skips if done.
 
 set -u
-MARKER="fix4-2026-12-15"
+MARKER="fix5-2026-12-15"
 echo "=== ARC101 script marker: $MARKER ==="
 
 # ---------- helpers ----------
@@ -574,7 +574,7 @@ fi
 # ---------- Task 4: alerting policy ----------
 log "Task 4: alerting policy 'Active Cloud Run Function Instances' (metric > 0, notify $PERSONAL_EMAIL)"
 POLICY_NAME="Active Cloud Run Function Instances"
-METRIC_FILTER='resource.type = "cloud_function" AND metric.type = "cloudfunctions.googleapis.com/function/active_instances"'
+METRIC_FILTER='resource.type = \"cloud_function\" AND metric.type = \"cloudfunctions.googleapis.com/function/active_instances\"'
 
 rest_token() { gcloud auth print-access-token 2>/dev/null; }
 

@@ -1,11 +1,11 @@
 #!/bin/bash
 # ARC101 Task 4 only: alerting policy "Active Cloud Run Function Instances"
-# Marker: task4-fix1-2026-12-15
+# Marker: task4-fix2-2026-12-15
 # Standalone extract of arc101.sh Task 4 (same logic), for rerunning just
 # the alerting-policy task when Tasks 1-3 are already done.
 # Resume-safe: existing channel/policy are detected and skipped.
 set -u
-MARKER="task4-fix1-2026-12-15"
+MARKER="task4-fix2-2026-12-15"
 echo "=== ARC101 Task 4 only ($MARKER) ==="
 
 log()  { echo "[arc101-t4] $*"; }
@@ -86,7 +86,7 @@ fi
 # ---------- Task 4: alerting policy ----------
 log "Task 4: alerting policy 'Active Cloud Run Function Instances' (metric > 0, notify $PERSONAL_EMAIL)"
 POLICY_NAME="Active Cloud Run Function Instances"
-METRIC_FILTER='resource.type = "cloud_function" AND metric.type = "cloudfunctions.googleapis.com/function/active_instances"'
+METRIC_FILTER='resource.type = \"cloud_function\" AND metric.type = \"cloudfunctions.googleapis.com/function/active_instances\"'
 
 rest_token() { gcloud auth print-access-token 2>/dev/null; }
 
