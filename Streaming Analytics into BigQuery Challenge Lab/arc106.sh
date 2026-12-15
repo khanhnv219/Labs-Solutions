@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ARC106 — Streaming Analytics into BigQuery: Challenge Lab
-# Version marker: fix4-2026-12-15
+# Version marker: fix5-2026-12-15
 # fix4: Dataflow launch ensures the Dataflow service identity and passes
 # the Compute Engine default SA explicitly (--service-account-email /
 # environment.serviceAccountEmail); fix3 relied on the implicit worker
@@ -72,7 +72,7 @@
 
 set -u
 
-SCRIPT_VERSION="fix4-2026-12-15"
+SCRIPT_VERSION="fix5-2026-12-15"
 
 # Bounded-poll knobs (overridable for tests).
 JOB_POLL_INTERVAL="${ARC106_JOB_POLL_INTERVAL:-15}"
@@ -598,9 +598,15 @@ except Exception as e:
     # and is enabled" -- the implicit default worker SA was not usable.
     # Create the Dataflow service identity first and pass the Compute
     # Engine default SA explicitly as the worker service account.
-    gcloud services identity create --service=dataflow.googleapis.com --project="$PROJECT_ID" >/dev/null 2>&1 \
-      && info "Dataflow service identity ensured." \
-      || warn "Dataflow service identity create failed (may already exist); continuing."
+    # services identity lives on alpha/beta tracks in some gcloud builds
+    # (live 15 Dec 2026: GA track rejects it with "Invalid choice").
+    if gcloud services identity create --service=dataflow.googleapis.com --project="$PROJECT_ID" >/dev/null 2>&1 \
+       || gcloud beta services identity create --service=dataflow.googleapis.com --project="$PROJECT_ID" >/dev/null 2>&1 \
+       || gcloud alpha services identity create --service=dataflow.googleapis.com --project="$PROJECT_ID" >/dev/null 2>&1; then
+      info "Dataflow service identity ensured."
+    else
+      warn "Dataflow service identity create failed on GA/beta/alpha tracks; launch may hit the service-account precondition."
+    fi
     PROJECT_NUMBER="$(gcloud projects describe "$PROJECT_ID" --format='value(projectNumber)' 2>/dev/null | tr -d '[:space:]')"
     WORKER_SA="${PROJECT_NUMBER}-compute@developer.gserviceaccount.com"
     if gcloud iam service-accounts describe "$WORKER_SA" --project="$PROJECT_ID" >/dev/null 2>&1; then
