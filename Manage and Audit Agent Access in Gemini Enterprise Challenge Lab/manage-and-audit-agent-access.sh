@@ -2,7 +2,7 @@
 # GENAI160 Govern Agent Access with Gemini Agent Platform: Challenge Lab
 # Course 1983, lab https://www.skills.google/course_templates/1983/labs/693089
 # Manual Last Updated December 10, 2026; Lab Last Tested December 10, 2026.
-# Version marker: fix4-2026-12-15
+# Version marker: fix5-2026-12-15
 #
 # Aligned to the live lab text:
 #   Task 1: download bigquery_agent_installer from the lab storage
@@ -21,7 +21,7 @@
 # values (storage bucket, model id, agent name, staging bucket) are
 # prompted with no default and validated. Reruns resume via state file.
 
-MARKER="fix4-2026-12-15"
+MARKER="fix5-2026-12-15"
 set -uo pipefail
 
 echo "=== GENAI160 Govern Agent Access ($MARKER) ==="
@@ -103,6 +103,54 @@ path, agent_name, bucket, model, project, region = sys.argv[1:7]
 src = open(path).read()
 orig = src
 
+# The starter deploy.py uses bare placeholder tokens as defaults:
+#   os.environ.get("GOOGLE_CLOUD_PROJECT", PROJECT_ID)
+#   DISPLAY_NAME = os.environ.get("DISPLAY_NAME", AGENT_NAME)
+#   STAGING_BUCKET = "STAGING_BUCKET_NAME"
+#   "identity_type": IDENTITY_TYPE
+#   os.environ.get("MODEL", MODEL_VERSION)
+replacements = [
+    (r'os\.environ\.get\("GOOGLE_CLOUD_PROJECT", PROJECT_ID\)',
+     f'os.environ.get("GOOGLE_CLOUD_PROJECT", "{project}")'),
+    (r'os\.environ\.get\("GOOGLE_CLOUD_REGION", REGION\)',
+     f'os.environ.get("GOOGLE_CLOUD_REGION", "{region}")'),
+    (r'os\.environ\.get\("DISPLAY_NAME", AGENT_NAME\)',
+     f'os.environ.get("DISPLAY_NAME", "{agent_name}")'),
+    (r'STAGING_BUCKET = "STAGING_BUCKET_NAME"',
+     f'STAGING_BUCKET = "gs://{bucket}"'),
+    (r'"identity_type": IDENTITY_TYPE',
+     '"identity_type": types.IdentityType.AGENT_IDENTITY'),
+    (r'os\.environ\.get\("MODEL", MODEL_VERSION\)',
+     f'os.environ.get("MODEL", "{model}")'),
+]
+missing = []
+for pat, repl in replacements:
+    src2, n = re.subn(pat, repl, src, count=1)
+    if n == 0:
+        # Already patched in an earlier run? Accept the filled form.
+        if repl not in src:
+            missing.append(pat)
+    src = src2
+
+if missing:
+    print("PATCH_FAIL: placeholder patterns not found in deploy.py:")
+    for pat in missing:
+        print("  " + pat)
+    print("Relevant lines:")
+    for line in orig.splitlines():
+        if any(t in line for t in ("PROJECT_ID", "REGION", "AGENT_NAME", "STAGING_BUCKET", "IDENTITY_TYPE", "MODEL_VERSION")):
+            print("  " + line)
+    sys.exit(2)
+
+if src != orig:
+    open(path, 'w').write(src)
+print("deploy.py placeholders filled (bare-token form).")
+PYEOF'
+import re, sys
+path, agent_name, bucket, model, project, region = sys.argv[1:7]
+src = open(path).read()
+orig = src
+
 def set_var(src, name, value, quote=True):
     v = f'"{value}"' if quote else value
     # Replace the whole assignment line for this variable (any indent).
@@ -146,6 +194,14 @@ rc=$?
 [ "$rc" -eq 0 ] || die "deploy.py patch failed (see above). Send the deploy.py placeholder lines for alignment."
 python3 -m py_compile "$INSTALLER_DIR/deploy.py" || die "deploy.py does not compile after patching."
 grep -n "AGENT_NAME\|STAGING_BUCKET_NAME\|MODEL_VERSION\|PROJECT_ID\|REGION\|IDENTITY_TYPE" "$INSTALLER_DIR/deploy.py" | head -12
+
+step "Task 2 (cont.): verify the IdentityType enum member"
+python3 - <<'PYEOF' || die "types.IdentityType.AGENT_IDENTITY not available in the installed SDK; send the enum members printed above."
+from vertexai._genai import types
+members = [m.name for m in types.IdentityType]
+print("IdentityType members:", members)
+assert "AGENT_IDENTITY" in members
+PYEOF
 
 step "Task 2 (cont.): deploy the agent (5-10 minutes)"
 ENGINE_NAME=""; PRINCIPAL=""
