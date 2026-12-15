@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 # ARC118 "Build Event-Driven Applications with Eventarc: Challenge Lab"
-# Script version marker: fix4-2026-12-15
+# Script version marker: fix5-2026-12-15
+# fix5: REST trigger payload now carries the required trigger.name
+# (projects/<id>/locations/<region>/triggers/<id>); fix4 omitted it and
+# the API rejected the create with "trigger.name is empty" live.
+# INVALID_ARGUMENT create failures now die immediately instead of
+# retrying an unfixable payload six times.
 # fix4 (live failure 15 Dec 2026): the trigger was never created but the
 # script polled "Unknown" for 300s -- the REST create used curl without
 # an HTTP-status check (curl exits 0 on HTTP 400) and sent a bare SA
@@ -28,7 +33,7 @@
 # service-agent retries, real readiness polling and log-verified delivery.
 set -uo pipefail
 
-SCRIPT_MARKER="fix4-2026-12-15"
+SCRIPT_MARKER="fix5-2026-12-15"
 echo "=== ARC118 solution script ${SCRIPT_MARKER} ==="
 
 POLL_INTERVAL="${POLL_INTERVAL:-10}"
@@ -462,7 +467,7 @@ create_trigger_rest() {
   body_file="$(mktemp)"
   http_code="$(curl -sS -o "${body_file}" -w '%{http_code}' -X POST -H "Authorization: Bearer ${tok}" -H "Content-Type: application/json" \
     "https://eventarc.googleapis.com/v1/projects/${PROJECT_ID}/locations/${REGION}/triggers?triggerId=${TRIGGER}" \
-    -d "{\"eventFilters\":[{\"attribute\":\"type\",\"value\":\"${EVENT_TYPE}\"}],\"serviceAccount\":\"projects/${PROJECT_ID}/serviceAccounts/${COMPUTE_SA}\",\"destination\":{\"cloudRun\":{\"service\":\"${SERVICE}\",\"region\":\"${REGION}\"}},\"transport\":{\"pubsub\":{\"topic\":\"projects/${PROJECT_ID}/topics/${TOPIC}\"}}}" 2>&1)" || { cat "${body_file}" >&2; rm -f "${body_file}"; return 1; }
+    -d "{\"name\":\"projects/${PROJECT_ID}/locations/${REGION}/triggers/${TRIGGER}\",\"eventFilters\":[{\"attribute\":\"type\",\"value\":\"${EVENT_TYPE}\"}],\"serviceAccount\":\"projects/${PROJECT_ID}/serviceAccounts/${COMPUTE_SA}\",\"destination\":{\"cloudRun\":{\"service\":\"${SERVICE}\",\"region\":\"${REGION}\"}},\"transport\":{\"pubsub\":{\"topic\":\"projects/${PROJECT_ID}/topics/${TOPIC}\"}}}" 2>&1)" || { cat "${body_file}" >&2; rm -f "${body_file}"; return 1; }
   if [[ "${http_code}" -ge 400 ]] || grep -q '"error"' "${body_file}"; then
     echo "Eventarc REST trigger create failed (HTTP ${http_code}): $(head -c 800 "${body_file}")" >&2
     rm -f "${body_file}"; return 1
@@ -493,6 +498,9 @@ if [[ "${NEED_CREATE:-0}" == "1" ]]; then
     if grep -qiE 'ALREADY_EXISTS|already exists' <<<"${CREATE_OUT}"; then
       log "Trigger ${TRIGGER}: ALREADY_EXISTS -- treating as resume success."
       break
+    fi
+    if grep -q 'INVALID_ARGUMENT' <<<"${CREATE_OUT}"; then
+      die "Trigger creation rejected as INVALID_ARGUMENT (payload error; retrying the same payload cannot help). Create output above names the offending field."
     fi
     if grep -qiE 'unrecognized arguments|no such option|unknown flag' <<<"${CREATE_OUT}" && [[ "${EVENTARC_ROUTE}" == "cli" ]]; then
       warn "Trigger create flag rejected by this gcloud (see stderr above). Switching to the Eventarc REST route immediately..."
