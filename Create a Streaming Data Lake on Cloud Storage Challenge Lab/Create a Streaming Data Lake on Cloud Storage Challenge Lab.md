@@ -1,6 +1,8 @@
 # Create a Streaming Data Lake on Cloud Storage: Challenge Lab || [ARC110](https://www.skills.google/focuses/62701?parent=catalog) ||
 
-Script version: `fix1-2026-12-14` (matches the current lab manual, Last Updated May 18, 2026; Lab Last Tested April 15, 2026).
+Script version: `fix2-2026-12-14` (matches the current lab manual, Last Updated May 18, 2026; Lab Last Tested April 15, 2026).
+
+fix2 (B3 audit, GSP380 lessons): Dataflow job states are normalised (trim/uppercase/strip JOB_STATE_) before every comparison, with STOPPED/DRAINED/DONE terminal in both polls; ALREADY_EXISTS on topic/bucket/app/scheduler create is a resume success (REST HTTP 409 likewise, real stderr printed); the Dataflow region-flag spelling is detected from `--help` (plural first) with an immediate flip retry; existing-job detection scans every job with the lab name and picks an active one, so the Dataflow API is never bounced under a running job; the submitter poll and both bounded polls print elapsed progress.
 
 ## Badge note — course 705 needs all 4 labs
 
@@ -49,16 +51,16 @@ Fixed in the lab text (already hardcoded in the script): 1-minute scheduler inte
 ## Run the following commands in Cloud Shell
 
 ```bash
-curl -LO https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/ee43b2efdf44902c66afcd9138eff795ebe82424/Create%20a%20Streaming%20Data%20Lake%20on%20Cloud%20Storage%20Challenge%20Lab/arc110.sh
+curl -LO https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/459733fc71a3f711eafb41ba71d6ab563d8f4760/Create%20a%20Streaming%20Data%20Lake%20on%20Cloud%20Storage%20Challenge%20Lab/arc110.sh
 
-grep -n "fix1-2026-12-14" arc110.sh
+grep -n "fix2-2026-12-14" arc110.sh
 
 chmod +x arc110.sh
 
 ./arc110.sh
 ```
 
-The `grep` must print the `fix1-2026-12-14` marker before you run the script; if it prints nothing, you downloaded a stale copy — re-download from the commit-pinned URL above.
+The `grep` must print the `fix2-2026-12-14` marker before you run the script; if it prints nothing, you downloaded a stale copy — re-download from the commit-pinned URL above.
 
 When the script finishes, click **Check my progress** for Tasks 1–4 in the lab panel. Task 4's check can lag a few minutes behind the first output file; if it fails while the job is RUNNING and files exist in the bucket, wait a minute and check again before changing anything.
 
