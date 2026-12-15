@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # ARC106 — Streaming Analytics into BigQuery: Challenge Lab
-# Version marker: fix2-2026-12-14
+# Version marker: fix3-2026-12-15
+# fix3: leaner polls per user feedback 15 Dec 2026 -- job RUNNING poll
+# 600s/15s (was 900s/20s), BigQuery rows poll 360s/10s (was 600s/15s).
 #
 # Updated 2026-12-14 against the current lab guide (manual last updated
 # May 18, 2026; course https://www.skills.google/course_templates/752,
@@ -65,13 +67,13 @@
 
 set -u
 
-SCRIPT_VERSION="fix2-2026-12-14"
+SCRIPT_VERSION="fix3-2026-12-15"
 
 # Bounded-poll knobs (overridable for tests).
-JOB_POLL_INTERVAL="${ARC106_JOB_POLL_INTERVAL:-20}"
-JOB_POLL_TIMEOUT="${ARC106_JOB_POLL_TIMEOUT:-900}"
-BQ_POLL_INTERVAL="${ARC106_BQ_POLL_INTERVAL:-15}"
-BQ_POLL_TIMEOUT="${ARC106_BQ_POLL_TIMEOUT:-600}"
+JOB_POLL_INTERVAL="${ARC106_JOB_POLL_INTERVAL:-15}"
+JOB_POLL_TIMEOUT="${ARC106_JOB_POLL_TIMEOUT:-600}"
+BQ_POLL_INTERVAL="${ARC106_BQ_POLL_INTERVAL:-10}"
+BQ_POLL_TIMEOUT="${ARC106_BQ_POLL_TIMEOUT:-360}"
 REPUBLISH_INTERVAL="${ARC106_REPUBLISH_INTERVAL:-120}"
 
 log()  { printf '\n==> %s\n' "$*"; }

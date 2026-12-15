@@ -1,7 +1,10 @@
 #!/bin/bash
 # ARC101 - Monitor and Manage Google Cloud Resources: Challenge Lab
 # Course: Monitor and Manage Google Cloud Resources (course_templates/653)
-# Marker: fix3-2026-12-14
+# Marker: fix4-2026-12-15
+# fix4: leaner polls per user feedback 15 Dec 2026 -- thumbnail
+# verification polls 120s/10s with a re-upload between rounds (was
+# 300s/15s passive waits), metric-data poll 300s/15s (was 600s/30s).
 # Matched against lab manual last updated November 5, 2026 (focuses/60441).
 # Tasks: 1) bucket + Storage Object Viewer for second user
 #        2) Pub/Sub topic
@@ -20,7 +23,7 @@
 # Resume-safe: every task checks its finished state first and skips if done.
 
 set -u
-MARKER="fix3-2026-12-14"
+MARKER="fix4-2026-12-15"
 echo "=== ARC101 script marker: $MARKER ==="
 
 # ---------- helpers ----------
@@ -541,10 +544,10 @@ if thumbnail_exists; then
   log "Resume: thumbnail object already in bucket, skipping test upload"
 else
   upload_test_image
-  if ! poll_until 300 15 "Thumbnail object (64x64_thumbnail) in bucket" thumbnail_exists; then
+  if ! poll_until 120 10 "Thumbnail object (64x64_thumbnail) in bucket" thumbnail_exists; then
     warn "no thumbnail yet; re-uploading to retrigger the function"
     upload_test_image
-    if ! poll_until 300 15 "Thumbnail object after re-upload" thumbnail_exists; then
+    if ! poll_until 120 10 "Thumbnail object after re-upload" thumbnail_exists; then
       echo "--- diagnostics: bucket listing ---"
       if [ "$STORAGE_ROUTE" = "gcloud storage" ]; then
         gcloud storage ls "gs://$BUCKET_NAME/" --project="$PROJECT_ID" 2>&1 | head -n 20
@@ -719,7 +722,7 @@ metric_has_data() {
     | grep -q '"timeSeries"'
 }
 log "Polling for active-instances metric data (propagation can take a few minutes)..."
-if poll_until 600 30 "Active-instances metric data visible" metric_has_data; then
+if poll_until 300 15 "Active-instances metric data visible" metric_has_data; then
   log "Metric data is flowing; Task 4 check should pass now."
 else
   warn "metric data not visible yet. The policy is created; Cloud Monitoring metric ingestion can lag several minutes after the first execution. Wait a few minutes, then click Check my progress for Task 4. If it still fails after ~10 minutes, re-upload travel.jpg to generate a fresh execution and check again."
