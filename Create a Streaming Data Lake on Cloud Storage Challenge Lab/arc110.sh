@@ -1,6 +1,6 @@
 #!/bin/bash
 # ARC110 - Create a Streaming Data Lake on Cloud Storage: Challenge Lab
-# Version marker: fix3-2026-12-15
+# Version marker: fix4-2026-12-15
 #
 # Flow (per lab text, Manual Last Updated May 18, 2026; Lab Last Tested April 15, 2026):
 #   Task 1: create a Pub/Sub topic (name is randomised per lab instance -> prompted).
@@ -57,7 +57,7 @@
 
 set -uo pipefail
 
-MARKER="fix3-2026-12-15"
+MARKER="fix4-2026-12-15"
 echo "=== ARC110 arc110.sh ${MARKER} ==="
 
 # ---------------------------------------------------------------- helpers ---
@@ -296,7 +296,7 @@ SCHEDULER_JOB="publisher-job"
 SCHEDULE="* * * * *"
 WINDOW_MINUTES=2
 NUM_SHARDS=2
-WORKER_DISK_TYPE="pd-standard"
+# fix4: --worker_disk_type omitted; Dataflow v1b3 rejects the bare "pd-standard" prefix (live 15 Dec 2026), the service default disk type applies.
 WORKER_MACHINE_TYPE="e2-standard-2"
 OUTPUT_PREFIX="gs://${BUCKET}/samples/output"
 JOB_NAME="arc110-streaming"
@@ -627,7 +627,7 @@ SA_ARGS=()
 # JOB_ID global; call it plainly, never inside $(...).
 submit_job() {
   JOB_ID=""
-  echo "Submitting Dataflow job '${JOB_NAME}' (window=${WINDOW_MINUTES}min, disk=${WORKER_DISK_TYPE}, machine=${WORKER_MACHINE_TYPE}, worker SA: ${WORKER_SA:-default})..."
+  echo "Submitting Dataflow job '${JOB_NAME}' (window=${WINDOW_MINUTES}min, disk=default, machine=${WORKER_MACHINE_TYPE}, worker SA: ${WORKER_SA:-default})..."
   # The sample's Pipeline context manager blocks on a streaming job, so submit
   # in the background and poll the Dataflow API + log for the job id/state.
   nohup ./df-env/bin/python PubSubToGCS.py \
@@ -641,7 +641,6 @@ submit_job() {
     --num_shards="${NUM_SHARDS}" \
     --temp_location="gs://${BUCKET}/temp" \
     --staging_location="gs://${BUCKET}/staging" \
-    --worker_disk_type="${WORKER_DISK_TYPE}" \
     --machine_type="${WORKER_MACHINE_TYPE}" \
     --disk_size_gb=30 \
     --max_num_workers=2 \
