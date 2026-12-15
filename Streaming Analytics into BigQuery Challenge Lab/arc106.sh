@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ARC106 — Streaming Analytics into BigQuery: Challenge Lab
-# Version marker: fix1-2026-12-14
+# Version marker: fix2-2026-12-14
 #
 # Updated 2026-12-14 against the current lab guide (manual last updated
 # May 18, 2026; course https://www.skills.google/course_templates/752,
@@ -51,10 +51,21 @@
 # script prints the job state, recent job logs, the topic's
 # subscriptions and the table description instead of failing silently.
 # The job is left RUNNING at the end — Tasks 4 and 5 check it.
+#
+# fix2 (B3 audit, GSP380 lessons): ALREADY_EXISTS on bucket/dataset/table/
+# topic create is a resume success (REST 409 likewise) and a Dataflow
+# launch that finds the job name already active resumes onto that job;
+# the Dataflow region-flag spelling is detected from --help (plural
+# first) with an immediate flip retry on "unrecognized arguments";
+# job-state reads fall back from jobs list to jobs describe and print
+# real stderr; existing-job selection scans every job with the lab name
+# and picks an active one (not just the first row); job states are
+# normalised (trim/uppercase/strip JOB_STATE_) with STOPPED terminal;
+# both polls print elapsed/timeout progress.
 
 set -u
 
-SCRIPT_VERSION="fix1-2026-12-14"
+SCRIPT_VERSION="fix2-2026-12-14"
 
 # Bounded-poll knobs (overridable for tests).
 JOB_POLL_INTERVAL="${ARC106_JOB_POLL_INTERVAL:-20}"
@@ -67,6 +78,56 @@ log()  { printf '\n==> %s\n' "$*"; }
 info() { printf '    %s\n' "$*"; }
 warn() { printf '    [warn] %s\n' "$*" >&2; }
 die()  { printf '\n[error] %s\n' "$*" >&2; exit 1; }
+
+# === B3 helpers begin (mock-testable: extract this block and source it) ===
+# Normalise a state string before comparing: trim, uppercase, strip the
+# JOB_STATE_ enum prefix (gcloud value(state) returns human case like
+# Done/Running while scripts compare JOB_STATE_DONE -- GSP380 fix4).
+normalize_state() {
+  printf '%s' "$1" | tr -d '\r' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' \
+    | tr '[:lower:]' '[:upper:]' | sed 's/^JOB_STATE_//'
+}
+# flag_present --flag CMD... : true when CMD --help lists the flag with a
+# word boundary (so --region does not match a --regions-only help text).
+flag_present() {
+  local flag="$1"; shift
+  "$@" --help 2>&1 | grep -qE -- "${flag}([=[:space:]]|$)"
+}
+# create_or_exists LABEL CMD... : run a create command; ALREADY_EXISTS is
+# a resume success, never a die. On "unrecognized arguments" the
+# --region/--regions spelling is flipped once and retried immediately.
+# Real stderr is printed for every failed attempt.
+create_or_exists() {
+  local label="$1"; shift
+  local out rc
+  out="$("$@" 2>&1)"; rc=$?
+  if (( rc == 0 )); then [[ -n "$out" ]] && echo "$out"; return 0; fi
+  echo "$out" >&2
+  if grep -qiE 'ALREADY_EXISTS|already exists' <<<"$out"; then
+    info "$label: ALREADY_EXISTS -- treating as resume success, continuing."
+    return 0
+  fi
+  if grep -qiE 'unrecognized arguments|no such option|unknown flag' <<<"$out"; then
+    local -a cmd=("$@") i flipped=0
+    for i in "${!cmd[@]}"; do
+      case "${cmd[$i]}" in
+        --region=*)  cmd[$i]="--regions=${cmd[$i]#--region=}"; flipped=1 ;;
+        --regions=*) cmd[$i]="--region=${cmd[$i]#--regions=}"; flipped=1 ;;
+      esac
+    done
+    if (( flipped == 1 )); then
+      warn "$label: flag spelling rejected (see stderr above). Retrying once immediately with the flipped spelling..."
+      out="$("${cmd[@]}" 2>&1)"; rc=$?
+      [[ -n "$out" ]] && echo "$out" >&2
+      if (( rc == 0 )) || grep -qiE 'ALREADY_EXISTS|already exists' <<<"$out"; then
+        info "$label: succeeded after flag-spelling flip."
+        return 0
+      fi
+    fi
+  fi
+  return 1
+}
+# === B3 helpers end ===
 
 # ---------------------------------------------------------------- prompts
 # prompt_validated VAR "label" "regex" "example"
@@ -138,14 +199,54 @@ check_api() {
   fi
 }
 
+# rest_call_or_exists METHOD URL BODY — like rest_call, but HTTP 409
+# (ALREADY_EXISTS) is a resume success instead of a failure.
+rest_call_or_exists() {
+  local out rc
+  out="$(rest_call "$@" 2>&1)"; rc=$?
+  if (( rc == 0 )); then printf '%s' "$out"; return 0; fi
+  echo "$out" >&2
+  if grep -qiE 'HTTP 409|ALREADY_EXISTS|already exists' <<<"$out"; then
+    info "REST $1: ALREADY_EXISTS (HTTP 409) -- treating as resume success."
+    return 0
+  fi
+  return 1
+}
+
 # ------------------------------------------------------- state providers
 # These two functions are the seams the poll loops read through, so the
 # poll logic can be mock-tested outside a lab session.
 
-# job_state JOB_ID — prints the Dataflow job state (e.g. Running).
+DF_REGION_FLAG="--region"   # runtime-detected from --help (fix2)
+detect_df_region_flag() {
+  # Plural first with a word boundary: --region is a prefix of --regions.
+  if flag_present --regions gcloud dataflow jobs list; then DF_REGION_FLAG="--regions";
+  elif flag_present --region gcloud dataflow jobs list; then DF_REGION_FLAG="--region"; fi
+  info "Dataflow region flag detected from --help: $DF_REGION_FLAG"
+}
+# job_state JOB_ID — prints the Dataflow job state (e.g. Running). Falls
+# back from jobs list to jobs describe, flips the region-flag spelling
+# once on "unrecognized arguments", and prints real stderr instead of
+# polling silently on a CLI argument error.
 job_state() {
-  gcloud dataflow jobs list --region="$REGION" --project="$PROJECT_ID" \
-    --filter="id=$1" --format='value(state)' 2>/dev/null | head -n 1
+  local out rc
+  out="$(gcloud dataflow jobs list "$DF_REGION_FLAG=$REGION" --project="$PROJECT_ID" \
+    --filter="id=$1" --format='value(state)' 2>&1)"; rc=$?
+  if (( rc != 0 )); then
+    if grep -qiE 'unrecognized arguments|no such option|unknown flag' <<<"$out"; then
+      warn "jobs list rejected $DF_REGION_FLAG (stderr: $out). Flipping the spelling and retrying immediately..."
+      if [[ "$DF_REGION_FLAG" == "--region" ]]; then DF_REGION_FLAG="--regions"; else DF_REGION_FLAG="--region"; fi
+      out="$(gcloud dataflow jobs list "$DF_REGION_FLAG=$REGION" --project="$PROJECT_ID" \
+        --filter="id=$1" --format='value(state)' 2>&1)"; rc=$?
+    fi
+    if (( rc != 0 )); then
+      warn "jobs list failed (stderr: $out). Falling back to jobs describe..."
+      out="$(gcloud dataflow jobs describe "$1" "$DF_REGION_FLAG=$REGION" --project="$PROJECT_ID" \
+        --format='value(currentState)' 2>&1)"; rc=$?
+      (( rc == 0 )) || { warn "jobs describe also failed: $out"; printf ''; return 0; }
+    fi
+  fi
+  printf '%s' "$out" | head -n 1
 }
 
 # bq_row_count — prints COUNT(*) of the lab table, or empty on error.
@@ -164,7 +265,7 @@ print_job_diagnostics() {
   local job_id="$1"
   log "Diagnostics for Dataflow job $job_id"
   info "Job describe:"
-  gcloud dataflow jobs describe "$job_id" --region="$REGION" \
+  gcloud dataflow jobs describe "$job_id" "$DF_REGION_FLAG=$REGION" \
     --project="$PROJECT_ID" 2>&1 | head -n 40
   info "Recent job log lines (last 20):"
   gcloud logging read \
@@ -182,24 +283,25 @@ print_job_diagnostics() {
 # poll_job_running JOB_ID — bounded wait for RUNNING. Returns 1 on a
 # terminal failure state or timeout (diagnostics printed either way).
 poll_job_running() {
-  local job_id="$1" start now state upper
+  local job_id="$1" start now state norm
   start="$(date +%s)"
   while true; do
     state="$(job_state "$job_id")"
-    upper="$(printf '%s' "$state" | tr '[:lower:]' '[:upper:]')"
-    info "Dataflow job $job_id state: ${state:-<unknown>}"
-    case "$upper" in
-      *RUNNING*)
+    norm="$(normalize_state "$state")"
+    now="$(date +%s)"
+    info "Dataflow job $job_id state: ${state:-<unknown>} (normalised: ${norm:-<none>}) elapsed=$((now-start))s/${JOB_POLL_TIMEOUT}s"
+    case "$norm" in
+      RUNNING)
         info "Job is RUNNING."
         return 0
         ;;
-      *FAILED*|*CANCELLED*|*DONE*|*DRAINED*)
+      FAILED|CANCELLED|DRAINED|STOPPED|DONE)
+        # DONE is terminal too: this lab needs the streaming job RUNNING.
         warn "Job reached terminal state: $state"
         print_job_diagnostics "$job_id"
         return 1
         ;;
     esac
-    now="$(date +%s)"
     if (( now - start >= JOB_POLL_TIMEOUT )); then
       warn "Timed out after ${JOB_POLL_TIMEOUT}s waiting for RUNNING (last state: ${state:-<unknown>})."
       print_job_diagnostics "$job_id"
@@ -218,12 +320,12 @@ poll_bq_rows() {
   last_publish="$start"
   while true; do
     count="$(bq_row_count)"
-    info "Rows in $DATASET.$TABLE so far: ${count:-<query not ready>}"
+    now="$(date +%s)"
+    info "Rows in $DATASET.$TABLE so far: ${count:-<query not ready>} elapsed=$((now-start))s/${BQ_POLL_TIMEOUT}s"
     if [[ "$count" =~ ^[0-9]+$ ]] && (( count >= 1 )); then
       info "Streaming data validated: $count row(s) in BigQuery."
       return 0
     fi
-    now="$(date +%s)"
     if (( now - start >= BQ_POLL_TIMEOUT )); then
       warn "Timed out after ${BQ_POLL_TIMEOUT}s waiting for rows in $DATASET.$TABLE."
       print_job_diagnostics "$job_id"
@@ -297,6 +399,9 @@ main() {
   if have_cmd bq && bq version >/dev/null 2>&1; then BQ_ROUTE="cli"; fi
   info "BigQuery route: $BQ_ROUTE (bq CLI)"
 
+  info "Region in use: $REGION -- verify it matches the lab text (Task 4 regional endpoint); preset REGION=<region> and rerun if it does not."
+  detect_df_region_flag
+
   DATAFLOW_CLI_OK=0
   if cli_ok gcloud dataflow jobs run; then DATAFLOW_CLI_OK=1; fi
   info "Dataflow classic-launch CLI (gcloud dataflow jobs run): $([[ $DATAFLOW_CLI_OK == 1 ]] && echo available || echo MISSING)"
@@ -364,13 +469,13 @@ main() {
     info "Bucket already exists — resuming, skipping creation."
   else
     if cli_ok gcloud storage buckets create; then
-      gcloud storage buckets create "gs://$PROJECT_ID" \
+      create_or_exists "Bucket gs://$PROJECT_ID" gcloud storage buckets create "gs://$PROJECT_ID" \
         --project="$PROJECT_ID" --location="$REGION" \
-        || die "Bucket creation failed (gcloud storage route)."
+        || die "Bucket creation failed (gcloud storage route; see stderr above)."
     else
       info "gcloud storage CLI unavailable — using gsutil route."
-      gsutil mb -p "$PROJECT_ID" -l "$REGION" "gs://$PROJECT_ID" \
-        || die "Bucket creation failed (gsutil route)."
+      create_or_exists "Bucket gs://$PROJECT_ID" gsutil mb -p "$PROJECT_ID" -l "$REGION" "gs://$PROJECT_ID" \
+        || die "Bucket creation failed (gsutil route; see stderr above)."
     fi
     gcloud storage buckets describe "gs://$PROJECT_ID" --project="$PROJECT_ID" >/dev/null 2>&1 \
       || gsutil ls -b "gs://$PROJECT_ID" >/dev/null 2>&1 \
@@ -384,8 +489,8 @@ main() {
     if bq show --project_id="$PROJECT_ID" "$PROJECT_ID:$DATASET" >/dev/null 2>&1; then
       info "Dataset already exists — resuming, skipping creation."
     else
-      bq mk --project_id="$PROJECT_ID" --dataset --location=US "$PROJECT_ID:$DATASET" \
-        || die "Dataset creation failed."
+      create_or_exists "Dataset $DATASET" bq mk --project_id="$PROJECT_ID" --dataset --location=US "$PROJECT_ID:$DATASET" \
+        || die "Dataset creation failed (see stderr above)."
       info "Dataset created: $DATASET (location US)"
     fi
     if bq show --project_id="$PROJECT_ID" "$PROJECT_ID:$DATASET.$TABLE" >/dev/null 2>&1; then
@@ -408,25 +513,25 @@ except Exception as e:
         [[ "$answer" == "DELETE" ]] || die "Aborted by user. Fix the table schema manually, then rerun (the script resumes)."
         bq rm --project_id="$PROJECT_ID" -f -t "$PROJECT_ID:$DATASET.$TABLE" \
           || die "Table deletion failed."
-        bq mk --project_id="$PROJECT_ID" --table "$PROJECT_ID:$DATASET.$TABLE" data:STRING \
-          || die "Table recreation failed."
+        create_or_exists "Table $DATASET.$TABLE" bq mk --project_id="$PROJECT_ID" --table "$PROJECT_ID:$DATASET.$TABLE" data:STRING \
+          || die "Table recreation failed (see stderr above)."
         info "Table recreated with data:STRING."
       else
         info "Schema is data:STRING — resuming, skipping creation."
       fi
     else
-      bq mk --project_id="$PROJECT_ID" --table "$PROJECT_ID:$DATASET.$TABLE" data:STRING \
-        || die "Table creation failed."
+      create_or_exists "Table $DATASET.$TABLE" bq mk --project_id="$PROJECT_ID" --table "$PROJECT_ID:$DATASET.$TABLE" data:STRING \
+        || die "Table creation failed (see stderr above)."
       info "Table created: $DATASET.$TABLE (data:STRING)"
     fi
   else
     info "BigQuery REST route: creating dataset/table if missing."
     rest_call GET "https://bigquery.googleapis.com/bigquery/v2/projects/$PROJECT_ID/datasets/$DATASET" >/dev/null \
-      || rest_call POST "https://bigquery.googleapis.com/bigquery/v2/projects/$PROJECT_ID/datasets" \
+      || rest_call_or_exists POST "https://bigquery.googleapis.com/bigquery/v2/projects/$PROJECT_ID/datasets" \
            "{\"datasetReference\":{\"projectId\":\"$PROJECT_ID\",\"datasetId\":\"$DATASET\"},\"location\":\"US\"}" >/dev/null \
       || die "Dataset creation failed (REST route)."
     rest_call GET "https://bigquery.googleapis.com/bigquery/v2/projects/$PROJECT_ID/datasets/$DATASET/tables/$TABLE" >/dev/null \
-      || rest_call POST "https://bigquery.googleapis.com/bigquery/v2/projects/$PROJECT_ID/datasets/$DATASET/tables" \
+      || rest_call_or_exists POST "https://bigquery.googleapis.com/bigquery/v2/projects/$PROJECT_ID/datasets/$DATASET/tables" \
            "{\"tableReference\":{\"projectId\":\"$PROJECT_ID\",\"datasetId\":\"$DATASET\",\"tableId\":\"$TABLE\"},\"schema\":{\"fields\":[{\"name\":\"data\",\"type\":\"STRING\",\"mode\":\"NULLABLE\"}]}}" >/dev/null \
       || die "Table creation failed (REST route)."
     info "Dataset/table present via REST route (schema not re-validated on this route)."
@@ -437,12 +542,12 @@ except Exception as e:
   if gcloud pubsub topics describe "$TOPIC" --project="$PROJECT_ID" >/dev/null 2>&1; then
     info "Topic already exists — resuming, skipping creation."
   elif [[ "$PUBSUB_ROUTE" == "cli" ]]; then
-    gcloud pubsub topics create "$TOPIC" --project="$PROJECT_ID" \
-      || die "Topic creation failed (CLI route)."
+    create_or_exists "Topic $TOPIC" gcloud pubsub topics create "$TOPIC" --project="$PROJECT_ID" \
+      || die "Topic creation failed (CLI route; see stderr above)."
     info "Topic created: $TOPIC"
   else
     info "Pub/Sub REST route: PUT topic."
-    rest_call PUT "https://pubsub.googleapis.com/v1/projects/$PROJECT_ID/topics/$TOPIC" '{}' >/dev/null \
+    rest_call_or_exists PUT "https://pubsub.googleapis.com/v1/projects/$PROJECT_ID/topics/$TOPIC" '{}' >/dev/null \
       || die "Topic creation failed (REST route)."
     info "Topic created via REST: $TOPIC"
   fi
@@ -450,47 +555,55 @@ except Exception as e:
   if gcloud pubsub subscriptions describe "$TOPIC-sub" --project="$PROJECT_ID" >/dev/null 2>&1; then
     info "Default subscription $TOPIC-sub already exists."
   else
-    gcloud pubsub subscriptions create "$TOPIC-sub" --topic="$TOPIC" \
-      --project="$PROJECT_ID" >/dev/null 2>&1 \
-      && info "Default subscription created: $TOPIC-sub" \
-      || warn "Could not create subscription $TOPIC-sub (Dataflow creates its own subscription from inputTopic; Task 3 checks the topic)."
+    create_or_exists "Subscription $TOPIC-sub" gcloud pubsub subscriptions create "$TOPIC-sub" --topic="$TOPIC" \
+      --project="$PROJECT_ID" \
+      && info "Default subscription present: $TOPIC-sub" \
+      || warn "Could not create subscription $TOPIC-sub (stderr above; Dataflow creates its own subscription from inputTopic; Task 3 checks the topic)."
   fi
   info "Subscriptions on topic now:"
   gcloud pubsub topics list-subscriptions "$TOPIC" --project="$PROJECT_ID" 2>&1 | head -n 10
 
   # ---- Task 4: Dataflow job -------------------------------------------
   log "Task 4: Dataflow job $JOB (route: $DATAFLOW_ROUTE)"
-  local existing job_id="" existing_state=""
-  existing="$(gcloud dataflow jobs list --region="$REGION" --project="$PROJECT_ID" \
-    --filter="name=$JOB" --format='csv[no-heading](id,state)' 2>/dev/null | head -n 1)"
+  local existing job_id="" existing_state="" active_id="" row rid rstate rnorm
+  existing="$(gcloud dataflow jobs list "$DF_REGION_FLAG=$REGION" --project="$PROJECT_ID" \
+    --filter="name=$JOB" --format='csv[no-heading](id,state)' 2>/dev/null || true)"
   if [[ -n "$existing" ]]; then
-    job_id="${existing%%,*}"
-    existing_state="${existing##*,}"
-    info "Found existing job named $JOB: id=$job_id state=$existing_state"
+    info "Existing jobs named $JOB (id,state):"
+    printf '%s\n' "$existing" | sed 's/^/    /'
+    # Scan every job with the lab name and pick an ACTIVE one (fix2: the
+    # first row can be an old DONE job while a newer RUNNING job exists).
+    while IFS= read -r row; do
+      [[ -n "$row" ]] || continue
+      rid="${row%%,*}"; rstate="${row##*,}"; rnorm="$(normalize_state "$rstate")"
+      job_id="$rid"; existing_state="$rstate"
+      case "$rnorm" in
+        RUNNING|PENDING|QUEUED|UPDATING) active_id="$rid" ;;
+      esac
+    done <<<"$existing"
   fi
-  local existing_upper
-  existing_upper="$(printf '%s' "$existing_state" | tr '[:lower:]' '[:upper:]')"
-  if [[ "$existing_upper" == *RUNNING* || "$existing_upper" == *PENDING* || "$existing_upper" == *QUEUED* || "$existing_upper" == *UPDATING* ]]; then
-    info "Job already active — resuming, skipping launch."
+  if [[ -n "$active_id" ]]; then
+    job_id="$active_id"
+    info "Job $job_id already active — resuming, skipping launch."
   else
     if [[ -n "$existing" ]]; then
-      info "Existing job is in terminal state '$existing_state'; launching a fresh job with the lab name."
+      info "Existing job(s) are in terminal state(s) (last seen: '$existing_state'); launching a fresh job with the lab name."
     fi
     case "$DATAFLOW_ROUTE" in
       classic-cli)
         info "Launching classic template: $CLASSIC_TEMPLATE"
-        gcloud dataflow jobs run "$JOB" \
+        create_or_exists "Dataflow job $JOB" gcloud dataflow jobs run "$JOB" \
           --gcs-location "$CLASSIC_TEMPLATE" \
-          --region="$REGION" --project="$PROJECT_ID" \
+          "$DF_REGION_FLAG=$REGION" --project="$PROJECT_ID" \
           --staging-location "gs://$PROJECT_ID/temp" \
           --parameters "inputTopic=projects/$PROJECT_ID/topics/$TOPIC,outputTableSpec=$PROJECT_ID:$DATASET.$TABLE" \
           || die "Dataflow launch failed (classic CLI route). See the error above; rerun to resume."
         ;;
       flex-cli)
         info "Launching flex template: $FLEX_TEMPLATE"
-        gcloud dataflow flex-template run "$JOB" \
+        create_or_exists "Dataflow job $JOB" gcloud dataflow flex-template run "$JOB" \
           --template-file-gcs-location "$FLEX_TEMPLATE" \
-          --region="$REGION" --project="$PROJECT_ID" \
+          "$DF_REGION_FLAG=$REGION" --project="$PROJECT_ID" \
           --temp-location "gs://$PROJECT_ID/temp" \
           --parameters "inputTopic=projects/$PROJECT_ID/topics/$TOPIC,outputTableSpec=$PROJECT_ID:$DATASET.$TABLE" \
           || die "Dataflow launch failed (flex CLI route). See the error above; rerun to resume."
@@ -503,7 +616,7 @@ except Exception as e:
           >/dev/null || die "Dataflow launch failed (REST route)."
         ;;
     esac
-    job_id="$(gcloud dataflow jobs list --region="$REGION" --project="$PROJECT_ID" \
+    job_id="$(gcloud dataflow jobs list "$DF_REGION_FLAG=$REGION" --project="$PROJECT_ID" \
       --filter="name=$JOB" --format='value(id)' 2>/dev/null | head -n 1)"
     [[ -n "$job_id" ]] || die "Launch reported success but no job named $JOB was found in $REGION."
     info "Launched job id: $job_id"
