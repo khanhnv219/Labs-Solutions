@@ -1,6 +1,17 @@
 #!/usr/bin/env bash
 # ARC118 "Build Event-Driven Applications with Eventarc: Challenge Lab"
-# Script version marker: fix3-2026-12-14
+# Script version marker: fix4-2026-12-15
+# fix4 (live failure 15 Dec 2026): the trigger was never created but the
+# script polled "Unknown" for 300s -- the REST create used curl without
+# an HTTP-status check (curl exits 0 on HTTP 400) and sent a bare SA
+# email where the API expects the full serviceAccounts resource name,
+# and describe failures were swallowed by 2>/dev/null + pipefail (the
+# doubled "Unknown" line). fix4: REST create checks HTTP status and the
+# error body, sends projects/<id>/serviceAccounts/<email>, trigger
+# existence is verified by describe after any create success claim
+# (create output + describe stderr printed on failure), trigger_ready
+# captures describe output before parsing so failures print once with
+# their real stderr, and normalize_state reads only the first line.
 # Matched against the current lab manual (Manual Last Updated April 16, 2026,
 # skills.google focuses/63244, course_templates/727):
 #   Task 1 Pub/Sub topic <PROJECT_ID>-topic + subscription <PROJECT_ID>-topic-sub
@@ -17,7 +28,7 @@
 # service-agent retries, real readiness polling and log-verified delivery.
 set -uo pipefail
 
-SCRIPT_MARKER="fix3-2026-12-14"
+SCRIPT_MARKER="fix4-2026-12-15"
 echo "=== ARC118 solution script ${SCRIPT_MARKER} ==="
 
 POLL_INTERVAL="${POLL_INTERVAL:-10}"
@@ -45,7 +56,7 @@ step() { CURRENT_STEP="$*"; echo; echo "----- STEP: $* -----"; }
 # JOB_STATE_ enum prefix (gcloud value(state) can return human case like
 # Active/Done while scripts compare ACTIVE/DONE -- GSP380 fix4 lesson).
 normalize_state() {
-  printf '%s' "$1" | tr -d '\r' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' \
+  printf '%s' "$1" | head -1 | tr -d '\r' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' \
     | tr '[:lower:]' '[:upper:]' | sed 's/^JOB_STATE_//'
 }
 # flag_present --flag CMD... : true when CMD --help lists the flag with a
@@ -391,9 +402,26 @@ log "Task 2 resources ready. (Click 'Check my progress' for Task 2 in the lab pa
 
 # ---------- Task 3: Eventarc Pub/Sub trigger + test message ----------
 step "Task 3: Eventarc trigger ${TRIGGER}"
-trigger_json() { gcloud eventarc triggers describe "${TRIGGER}" --location="${REGION}" --format=json 2>/dev/null; }
+TRIGGER_DESCRIBE_ERR="$(mktemp)"
+trigger_json() { gcloud eventarc triggers describe "${TRIGGER}" --location="${REGION}" --format=json 2>"${TRIGGER_DESCRIBE_ERR}"; }
+DESCRIBE_ERR_PRINTED=0
+TRIGGER_STATE="Unknown"
 trigger_ready() {
-  trigger_json | python3 -c '
+  # Sets TRIGGER_STATE in the current shell (call WITHOUT $(...): a
+  # subshell would lose DESCRIBE_ERR_PRINTED and the state alike).
+  # Capture first, parse second: piping gcloud straight into python
+  # under pipefail made a failed describe print "Unknown" twice and hid
+  # the real stderr (fix4).
+  local j=""
+  j="$(trigger_json)" || true
+  if [[ -z "${j}" ]]; then
+    if [[ "${DESCRIBE_ERR_PRINTED}" == "0" && -s "${TRIGGER_DESCRIBE_ERR}" ]]; then
+      warn "Trigger describe failed; real stderr: $(head -c 400 "${TRIGGER_DESCRIBE_ERR}")"
+      DESCRIBE_ERR_PRINTED=1
+    fi
+    TRIGGER_STATE="Unknown"; return 0
+  fi
+  TRIGGER_STATE="$(printf '%s' "${j}" | python3 -c '
 import json,sys
 try: d=json.load(sys.stdin)
 except Exception: print("Unknown"); sys.exit(0)
@@ -401,7 +429,7 @@ conds=(d.get("conditions",{}) or {}).get("conditions",[]) or d.get("conditions",
 if isinstance(conds,dict): conds=list(conds.values())
 for c in conds:
     if isinstance(c,dict) and c.get("type")=="Ready": print(c.get("status","Unknown")); sys.exit(0)
-print(d.get("state","Unknown"))' 2>/dev/null || echo "Unknown"
+print(d.get("state","Unknown"))' 2>/dev/null || echo "Unknown")"
 }
 trigger_matches() { # destination service + transport topic + event type
   trigger_json | python3 -c '
@@ -427,9 +455,21 @@ create_trigger_cli() {
 }
 create_trigger_rest() {
   local tok; tok="$(access_token)"; [[ -n "${tok}" ]] || return 1
-  curl -sS -X POST -H "Authorization: Bearer ${tok}" -H "Content-Type: application/json" \
+  # fix4: curl exits 0 on HTTP errors unless told otherwise, so capture
+  # status + body and fail on either; serviceAccount must be the full
+  # resource name projects/<id>/serviceAccounts/<email>, not a bare email.
+  local body_file http_code
+  body_file="$(mktemp)"
+  http_code="$(curl -sS -o "${body_file}" -w '%{http_code}' -X POST -H "Authorization: Bearer ${tok}" -H "Content-Type: application/json" \
     "https://eventarc.googleapis.com/v1/projects/${PROJECT_ID}/locations/${REGION}/triggers?triggerId=${TRIGGER}" \
-    -d "{\"eventFilters\":[{\"attribute\":\"type\",\"value\":\"${EVENT_TYPE}\"}],\"serviceAccount\":\"${COMPUTE_SA}\",\"destination\":{\"cloudRun\":{\"service\":\"${SERVICE}\",\"region\":\"${REGION}\"}},\"transport\":{\"pubsub\":{\"topic\":\"projects/${PROJECT_ID}/topics/${TOPIC}\"}}}" >/dev/null
+    -d "{\"eventFilters\":[{\"attribute\":\"type\",\"value\":\"${EVENT_TYPE}\"}],\"serviceAccount\":\"projects/${PROJECT_ID}/serviceAccounts/${COMPUTE_SA}\",\"destination\":{\"cloudRun\":{\"service\":\"${SERVICE}\",\"region\":\"${REGION}\"}},\"transport\":{\"pubsub\":{\"topic\":\"projects/${PROJECT_ID}/topics/${TOPIC}\"}}}" 2>&1)" || { cat "${body_file}" >&2; rm -f "${body_file}"; return 1; }
+  if [[ "${http_code}" -ge 400 ]] || grep -q '"error"' "${body_file}"; then
+    echo "Eventarc REST trigger create failed (HTTP ${http_code}): $(head -c 800 "${body_file}")" >&2
+    rm -f "${body_file}"; return 1
+  fi
+  log "Eventarc REST trigger create accepted (HTTP ${http_code})."
+  rm -f "${body_file}"
+  return 0
 }
 
 if trigger_json >/dev/null 2>&1 && [[ -n "$(trigger_json)" ]]; then
@@ -465,13 +505,31 @@ if [[ "${NEED_CREATE:-0}" == "1" ]]; then
   done
 fi
 
+# fix4: a create that claims success must prove the trigger exists.
+# Verify by describe (real stderr kept) before polling readiness, so a
+# silently failed create dies here with evidence instead of after a
+# 300s "Unknown" poll.
+if [[ "${NEED_CREATE:-0}" == "1" ]]; then
+  VSTART=$SECONDS; VFOUND=0
+  while (( SECONDS - VSTART < 120 )); do
+    if [[ -n "$(trigger_json)" ]]; then VFOUND=1; break; fi
+    log "Trigger ${TRIGGER} not visible yet after create (elapsed=$((SECONDS-VSTART))s/120s); describe stderr: $(head -c 200 "${TRIGGER_DESCRIBE_ERR}")"
+    sleep 10
+  done
+  if [[ "${VFOUND}" != "1" ]]; then
+    gcloud eventarc triggers list --location="${REGION}" 2>&1 | sed 's/^/  /' || true
+    die "Trigger ${TRIGGER} still not found 120s after a create that reported success. Last create output: ${CREATE_OUT:-<none>}; describe stderr: $(head -c 400 "${TRIGGER_DESCRIBE_ERR}")"
+  fi
+  log "Trigger ${TRIGGER} verified to exist after create."
+fi
+
 # Poll trigger Ready condition (platform state, bounded). State is
 # normalised first (True/Active human case vs TRUE/ACTIVE), terminal
 # failures exit immediately instead of polling to the timeout.
 TSTART=$SECONDS
 DEADLINE=$((SECONDS + TRIGGER_READY_TIMEOUT))
 while (( SECONDS < DEADLINE )); do
-  TSTATE="$(trigger_ready)"
+  trigger_ready; TSTATE="${TRIGGER_STATE}"
   TNORM="$(normalize_state "${TSTATE}")"
   log "Trigger state: ${TSTATE} (normalised: ${TNORM}) elapsed=$((SECONDS-TSTART))s/${TRIGGER_READY_TIMEOUT}s"
   case "${TNORM}" in
