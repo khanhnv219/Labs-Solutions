@@ -2,7 +2,7 @@
 
 Course: [Create and Manage Cloud Spanner Instances (course 643)](https://www.skills.google/course_templates/643) — this guide covers only its challenge lab GSP381.
 
-Script marker: `fix1-2026-12-14` (updated 2026-12-14 against the current lab text at focuses/54357).
+Script marker: `fix2-2026-12-14` (updated 2026-12-14 against the current lab text at focuses/54357). fix2 runtime-detects the `--instance`/`--instances` flag spelling from `gcloud spanner databases describe --help` (plural checked first), treats ALREADY_EXISTS on instance/database create and DDL as a resume success, falls back to `--processing-units=1000` when `--nodes` is absent, and the REST helper tolerates HTTP 409.
 
 ## Run the following commands in Cloud Shell
 
@@ -15,13 +15,13 @@ export REGION=us-east1
 Replace `us-east1` above with the Region shown in your Task 1 table. If you skip this, the script prompts you to copy that Region value (no default) and validates it against `gcloud spanner instance-configs`.
 
 ```
-curl -LO https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/0e6651f12907e4f4084eeb508ed233e9993df493/Create%20and%20Manage%20Cloud%20Spanner%20Instances%20Challenge%20Lab/gsp381.sh
-grep -n "fix1-2026-12-14" gsp381.sh
+curl -LO https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/bd0de4fc329bc9c39cd7c757180df88a0f49fa95/Create%20and%20Manage%20Cloud%20Spanner%20Instances%20Challenge%20Lab/gsp381.sh
+grep -n "fix2-2026-12-14" gsp381.sh
 chmod +x gsp381.sh
 ./gsp381.sh
 ```
 
-The `grep` must print the marker line (`MARKER="fix1-2026-12-14"`). If it prints nothing, you downloaded a stale copy — re-run the `curl` command above (it is pinned to commit `0e6651f12907e4f4084eeb508ed233e9993df493`, so it cannot serve a cached older script).
+The `grep` must print the marker line (`MARKER="fix2-2026-12-14"`). If it prints nothing, you downloaded a stale copy — re-run the `curl` command above (it is pinned to commit `bd0de4fc329bc9c39cd7c757180df88a0f49fa95`, so it cannot serve a cached older script).
 
 ## What the script does (task → route)
 
