@@ -1,9 +1,11 @@
 #!/bin/bash
 # ARC109 Deploy and Secure Serverless APIs with API Gateway: Challenge Lab
-# arc109 fix5-2026-12-15
-# fix5: REST config payload uses the v1 field names openapiDocuments and
-#       gatewayConfig.backendConfig.googleServiceAccount (fix4 sent
-#       openApiDocuments + top-level backendConfig and got HTTP 400 live);
+# arc109 fix6-2026-12-15
+# fix6: backend service account goes in the v1 top-level
+#       gatewayServiceAccount field; fix5's gatewayConfig shape (from the
+#       v1beta reference) drew HTTP 400 "Unknown name gatewayConfig" live.
+# fix5: REST config payload uses the v1 field name openapiDocuments
+#       (fix4 sent openApiDocuments + top-level backendConfig, HTTP 400);
 #       every REST create now fails fast on an "error" response with the
 #       real body printed instead of polling a resource that was never
 #       created; operation names are parsed in full
@@ -33,7 +35,7 @@
 # Resume-safe: reruns detect finished tasks and skip them.
 
 set -u
-MARKER="arc109 fix5-2026-12-15"
+MARKER="arc109 fix6-2026-12-15"
 echo "=== $MARKER ==="
 
 FUNCTION_NAME="gcfunction"
@@ -553,12 +555,14 @@ create_api_gateway_rest() {
   else
     echo "Creating API config $CONFIG_ID via REST"
     local b64; b64="$(base64 -w0 openapispec.yaml)"
-    # fix5: REST field names per the v1 reference are openapiDocuments
-    # (lowercase "api") and gatewayConfig.backendConfig.googleServiceAccount;
-    # openApiDocuments / top-level backendConfig are rejected with 400.
+    # fix6: REST field names per the v1 reference (verified live 15 Dec
+    # 2026): openapiDocuments (lowercase "api") and the top-level
+    # gatewayServiceAccount. v1 has no gatewayConfig/backendConfig field
+    # (that shape is v1beta/Terraform); sending it draws HTTP 400
+    # "Unknown name gatewayConfig at 'api_config'".
     local resp; resp="$(curl -s -m 60 -X POST -H "Authorization: Bearer $token" -H 'Content-Type: application/json' \
       "$base/$API_ID/configs?apiConfigId=$CONFIG_ID" \
-      -d "{\"displayName\":\"$DISPLAY_NAME\",\"openapiDocuments\":[{\"document\":{\"path\":\"openapispec.yaml\",\"contents\":\"$b64\"}}],\"gatewayConfig\":{\"backendConfig\":{\"googleServiceAccount\":\"$BACKEND_SA\"}}}")"
+      -d "{\"displayName\":\"$DISPLAY_NAME\",\"openapiDocuments\":[{\"document\":{\"path\":\"openapispec.yaml\",\"contents\":\"$b64\"}}],\"gatewayServiceAccount\":\"$BACKEND_SA\"}")"
     rest_create_or_fail "API config $CONFIG_ID" "$resp" || return 1
   fi
   if ! curl -s -m 30 -H "Authorization: Bearer $token" "$base/$API_ID/configs/$CONFIG_ID" | grep -q '"name"'; then
