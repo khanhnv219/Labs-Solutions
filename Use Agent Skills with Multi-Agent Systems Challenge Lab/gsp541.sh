@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # GSP541 - Use Agent Skills with Multi-Agent Systems: Challenge Lab
-# fix1-2026-12-14
+# fix2-2026-12-15
 #
 # Current lab version (manual last updated 2026-12-08, lab last tested
 # 2026-12-04; focuses/164314, course 1842). Single GEAR challenge lab,
@@ -23,7 +23,7 @@
 set -Eeuo pipefail
 trap 'echo "ERROR at line $LINENO: $BASH_COMMAND (exit $?)" >&2' ERR
 
-MARKER="fix1-2026-12-14"
+MARKER="fix2-2026-12-15"
 echo "GSP541 $MARKER"
 echo "Use Agent Skills with Multi-Agent Systems: Challenge Lab"
 
@@ -38,6 +38,7 @@ die() { echo "ERROR: $*" >&2; exit 1; }
 #   401 / 403      -> fail (IAM still blocks the request)
 #   anything else  -> fail (keep polling / report)
 # ---------------------------------------------------------------------------
+# === MOCK-EXTRACT-BEGIN ===
 classify_response() {
   local code="$1" ready="$2"
   case "$code" in
@@ -47,6 +48,336 @@ classify_response() {
     *) echo fail ;;
   esac
 }
+
+# curl -w prints 000 AND exits nonzero on transport failure; a naive
+# "$(curl ... || echo 000)" then yields a two-line code. Normalize here.
+normalize_http_code() {
+  local c="${1:-}"
+  c="$(printf '%s' "$c" | tr -d '[:space:]')"
+  if [[ "$c" =~ ^[0-9]{3}$ ]]; then printf '%s' "$c"; else printf '000'; fi
+}
+
+# Parse a Cloud Run service JSON (v1 gcloud shape or v2 REST shape) from
+# stdin; print "url|ready(yes|no|failed)|detail" (pipe-delimited so an
+# empty url field cannot shift columns the way IFS whitespace would).
+# v2: terminalCondition.state CONDITION_SUCCEEDED/FAILED decides; the
+#     conditions[] entries carry `state`, not `status`; `uri` alone is
+#     transient during reconciliation and never implies Ready.
+# v1: status.conditions[] Ready status True decides; False keeps polling
+#     (pending and failed are indistinguishable without a terminal state).
+parse_svc_json() {
+  python3 -c '
+import json, sys
+raw = sys.stdin.read()
+try:
+    d = json.loads(raw)
+except Exception:
+    print("|no|unparseable describe JSON"); sys.exit()
+def norm(s):
+    return str(s or "").strip().upper()
+url = (d.get("status", {}).get("url") or d.get("uri") or "").rstrip("/")
+ready = "no"; detail = ""
+term = d.get("terminalCondition") or d.get("status", {}).get("terminalCondition") or {}
+tstate = norm(term.get("state") or term.get("status"))
+if tstate == "CONDITION_SUCCEEDED":
+    ready = "yes"; detail = "terminalCondition CONDITION_SUCCEEDED"
+elif tstate == "CONDITION_FAILED":
+    ready = "failed"; detail = "terminalCondition CONDITION_FAILED: " + str(term.get("message", ""))
+else:
+    conds = []
+    conds += d.get("status", {}).get("conditions", []) or []
+    conds += d.get("conditions", []) or []
+    for c in conds:
+        if norm(c.get("type")) == "READY":
+            st = norm(c.get("state") or c.get("status"))
+            if st in ("CONDITION_SUCCEEDED", "TRUE"):
+                ready = "yes"; detail = "Ready condition succeeded"
+            else:
+                detail = "Ready condition " + (st or "unknown") + " " + str(c.get("reason", "")) + " " + str(c.get("message", ""))
+            break
+print(url + "|" + ready + "|" + detail.strip())
+'
+}
+
+# Validate an A2A agent card body file. Verdict on stdout:
+# ok | bad-json | missing-fields | localhost ; detail on stderr.
+# Endpoint comes from `url` (A2A <=0.3) or supportedInterfaces[0].url
+# (A2A 1.0). A localhost endpoint is fine locally, fatal on Cloud Run.
+validate_card() { # validate_card BODYFILE remote|local
+  python3 - "$1" "$2" <<'PYEOF'
+import json, sys
+from urllib.parse import urlparse
+path, mode = sys.argv[1], sys.argv[2]
+try:
+    with open(path) as f:
+        d = json.load(f)
+except Exception as e:
+    print(f"card detail: JSON parse failed: {e}", file=sys.stderr); print("bad-json"); sys.exit()
+if not isinstance(d, dict):
+    print("card detail: top level is not a JSON object", file=sys.stderr); print("bad-json"); sys.exit()
+name = d.get("name")
+endpoint = d.get("url")
+if not endpoint:
+    for key in ("supportedInterfaces", "additionalInterfaces"):
+        v = d.get(key)
+        if isinstance(v, list) and v and isinstance(v[0], dict) and v[0].get("url"):
+            endpoint = v[0]["url"]; break
+print(f"card detail: name={name!r} endpoint={endpoint!r}", file=sys.stderr)
+if not name or not endpoint:
+    print("missing-fields"); sys.exit()
+host = (urlparse(str(endpoint)).hostname or "").lower()
+if mode == "remote" and host in ("localhost", "127.0.0.1", "::1"):
+    print("localhost"); sys.exit()
+print("ok")
+PYEOF
+}
+
+# Prompt into a named variable in the CURRENT shell; die clearly on EOF
+# instead of dying silently via set -e or looping on closed stdin.
+prompt_required() { # prompt_required VARNAME PROMPT
+  local __var="$1" __prompt="$2" __val=""
+  read -r -p "$__prompt" __val || die "stdin EOF while waiting for $__var. Re-run in an interactive Cloud Shell terminal, or export $__var before running."
+  printf -v "$__var" '%s' "$__val"
+}
+
+# --- Cloud Run service layer -------------------------------------------
+# Globals are initialized before first use and set by plain calls only
+# (never inside $(...), which would lose them in a subshell).
+SVC_JSON=""; SVC_URL=""; SVC_READY="no"; SVC_DETAIL=""
+SVC_ERR_STATE="$(mktemp)"
+
+svc_json() { # svc_json SERVICE -> describe JSON on stdout; stderr printed once per change
+  local svc="$1" errf out rc=0
+  errf="$(mktemp)"
+  if [[ "${RUN_CLI:-gcloud}" == "gcloud" ]]; then
+    out="$(gcloud run services describe "$svc" --project "$PROJECT_ID" --region "$REGION" --format=json 2>"$errf")" || rc=$?
+  else
+    local token bodyf code
+    token="$(gcloud auth print-access-token 2>"$errf")" || rc=$?
+    bodyf="$(mktemp)"
+    code="$(curl -s -o "$bodyf" -w '%{http_code}' -H "Authorization: Bearer $token" "https://run.googleapis.com/v2/projects/$PROJECT_ID/locations/$REGION/services/$svc")" || code="000"
+    code="$(normalize_http_code "$code")"
+    out="$(cat "$bodyf")"; rm -f "$bodyf"
+    if [[ "$code" != 2* ]]; then
+      printf 'Cloud Run REST describe %s -> HTTP %s: %s\n' "$svc" "$code" "$(printf '%s' "$out" | head -c 300)" >"$errf"
+      rc=1; out=""
+    fi
+  fi
+  if [[ $rc -ne 0 ]]; then
+    if [[ -s "$errf" ]] && ! cmp -s "$errf" "$SVC_ERR_STATE"; then
+      echo "describe $svc stderr:" >&2; cat "$errf" >&2; cp "$errf" "$SVC_ERR_STATE"
+    fi
+    rm -f "$errf"; return $rc
+  fi
+  rm -f "$errf"; printf '%s' "$out"
+}
+
+fetch_svc() { # fetch_svc SERVICE -> sets SVC_JSON/SVC_URL/SVC_READY/SVC_DETAIL (plain call only)
+  SVC_JSON=""; SVC_URL=""; SVC_READY="no"; SVC_DETAIL=""
+  SVC_JSON="$(svc_json "$1" || true)"
+  [[ -n "$SVC_JSON" ]] || return 1
+  local parsed
+  parsed="$(printf '%s' "$SVC_JSON" | parse_svc_json)"
+  IFS='|' read -r SVC_URL SVC_READY SVC_DETAIL <<<"$parsed"
+  SVC_URL="${SVC_URL:-}"; SVC_READY="${SVC_READY:-no}"; SVC_DETAIL="${SVC_DETAIL:-}"
+  return 0
+}
+
+svc_url() { fetch_svc "$1" || true; printf '%s' "$SVC_URL"; }
+svc_ready() { fetch_svc "$1" || true; printf '%s' "$SVC_READY"; }
+
+svc_env_has() { # svc_env_has SERVICE KEY VALUE -> yes|no
+  fetch_svc "$1" || { printf 'no'; return; }
+  SVC_JSON_ENV="$SVC_JSON" python3 - "$2" "$3" <<'PYEOF'
+import json, os, sys
+try:
+    d = json.loads(os.environ.get("SVC_JSON_ENV", ""))
+except Exception:
+    print("no"); sys.exit()
+key, want = sys.argv[1], sys.argv[2]
+envs = []
+def walk(x):
+    if isinstance(x, dict):
+        if x.get("name") == key and "value" in x:
+            envs.append(str(x["value"]))
+        for v in x.values(): walk(v)
+    elif isinstance(x, list):
+        for v in x: walk(v)
+walk(d)
+print("yes" if want in envs else "no")
+PYEOF
+}
+
+verify_envs() { # verify_envs SERVICE ENVS_CSV -> 0 when every pair reads back
+  local svc="$1" envs="$2" ok=1 pair k v
+  local -a pairs=()
+  IFS=',' read -ra pairs <<<"$envs"
+  for pair in "${pairs[@]}"; do
+    k="${pair%%=*}"; v="${pair#*=}"
+    if [[ "$(svc_env_has "$svc" "$k" "$v")" != "yes" ]]; then ok=0; echo "env drift on $svc: $k != $v"; fi
+  done
+  [[ $ok -eq 1 ]]
+}
+
+svc_exists() { # short name and full resource path both match
+  local list errf
+  errf="$(mktemp)"
+  list="$(gcloud run services list --project "$PROJECT_ID" --region "$REGION" --format='value(metadata.name)' 2>"$errf" || true)"
+  if [[ -s "$errf" ]]; then echo "services list stderr:" >&2; cat "$errf" >&2; fi
+  rm -f "$errf"
+  grep -Eq "(^|/)$1\$" <<<"$list"
+}
+
+verify_invoker() { # allUsers run.invoker read-back; grant with --condition=None, flagless fallback
+  local svc="$1" tries=0 policy="" errf
+  errf="$(mktemp)"
+  while (( tries < 6 )); do
+    policy="$(gcloud run services get-iam-policy "$svc" --project "$PROJECT_ID" --region "$REGION" --format=json 2>"$errf" || true)"
+    if (( tries == 0 )) && [[ -s "$errf" ]]; then echo "get-iam-policy $svc stderr:" >&2; cat "$errf" >&2; fi
+    if printf '%s' "$policy" | python3 -c 'import json,sys; d=json.load(sys.stdin); ok=any(b.get("role")=="roles/run.invoker" and "allUsers" in (b.get("members") or []) for b in d.get("bindings",[])); sys.exit(0 if ok else 1)' 2>/dev/null; then
+      echo "IAM read-back OK: $svc allows allUsers run.invoker"; rm -f "$errf"; return 0
+    fi
+    if (( tries == 0 )); then
+      echo "IAM read-back: allUsers run.invoker not present on $svc yet - granting (deploy used --allow-unauthenticated; propagation can lag)."
+      gcloud run services add-iam-policy-binding "$svc" --project "$PROJECT_ID" --region "$REGION" --member=allUsers --role=roles/run.invoker --condition=None 2>&1 | tail -3 || \
+        gcloud run services add-iam-policy-binding "$svc" --project "$PROJECT_ID" --region "$REGION" --member=allUsers --role=roles/run.invoker 2>&1 | tail -3 || true
+    fi
+    tries=$((tries + 1)); sleep 10
+  done
+  rm -f "$errf"
+  echo "IAM policy for $svc:"; printf '%s\n' "$policy" | head -c 1000; echo
+  die "$svc does not allow unauthenticated invocations after grant attempts; the lab agents and frontend call it without identity tokens."
+}
+
+diagnostics() { # diagnostics SERVICE URL LAST_CODE BODY_FILE
+  local svc="$1" url="$2" code="$3" body="$4"
+  echo "--- diagnostics for $svc ---"
+  echo "URL: $url  last HTTP: $code"
+  fetch_svc "$svc" || true
+  echo "Readiness detail: ${SVC_DETAIL:-unavailable}"
+  echo "Conditions:"
+  printf '%s' "$SVC_JSON" | python3 -c 'import json,sys; d=json.load(sys.stdin); out={"terminalCondition": d.get("terminalCondition"), "conditions": d.get("conditions", d.get("status",{}).get("conditions",[]))}; print(json.dumps(out, indent=1))' 2>/dev/null || echo "(unavailable)"
+  echo "IAM policy:"; gcloud run services get-iam-policy "$svc" --project "$PROJECT_ID" --region "$REGION" 2>/dev/null | head -20 || echo "(unavailable)"
+  echo "Last response body (first 500 chars):"; head -c 500 "$body" 2>/dev/null; echo
+  echo "Last 20 log lines:"
+  gcloud logging read "resource.type=cloud_run_revision AND resource.labels.service_name=$svc" \
+    --project "$PROJECT_ID" --limit 20 --order=desc --format='value(textPayload)' 2>/dev/null | head -20 || echo "(logs unavailable)"
+  echo "--- end diagnostics ---"
+}
+
+wait_service() { # wait_service SERVICE ROUTE_PATH TIMEOUT
+  local svc="$1" path="$2" timeout="$3" waited=0 empty_streak=0
+  local body; body="$(mktemp)"
+  local code="000" verdict="fail" card="n/a"
+  while (( waited < timeout )); do
+    fetch_svc "$svc" || true
+    if [[ "$SVC_READY" == "failed" ]]; then
+      diagnostics "$svc" "$SVC_URL" "$code" "$body"; rm -f "$body"
+      die "$svc reached a terminal failed state ($SVC_DETAIL). See diagnostics above; fix the cause and re-run (resume-safe)."
+    fi
+    if [[ -n "$SVC_URL" ]]; then
+      empty_streak=0
+      code="$(curl -s -o "$body" -w '%{http_code}' --max-time 10 "${SVC_URL}${path}")" || code="000"
+      code="$(normalize_http_code "$code")"
+      verdict="$(classify_response "$code" "$SVC_READY")"
+      card="n/a"
+      if [[ "$path" == *agent-card.json ]]; then
+        if [[ "$code" == "404" ]]; then
+          # The card path is lab-stated and real; a 404 here means the A2A
+          # mount is missing, so Ready alone must not pass this route.
+          verdict="fail"; card="http-404"
+        elif [[ "$verdict" == "pass" && "$code" == "200" ]]; then
+          card="$(validate_card "$body" remote)"
+          if [[ "$card" == "localhost" || "$card" == "missing-fields" ]]; then
+            diagnostics "$svc" "$SVC_URL" "$code" "$body"; rm -f "$body"
+            die "$svc serves an agent card with verdict '$card' - remote agents cannot call it. See the card detail and diagnostics above; fix the agent card URL configuration and re-run."
+          fi
+          [[ "$card" == "ok" ]] || verdict="fail"
+        fi
+      fi
+      echo "poll $svc ${path}: HTTP $code, Ready=$SVC_READY, card=$card -> $verdict (${waited}s/${timeout}s)"
+      if [[ "$verdict" == "pass" ]]; then rm -f "$body"; echo "Ready: $svc at $SVC_URL"; return 0; fi
+    else
+      empty_streak=$((empty_streak + 1))
+      echo "poll $svc: no URL yet (empty streak $empty_streak, ${waited}s/${timeout}s)"
+      if (( empty_streak >= 6 )); then
+        diagnostics "$svc" "" "$code" "$body"; rm -f "$body"
+        die "$svc has no service URL after 6 consecutive describe attempts. See diagnostics above (describe stderr was printed when it changed)."
+      fi
+    fi
+    sleep 10; waited=$((waited + 10))
+  done
+  diagnostics "$svc" "$SVC_URL" "$code" "$body"; rm -f "$body"
+  die "$svc did not become ready within ${timeout}s (last HTTP $code, Ready=$SVC_READY). See diagnostics above; fix the cause and re-run (resume-safe)."
+}
+
+deploy_service() { # deploy_service SERVICE SOURCE_DIR ENV_VARS_CSV ROUTE_PATH
+  local svc="$1" src="$2" envs="$3" path="$4"
+  if svc_exists "$svc"; then
+    fetch_svc "$svc" || true
+    if [[ "$SVC_READY" == "yes" ]] && verify_envs "$svc" "$envs"; then
+      echo "Resume: $svc already deployed, Ready, env config matches - skipping deploy."
+      wait_service "$svc" "$path" 120
+      verify_invoker "$svc"
+      return 0
+    fi
+    echo "Resume: $svc exists but is not Ready with matching env config (Ready=$SVC_READY) - redeploying."
+  fi
+  echo "Deploying $svc from $src ..."
+  if ! gcloud run deploy "$svc" \
+    --source "$src" \
+    --project "$PROJECT_ID" \
+    --region "$REGION" \
+    --allow-unauthenticated \
+    --memory 512Mi \
+    --set-env-vars "$envs" \
+    --quiet; then
+    die "gcloud run deploy failed for $svc (output above). Fix the cause and re-run (resume-safe)."
+  fi
+  wait_service "$svc" "$path" 600
+  verify_envs "$svc" "$envs" || die "Post-deploy env read-back mismatch on $svc (drift lines above)."
+  verify_invoker "$svc"
+}
+
+poll_local() { # poll_local URL LABEL TIMEOUT [PID]
+  local url="$1" label="$2" timeout="$3" pid="${4:-}" waited=0 code="000" verdict=""
+  local body; body="$(mktemp)"
+  while (( waited < timeout )); do
+    code="$(curl -s -o "$body" -w '%{http_code}' --max-time 5 "$url")" || code="000"
+    code="$(normalize_http_code "$code")"
+    if [[ "$code" == "200" ]]; then
+      if [[ "$url" == *agent-card.json ]]; then
+        verdict="$(validate_card "$body" local)"
+        if [[ "$verdict" == "ok" ]]; then echo "Local OK: $label ($url -> 200, agent card JSON valid)"; rm -f "$body"; return 0; fi
+        echo "poll $label: HTTP 200 but agent card verdict=$verdict (${waited}s/${timeout}s)"
+      else
+        echo "Local OK: $label ($url -> 200)"; rm -f "$body"; return 0
+      fi
+    else
+      echo "poll $label: HTTP $code (${waited}s/${timeout}s)"
+    fi
+    if [[ -n "$pid" ]] && ! kill -0 "$pid" 2>/dev/null; then
+      echo "run_local.sh (PID $pid) exited while waiting for $label - see the local log tail printed by the caller."
+      rm -f "$body"; return 1
+    fi
+    sleep 5; waited=$((waited + 5))
+  done
+  echo "Local poll timed out: $label ($url last HTTP $code after ${timeout}s)"
+  rm -f "$body"; return 1
+}
+
+upload() { # upload local-path (cp + size read-back; checkpoints read these files)
+  local local_path="$1" remote="gs://$AGENT_BUCKET/$1"
+  echo "Uploading $local_path -> $remote"
+  gcloud storage cp "$local_path" "$remote"
+  local local_size remote_listing remote_size
+  local_size="$(wc -c <"$local_path" | tr -d ' ')"
+  remote_listing="$(gcloud storage ls -l "$remote" 2>&1)" || { echo "$remote_listing" >&2; die "Upload read-back failed for $remote."; }
+  remote_size="$(printf '%s\n' "$remote_listing" | python3 -c 'import sys; rows=[l.split() for l in sys.stdin if l.strip()]; sizes=[r[0] for r in rows if r and r[0].isdigit()]; print(sizes[0] if sizes else "")')"
+  [[ "$remote_size" == "$local_size" ]] || die "Upload read-back size mismatch for $remote: local $local_size bytes, remote '${remote_size:-unparseable}'. Listing: $remote_listing"
+  echo "Read-back OK: $remote ($remote_size bytes)"
+}
+# === MOCK-EXTRACT-END ===
 
 if [[ "${1:-}" == "--self-test" ]]; then
   fail=0
@@ -63,6 +394,25 @@ if [[ "${1:-}" == "--self-test" ]]; then
   t 401 yes fail "401 IAM block fails"
   t 500 yes fail "500 fails"
   t 000 no  fail "no response fails"
+  p() { # p json expected_ready label
+    local got; got="$(printf '%s' "$1" | parse_svc_json | cut -d'|' -f2)"
+    if [[ "$got" == "$2" ]]; then echo "PASS: $3 (-> $got)";
+    else echo "FAIL: $3 (-> $got, expected $2)"; fail=1; fi
+  }
+  p '{"status":{"url":"https://x.run.app/","conditions":[{"type":"Ready","status":"True"}]}}' yes "v1 Ready True"
+  p '{"uri":"https://x.run.app","terminalCondition":{"type":"Ready","state":"CONDITION_SUCCEEDED"}}' yes "v2 terminal succeeded"
+  p '{"uri":"https://x.run.app","terminalCondition":{"type":"Ready","state":"CONDITION_FAILED","message":"boom"}}' failed "v2 terminal failed"
+  p '{"uri":"https://x.run.app"}' no "v2 uri alone is not Ready"
+  p '' no "empty JSON"
+  p 'garbage' no "garbage JSON"
+  cf="$(mktemp)"
+  printf '{"name":"a","url":"https://x.run.app/a2a"}' >"$cf"
+  [[ "$(validate_card "$cf" remote 2>/dev/null)" == "ok" ]] && echo "PASS: card ok" || { echo "FAIL: card ok"; fail=1; }
+  printf '{"name":"a","url":"http://localhost:8002/a2a"}' >"$cf"
+  [[ "$(validate_card "$cf" remote 2>/dev/null)" == "localhost" ]] && echo "PASS: card localhost rejected remote" || { echo "FAIL: card localhost"; fail=1; }
+  printf 'not json' >"$cf"
+  [[ "$(validate_card "$cf" remote 2>/dev/null)" == "bad-json" ]] && echo "PASS: card bad-json" || { echo "FAIL: card bad-json"; fail=1; }
+  rm -f "$cf"
   [[ $fail -eq 0 ]] && echo "SELF-TEST OK ($MARKER)" || { echo "SELF-TEST FAILED"; exit 1; }
   exit 0
 fi
@@ -75,22 +425,22 @@ fi
 # ---------------------------------------------------------------------------
 PROJECT_ID="$(gcloud config get-value project 2>/dev/null || true)"
 if [[ -z "$PROJECT_ID" || "$PROJECT_ID" == "(unset)" ]]; then
-  read -r -p "Project ID (auto-detection failed; copy it from the lab panel): " PROJECT_ID
+  prompt_required PROJECT_ID "Project ID (auto-detection failed; copy it from the lab panel): "
   [[ -n "$PROJECT_ID" ]] || die "Project ID is required."
   gcloud config set project "$PROJECT_ID" >/dev/null
 fi
 echo "Project ID: $PROJECT_ID"
 
 if [[ -z "${REGION:-}" ]]; then
-  read -r -p "REGION (copy the default region value from your lab panel/task text, e.g. us-central1): " REGION
+  prompt_required REGION "REGION (copy the default region value from your lab panel/task text, e.g. us-central1): "
 fi
-[[ "$REGION" =~ ^[a-z]+-[a-z]+[0-9]+$ ]] || die "REGION '$REGION' does not look like a Google Cloud region (expected e.g. us-central1). Copy it exactly from the lab panel."
+[[ "${REGION:-}" =~ ^[a-z]+-[a-z]+[0-9]+$ ]] || die "REGION '$REGION' does not look like a Google Cloud region (expected e.g. us-central1). Copy it exactly from the lab panel."
 echo "Region: $REGION"
 
 if [[ -z "${MODEL:-}" ]]; then
-  read -r -p "MODEL (copy the Gemini Flash model ID from your lab panel/task text): " MODEL
+  prompt_required MODEL "MODEL (copy the Gemini Flash model ID from your lab panel/task text): "
 fi
-[[ "$MODEL" =~ ^[A-Za-z0-9._-]+$ ]] || die "MODEL '$MODEL' is not a valid model ID (no spaces allowed). Copy it exactly from the lab panel."
+[[ "${MODEL:-}" =~ ^[A-Za-z0-9._-]+$ ]] || die "MODEL '$MODEL' is not a valid model ID (no spaces allowed). Copy it exactly from the lab panel."
 echo "Model: $MODEL"
 
 export GOOGLE_CLOUD_PROJECT="$PROJECT_ID"
@@ -113,19 +463,20 @@ cli_ok() { # cli_ok "label" cmd args...
   echo "CLI missing: $label"; return 1
 }
 RUN_CLI="gcloud"
-if cli_ok "gcloud run deploy --source" gcloud run deploy --help && \
-   gcloud run deploy --help 2>&1 | grep -q -- "--source"; then
-  echo "Route: gcloud run deploy (CLI)"
+if gcloud run deploy --help 2>&1 | grep -Eq '(^|[[:space:]])--source([=[:space:]]|$)' && \
+   gcloud run services describe --help >/dev/null 2>&1; then
+  echo "Route: gcloud run deploy --source (CLI), describe via CLI"
 else
-  RUN_CLI="rest"
-  echo "Route: Cloud Run Admin API v2 REST (https://run.googleapis.com/v2) for describe/list; deploy still needs gcloud run deploy --source or a container image - if this fallback triggers, report it before continuing."
+  die "gcloud run deploy --source is unavailable in this gcloud build. Task 6 deploys from source and cannot fall back to REST without a container image; update gcloud (or report this) before continuing."
 fi
 cli_ok "gcloud storage cp" gcloud storage cp --help || die "gcloud storage cp is unavailable; cannot download starter code or upload checkpoint files."
 command -v python3 >/dev/null || die "python3 not found; the code patcher needs it."
 command -v curl >/dev/null || die "curl not found; readiness polls need it."
 if ! command -v uv >/dev/null; then
   echo "WARNING: uv not found; trying 'pip install uv' (the lab runs 'uv sync')."
-  pip install uv || die "Could not install uv. Install it manually, then re-run this script."
+  python3 -m pip install --user uv || die "Could not install uv. Install it manually, then re-run this script."
+  export PATH="$HOME/.local/bin:$PATH"
+  command -v uv >/dev/null || die "uv installed but not on PATH ($HOME/.local/bin). Add it to PATH, then re-run this script."
 fi
 
 # ---------------------------------------------------------------------------
@@ -133,8 +484,11 @@ fi
 # ---------------------------------------------------------------------------
 log "Checking APIs (check-first, warn-and-continue)"
 for api in run.googleapis.com cloudbuild.googleapis.com artifactregistry.googleapis.com aiplatform.googleapis.com storage.googleapis.com; do
-  state="$(gcloud services list --project "$PROJECT_ID" --enabled --filter="config.name=$api" --format='value(config.name)' 2>/dev/null || true)"
-  if [[ "$state" == "$api" ]]; then
+  errf="$(mktemp)"
+  state="$(gcloud services list --project "$PROJECT_ID" --enabled --filter="config.name=$api" --format='value(config.name)' 2>"$errf" || true)"
+  if [[ -s "$errf" ]]; then echo "services list stderr for $api:"; cat "$errf"; fi
+  rm -f "$errf"
+  if grep -qx "$api" <<<"$state"; then
     echo "API already enabled: $api"
   else
     echo "API not listed as enabled: $api - attempting enable (a permission error here is only a warning)."
@@ -147,11 +501,15 @@ done
 # Runtime-validate the pre-provisioned buckets before building commands.
 # ---------------------------------------------------------------------------
 log "Validating pre-provisioned buckets"
-gcloud storage ls "gs://$ASSETS_BUCKET/$STARTER_PREFIX" >/dev/null 2>&1 || \
-  die "Starter prefix gs://$ASSETS_BUCKET/$STARTER_PREFIX not found. Confirm the lab started fully and the project above is the lab project, then re-run."
+if ! out="$(gcloud storage ls "gs://$ASSETS_BUCKET/$STARTER_PREFIX" 2>&1)"; then
+  echo "$out" >&2
+  die "Starter prefix gs://$ASSETS_BUCKET/$STARTER_PREFIX not found (storage stderr above). Confirm the lab started fully and the project above is the lab project, then re-run."
+fi
 echo "Starter found: gs://$ASSETS_BUCKET/$STARTER_PREFIX"
-gcloud storage ls "gs://$AGENT_BUCKET" >/dev/null 2>&1 || \
-  die "Checkpoint bucket gs://$AGENT_BUCKET not found. Confirm the lab started fully, then re-run."
+if ! out="$(gcloud storage ls "gs://$AGENT_BUCKET" 2>&1)"; then
+  echo "$out" >&2
+  die "Checkpoint bucket gs://$AGENT_BUCKET not found (storage stderr above). Confirm the lab started fully, then re-run."
+fi
 echo "Checkpoint bucket found: gs://$AGENT_BUCKET"
 
 # ---------------------------------------------------------------------------
@@ -166,7 +524,7 @@ else
 fi
 cd "$WORKDIR"
 for d in agents/researcher agents/judge agents/content_builder agents/orchestrator app; do
-  [[ -d "$d" ]] || die "Expected starter directory $WORKDIR/$d is missing. Listing:"$'\n'"$(ls -la)"
+  [[ -d "$d" ]] || die "Expected starter directory $WORKDIR/$d is missing (if a partial download is present, delete $WORKDIR and re-run). Listing:"$'\n'"$(ls -la)"
 done
 echo "Working directory: $WORKDIR"
 uv sync
@@ -260,6 +618,7 @@ elif mode == "check-format":
     if not m:
         fail("no function definition found in check_format.py", p, t)
     fname, params = m.group(1), m.group(2)
+    def_prefix = "async def" if re.search(rf"async\s+def\s+{fname}\s*\(", t) else "def"
     first_param = params.split(",")[0].split("=")[0].split(":")[0].strip() or "text"
     # Discover the two required headings: prefer heading literals quoted in
     # the starter script or SKILL.md; fall back to H1+H2 markdown structure.
@@ -283,7 +642,7 @@ elif mode == "check-format":
     new = (
         '"""Format validation for generated course modules (GSP541 Task 3)."""\n'
         "import re\n\n\n"
-        f"def {fname}({params}):\n"
+        f"{def_prefix} {fname}({params}):\n"
         f'    """Return {{"success": bool, "message": str}} for the module text."""\n'
         f"    success = bool({check_expr})\n"
         "    if success:\n"
@@ -368,10 +727,6 @@ else:
 PYEOF
 }
 
-upload() { # upload local-path
-  echo "Uploading $1 -> gs://$AGENT_BUCKET/$1"
-  gcloud storage cp "$1" "gs://$AGENT_BUCKET/$1"
-}
 
 # ---------------------------------------------------------------------------
 # Task 1: researcher agent (skill rules + researcher_toolset)
@@ -413,6 +768,13 @@ log "Task 4: Configure remote connections and workflow (orchestrator)"
 patch_py orchestrator
 python3 -m py_compile agents/orchestrator/agent.py && echo "py_compile OK: agents/orchestrator/agent.py"
 upload agents/orchestrator/agent.py
+echo "Orchestrator wiring read-back (env names the Task 6 deploy step sets):"
+for v in RESEARCHER_AGENT_CARD_URL JUDGE_AGENT_CARD_URL CONTENT_BUILDER_AGENT_CARD_URL; do
+  grep -n "$v" agents/orchestrator/agent.py || echo "WARNING: $v is not referenced in agents/orchestrator/agent.py - check how the starter builds remote agent URLs before Task 6."
+done
+if grep -n "localhost" agents/orchestrator/agent.py; then
+  echo "NOTE: localhost references above are acceptable only as local fallbacks that the env vars override on Cloud Run."
+fi
 echo "Task 4 checkpoint file uploaded. (Check my progress: Configure remote connections and workflow)"
 
 # ---------------------------------------------------------------------------
@@ -424,51 +786,57 @@ chmod +x run_local.sh
 upload run_local.sh
 echo "Task 5 checkpoint file uploaded. (Check my progress: Test the system locally)"
 
-poll_local() { # poll_local URL LABEL TIMEOUT
-  local url="$1" label="$2" timeout="$3" waited=0 code="000"
-  while (( waited < timeout )); do
-    code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "$url" || echo 000)"
-    if [[ "$code" == "200" ]]; then echo "Local OK: $label ($url -> 200)"; return 0; fi
-    sleep 5; waited=$((waited + 5))
-  done
-  echo "Local poll timed out: $label ($url last HTTP $code after ${timeout}s)"
-  return 1
-}
-
 LOCAL_LOG="$WORKDIR/run_local.log"
-if curl -s -o /dev/null --max-time 3 "http://localhost:8002/a2a/agent/.well-known/agent-card.json"; then
-  echo "Local agents already responding on port 8002 - reusing running simulation (resume)."
-  LOCAL_PID=""
+LOCAL_PID=""
+TASK6_ALREADY_DEPLOYED=0
+if svc_exists course-creator; then
+  fetch_svc course-creator || true
+  [[ "$SVC_READY" == "yes" ]] && TASK6_ALREADY_DEPLOYED=1
+fi
+if [[ $TASK6_ALREADY_DEPLOYED -eq 1 ]]; then
+  echo "Resume: course-creator is already deployed and Ready - skipping the local simulation retest (the Task 5 checkpoint file was uploaded above)."
 else
-  echo "Starting local simulation: ./run_local.sh (log: $LOCAL_LOG)"
-  nohup ./run_local.sh >"$LOCAL_LOG" 2>&1 &
-  LOCAL_PID=$!
-  echo "run_local.sh PID: $LOCAL_PID"
-fi
+  already_local=0
+  card_body="$(mktemp)"
+  code="$(curl -s -o "$card_body" -w '%{http_code}' --max-time 3 "http://localhost:8002/a2a/agent/.well-known/agent-card.json")" || code="000"
+  code="$(normalize_http_code "$code")"
+  if [[ "$code" == "200" && "$(validate_card "$card_body" local)" == "ok" ]]; then
+    already_local=1
+  fi
+  rm -f "$card_body"
+  if [[ $already_local -eq 1 ]]; then
+    echo "Local agents already responding on port 8002 with a valid agent card - reusing running simulation (resume)."
+  else
+    echo "Starting local simulation: ./run_local.sh (log: $LOCAL_LOG)"
+    nohup ./run_local.sh >"$LOCAL_LOG" 2>&1 &
+    LOCAL_PID=$!
+    echo "run_local.sh PID: $LOCAL_PID"
+  fi
 
-local_ok=1
-poll_local "http://localhost:8002/a2a/agent/.well-known/agent-card.json" "Judge agent card (8002)" 240 || local_ok=0
-poll_local "http://localhost:8003/a2a/agent/.well-known/agent-card.json" "Content Builder agent card (8003)" 120 || local_ok=0
-poll_local "http://localhost:8001/a2a/agent/.well-known/agent-card.json" "Researcher agent card (8001)" 120 || \
-  echo "NOTE: Researcher card on 8001 did not return 200; the lab only pins the 8002/8003 card URLs, so this alone is not fatal - check $LOCAL_LOG."
-poll_local "http://localhost:8080/" "Local frontend (8080)" 180 || local_ok=0
-if [[ $local_ok -ne 1 ]]; then
-  echo "--- last 40 lines of $LOCAL_LOG ---"; tail -40 "$LOCAL_LOG" || true
-  die "Local simulation did not become ready. Read the log above, fix the cause, then re-run this script (it resumes)."
-fi
+  local_ok=1
+  poll_local "http://localhost:8002/a2a/agent/.well-known/agent-card.json" "Judge agent card (8002)" 240 "$LOCAL_PID" || local_ok=0
+  poll_local "http://localhost:8003/a2a/agent/.well-known/agent-card.json" "Content Builder agent card (8003)" 120 "$LOCAL_PID" || local_ok=0
+  poll_local "http://localhost:8001/a2a/agent/.well-known/agent-card.json" "Researcher agent card (8001)" 120 "$LOCAL_PID" || \
+    echo "NOTE: Researcher card on 8001 did not return 200 with a valid card; the lab only pins the 8002/8003 card URLs, so this alone is not fatal - check $LOCAL_LOG."
+  poll_local "http://localhost:8080/" "Local frontend (8080)" 180 "$LOCAL_PID" || local_ok=0
+  if [[ $local_ok -ne 1 ]]; then
+    echo "--- last 40 lines of $LOCAL_LOG ---"; tail -40 "$LOCAL_LOG" || true
+    die "Local simulation did not become ready. Read the log above, fix the cause, then re-run this script (it resumes)."
+  fi
 
-echo
-echo "MANUAL STEP (the script's only pause):"
-echo " 1. In Cloud Shell, click Web Preview -> Preview on port 8080."
-echo " 2. Enter a topic, e.g. 'Create a course about the history of coffee.', and submit."
-echo " 3. Watch this terminal's log ($LOCAL_LOG): orchestrator -> researcher -> judge loop -> content builder."
-read -r -p "Press Enter after the local test produced a course module (or Ctrl+C to stop here): " _
+  echo
+  echo "MANUAL STEP (the script's only pause):"
+  echo " 1. In Cloud Shell, click Web Preview -> Preview on port 8080."
+  echo " 2. Enter a topic, e.g. 'Create a course about the history of coffee.', and submit."
+  echo " 3. Watch this terminal's log ($LOCAL_LOG): orchestrator -> researcher -> judge loop -> content builder."
+  read -r -p "Press Enter after the local test produced a course module (or Ctrl+C to stop here): " _ || die "stdin EOF at the Task 5 manual pause. Re-run in an interactive Cloud Shell terminal; the script resumes."
 
-if [[ -n "${LOCAL_PID:-}" ]]; then
-  echo "Stopping local simulation (PID $LOCAL_PID and its uvicorn children)..."
-  kill "$LOCAL_PID" 2>/dev/null || true
-  pkill -f "uvicorn" 2>/dev/null || true
-  sleep 2
+  if [[ -n "${LOCAL_PID:-}" ]]; then
+    echo "Stopping local simulation (PID $LOCAL_PID and its uvicorn children)..."
+    kill "$LOCAL_PID" 2>/dev/null || true
+    pkill -f "uvicorn" 2>/dev/null || true
+    sleep 2
+  fi
 fi
 
 # ---------------------------------------------------------------------------
@@ -479,143 +847,6 @@ fi
 # ---------------------------------------------------------------------------
 log "Task 6: Deploy the microservices to Cloud Run"
 
-svc_json() { # svc_json SERVICE -> describe JSON (CLI, REST fallback)
-  local svc="$1"
-  if [[ "$RUN_CLI" == "gcloud" ]]; then
-    gcloud run services describe "$svc" --project "$PROJECT_ID" --region "$REGION" --format=json 2>/dev/null
-  else
-    local token; token="$(gcloud auth print-access-token)"
-    curl -s -H "Authorization: Bearer $token" \
-      "https://run.googleapis.com/v2/projects/$PROJECT_ID/locations/$REGION/services/$svc"
-  fi
-}
-
-svc_ready() { # svc_ready SERVICE -> yes|no
-  local json; json="$(svc_json "$1" || true)"
-  [[ -n "$json" ]] || { echo no; return; }
-  python3 - "$json" <<'PYEOF'
-import json, sys
-try:
-    d = json.loads(sys.argv[1])
-except Exception:
-    print("no"); sys.exit()
-conds = []
-st = d.get("status", {})
-conds += st.get("conditions", [])
-conds += d.get("conditions", [])
-term = d.get("terminalCondition") or st.get("terminalCondition") or {}
-if term: conds.append(term)
-ready = any(c.get("type") == "Ready" and str(c.get("status", "")).lower() in ("true", "condition_succeeded") for c in conds)
-if not conds and (st.get("url") or d.get("uri")):
-    ready = True
-print("yes" if ready else "no")
-PYEOF
-}
-
-svc_url() {
-  local json; json="$(svc_json "$1" || true)"
-  python3 - "$json" <<'PYEOF'
-import json, sys
-try:
-    d = json.loads(sys.argv[1])
-except Exception:
-    print(""); sys.exit()
-print(d.get("status", {}).get("url") or d.get("uri") or "")
-PYEOF
-}
-
-svc_env_has() { # svc_env_has SERVICE KEY VALUE
-  local json; json="$(svc_json "$1" || true)"
-  python3 - "$json" "$2" "$3" <<'PYEOF'
-import json, sys
-try:
-    d = json.loads(sys.argv[1])
-except Exception:
-    print("no"); sys.exit()
-key, want = sys.argv[2], sys.argv[3]
-envs = []
-def walk(x):
-    if isinstance(x, dict):
-        if x.get("name") == key and "value" in x:
-            envs.append(str(x["value"]))
-        for v in x.values(): walk(v)
-    elif isinstance(x, list):
-        for v in x: walk(v)
-walk(d)
-print("yes" if want in envs else "no")
-PYEOF
-}
-
-svc_exists() {
-  local list
-  list="$(gcloud run services list --project "$PROJECT_ID" --region "$REGION" --format='value(metadata.name)' 2>/dev/null || true)"
-  grep -qx "$1" <<<"$list"
-}
-
-diagnostics() { # diagnostics SERVICE URL LAST_CODE BODY_FILE
-  local svc="$1" url="$2" code="$3" body="$4"
-  echo "--- diagnostics for $svc ---"
-  echo "URL: $url  last HTTP: $code"
-  echo "Conditions:"; svc_json "$svc" | python3 -c 'import json,sys; d=json.load(sys.stdin); print(json.dumps(d.get("status",{}).get("conditions", d.get("conditions",[])), indent=1))' 2>/dev/null || echo "(unavailable)"
-  echo "IAM policy:"; gcloud run services get-iam-policy "$svc" --project "$PROJECT_ID" --region "$REGION" 2>/dev/null | head -20 || echo "(unavailable)"
-  echo "Last response body (first 500 chars):"; head -c 500 "$body" 2>/dev/null; echo
-  echo "Last 20 log lines:"
-  gcloud logging read "resource.type=cloud_run_revision AND resource.labels.service_name=$svc" \
-    --project "$PROJECT_ID" --limit 20 --order=desc --format='value(textPayload)' 2>/dev/null | head -20 || echo "(logs unavailable)"
-  echo "--- end diagnostics ---"
-}
-
-wait_service() { # wait_service SERVICE ROUTE_PATH TIMEOUT
-  local svc="$1" path="$2" timeout="$3" waited=0
-  local body; body="$(mktemp)"
-  local url="" code="000" ready="no" verdict="fail"
-  while (( waited < timeout )); do
-    url="$(svc_url "$svc")"
-    ready="$(svc_ready "$svc")"
-    if [[ -n "$url" ]]; then
-      code="$(curl -s -o "$body" -w '%{http_code}' --max-time 10 "${url}${path}" || echo 000)"
-      verdict="$(classify_response "$code" "$ready")"
-      echo "poll $svc ${path}: HTTP $code, Ready=$ready -> $verdict (${waited}s/${timeout}s)"
-      if [[ "$verdict" == "pass" ]]; then rm -f "$body"; echo "Ready: $svc at $url"; return 0; fi
-    else
-      echo "poll $svc: no URL yet (${waited}s/${timeout}s)"
-    fi
-    sleep 10; waited=$((waited + 10))
-  done
-  diagnostics "$svc" "$url" "$code" "$body"
-  rm -f "$body"
-  die "$svc did not become ready within ${timeout}s (last HTTP $code, Ready=$ready). See diagnostics above; fix the cause and re-run (resume-safe)."
-}
-
-deploy_service() { # deploy_service SERVICE SOURCE_DIR ENV_VARS_CSV ROUTE_PATH
-  local svc="$1" src="$2" envs="$3" path="$4"
-  if svc_exists "$svc" && [[ "$(svc_ready "$svc")" == "yes" ]]; then
-    # Verify expected env config before skipping (resume-safety).
-    local ok=1 pair k v
-    IFS=',' read -ra pairs <<<"$envs"
-    for pair in "${pairs[@]}"; do
-      k="${pair%%=*}"; v="${pair#*=}"
-      if [[ "$(svc_env_has "$svc" "$k" "$v")" != "yes" ]]; then ok=0; echo "env drift on $svc: $k != $v"; fi
-    done
-    if [[ $ok -eq 1 ]]; then
-      echo "Resume: $svc already deployed, Ready, env config matches - skipping deploy."
-      wait_service "$svc" "$path" 120
-      return 0
-    fi
-    echo "Resume: $svc exists but env config differs - redeploying."
-  fi
-  echo "Deploying $svc from $src ..."
-  gcloud run deploy "$svc" \
-    --source "$src" \
-    --project "$PROJECT_ID" \
-    --region "$REGION" \
-    --allow-unauthenticated \
-    --memory 512Mi \
-    --set-env-vars "$envs" \
-    --quiet
-  wait_service "$svc" "$path" 600
-}
-
 BASE_ENVS="GOOGLE_CLOUD_PROJECT=$PROJECT_ID,GOOGLE_CLOUD_LOCATION=$GOOGLE_CLOUD_LOCATION,GOOGLE_GENAI_USE_VERTEXAI=true,MODEL=$MODEL"
 CARD_PATH="/a2a/agent/.well-known/agent-card.json"
 
@@ -623,9 +854,9 @@ deploy_service researcher      agents/researcher/      "$BASE_ENVS" "$CARD_PATH"
 deploy_service judge           agents/judge/           "$BASE_ENVS" "$CARD_PATH"
 deploy_service content-builder agents/content_builder/ "$BASE_ENVS" "$CARD_PATH"
 
-RESEARCHER_URL="$(svc_url researcher)"
-JUDGE_URL="$(svc_url judge)"
-CONTENT_BUILDER_URL="$(svc_url content-builder)"
+fetch_svc researcher || true; RESEARCHER_URL="$SVC_URL"
+fetch_svc judge || true; JUDGE_URL="$SVC_URL"
+fetch_svc content-builder || true; CONTENT_BUILDER_URL="$SVC_URL"
 echo "Researcher URL:      $RESEARCHER_URL"
 echo "Judge URL:           $JUDGE_URL"
 echo "Content Builder URL: $CONTENT_BUILDER_URL"
@@ -634,13 +865,16 @@ echo "Content Builder URL: $CONTENT_BUILDER_URL"
 ORCH_ENVS="RESEARCHER_AGENT_CARD_URL=$RESEARCHER_URL$CARD_PATH,JUDGE_AGENT_CARD_URL=$JUDGE_URL$CARD_PATH,CONTENT_BUILDER_AGENT_CARD_URL=$CONTENT_BUILDER_URL$CARD_PATH,$BASE_ENVS"
 deploy_service orchestrator agents/orchestrator/ "$ORCH_ENVS" "$CARD_PATH"
 
-ORCHESTRATOR_URL="$(svc_url orchestrator)"
+fetch_svc orchestrator || true; ORCHESTRATOR_URL="$SVC_URL"
 echo "Orchestrator URL: $ORCHESTRATOR_URL"
 [[ -n "$ORCHESTRATOR_URL" ]] || die "Could not capture orchestrator URL."
 
+echo "Frontend wiring read-back (env name the deploy step sets):"
+grep -rn "AGENT_SERVER_URL" app || echo "WARNING: AGENT_SERVER_URL is not referenced under app/ - check how the starter frontend locates the orchestrator before relying on the deploy."
 deploy_service course-creator app "AGENT_SERVER_URL=$ORCHESTRATOR_URL,GOOGLE_CLOUD_PROJECT=$PROJECT_ID" "/"
 
-FRONTEND_URL="$(svc_url course-creator)"
+fetch_svc course-creator || true; FRONTEND_URL="$SVC_URL"
+[[ -n "$FRONTEND_URL" ]] || die "Could not capture the course-creator frontend URL."
 
 log "All services deployed"
 echo "researcher:      $RESEARCHER_URL"
