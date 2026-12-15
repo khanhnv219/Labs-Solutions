@@ -2,7 +2,7 @@
 # GENAI160 Govern Agent Access with Gemini Agent Platform: Challenge Lab
 # Course 1983, lab https://www.skills.google/course_templates/1983/labs/693089
 # Manual Last Updated December 10, 2026; Lab Last Tested December 10, 2026.
-# Version marker: fix5-2026-12-15
+# Version marker: fix6-2026-12-15
 #
 # Aligned to the live lab text:
 #   Task 1: download bigquery_agent_installer from the lab storage
@@ -21,7 +21,7 @@
 # values (storage bucket, model id, agent name, staging bucket) are
 # prompted with no default and validated. Reruns resume via state file.
 
-MARKER="fix5-2026-12-15"
+MARKER="fix6-2026-12-15"
 set -uo pipefail
 
 echo "=== GENAI160 Govern Agent Access ($MARKER) ==="
@@ -145,50 +145,6 @@ if missing:
 if src != orig:
     open(path, 'w').write(src)
 print("deploy.py placeholders filled (bare-token form).")
-PYEOF'
-import re, sys
-path, agent_name, bucket, model, project, region = sys.argv[1:7]
-src = open(path).read()
-orig = src
-
-def set_var(src, name, value, quote=True):
-    v = f'"{value}"' if quote else value
-    # Replace the whole assignment line for this variable (any indent).
-    pat = re.compile(r'^([ \t]*)' + re.escape(name) + r'[ \t]*=[ \t]*.*$', re.M)
-    if pat.search(src):
-        return pat.sub(lambda m: f"{m.group(1)}{name} = {v}", src, count=1), True
-    return src, False
-
-missing = []
-for name, value in (("AGENT_NAME", agent_name), ("STAGING_BUCKET_NAME", bucket),
-                    ("MODEL_VERSION", model), ("PROJECT_ID", project), ("REGION", region)):
-    src, ok = set_var(src, name, value)
-    if not ok:
-        missing.append(name)
-
-# IDENTITY_TYPE: use the Agent Identity enum member the file references.
-m = re.search(r'types\.IdentityType\.([A-Z_]+)', src)
-identity_value = "types.IdentityType.AGENT_IDENTITY"
-src, ok = set_var(src, "IDENTITY_TYPE", identity_value, quote=False)
-if not ok:
-    # Fall back: replace a bare placeholder token on the IDENTITY_TYPE line.
-    src2 = re.sub(r'(IDENTITY_TYPE[ \t]*=[ \t]*).*$', r'\1types.IdentityType.AGENT_IDENTITY', src, count=1, flags=re.M)
-    ok = src2 != src
-    src = src2
-if not ok:
-    missing.append("IDENTITY_TYPE")
-
-if missing:
-    print("PATCH_FAIL: placeholders not found in deploy.py:", ", ".join(missing))
-    print("Lines mentioning the missing names:")
-    for line in orig.splitlines():
-        if any(n in line for n in missing):
-            print("  " + line)
-    sys.exit(2)
-
-if src != orig:
-    open(path, 'w').write(src)
-print("deploy.py placeholders filled (IDENTITY_TYPE=types.IdentityType.AGENT_IDENTITY).")
 PYEOF
 rc=$?
 [ "$rc" -eq 0 ] || die "deploy.py patch failed (see above). Send the deploy.py placeholder lines for alignment."
