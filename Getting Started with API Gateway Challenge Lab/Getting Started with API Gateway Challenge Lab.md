@@ -1,7 +1,7 @@
 # Deploy and Secure Serverless APIs with API Gateway: Challenge Lab || [ARC109](https://www.skills.google/focuses/61484?parent=catalog) ||
 
 Course: [Deploy and Secure Serverless APIs with API Gateway (course 662)](https://www.skills.google/course_templates/662) — this script covers **only the challenge lab** (ARC109), not the other labs in the course.
-Manual Last Updated October 13, 2026. Script marker: `arc109 fix5-2026-12-15`. fix5 corrects the REST API-config payload to the v1 field names (`openapiDocuments`, `gatewayConfig.backendConfig.googleServiceAccount`) after a live HTTP 400, and makes every REST create fail fast on an error response instead of polling a resource that was never created. fix4 fixes a live failure from 15 Dec 2026: the direct-invoke helper ran inside `$(...)`, so the HTTP code it set never reached the caller and `set -u` stopped the script right after the function went ACTIVE; the helper now sets its results in the current shell. fix3 treats ALREADY_EXISTS on any create (API, config, gateway, topic, subscription, CLI and REST) as a resume success with real stderr printed, runtime-detects the functions-list regions flag and api-gateway create flags from `--help` (missing expected flags route creation to REST), and prints elapsed progress during deploy-retry waits.
+Manual Last Updated October 13, 2026. Script marker: `arc109 fix6-2026-12-15`. fix6 puts the backend service account in the v1 top-level `gatewayServiceAccount` field (the v1 API has no `gatewayConfig`; that shape drew a live HTTP 400). fix5 corrects the REST API-config payload field name to `openapiDocuments` after a live HTTP 400, and makes every REST create fail fast on an error response instead of polling a resource that was never created. fix4 fixes a live failure from 15 Dec 2026: the direct-invoke helper ran inside `$(...)`, so the HTTP code it set never reached the caller and `set -u` stopped the script right after the function went ACTIVE; the helper now sets its results in the current shell. fix3 treats ALREADY_EXISTS on any create (API, config, gateway, topic, subscription, CLI and REST) as a resume success with real stderr printed, runtime-detects the functions-list regions flag and api-gateway create flags from `--help` (missing expected flags route creation to REST), and prints elapsed progress during deploy-retry waits.
 
 ## Panel values you must copy
 
@@ -14,8 +14,8 @@ Project ID is auto-detected from `gcloud config` and printed (prompted only if d
 ## Run the following commands in CloudShell
 
 ```bash
-curl -LO https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/4629b67bfbe2cab4634b27e2ab5439ff53b6e4f0/Getting%20Started%20with%20API%20Gateway%20Challenge%20Lab/arc109.sh
-grep -n "arc109 fix5-2026-12-15" arc109.sh
+curl -LO https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/35753f1e52150bca61acbea3ccfa7bf3250cdc6c/Getting%20Started%20with%20API%20Gateway%20Challenge%20Lab/arc109.sh
+grep -n "arc109 fix6-2026-12-15" arc109.sh
 chmod +x arc109.sh
 ./arc109.sh
 ```
