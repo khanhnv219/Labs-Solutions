@@ -1,6 +1,6 @@
 #!/bin/bash
 # ARC110 - Create a Streaming Data Lake on Cloud Storage: Challenge Lab
-# Version marker: fix6-2026-12-15
+# Version marker: fix7-2026-12-15
 #
 # Flow (per lab text, Manual Last Updated May 18, 2026; Lab Last Tested April 15, 2026):
 #   Task 1: create a Pub/Sub topic (name is randomised per lab instance -> prompted).
@@ -57,7 +57,7 @@
 
 set -uo pipefail
 
-MARKER="fix6-2026-12-15"
+MARKER="fix7-2026-12-15"
 echo "=== ARC110 arc110.sh ${MARKER} ==="
 
 # ---------------------------------------------------------------- helpers ---
@@ -248,17 +248,23 @@ parse_job_id_from_log() {
 # find_job_id: primary route is the Dataflow API by job name (active job
 # first, else newest by createTime); log parsing is only a fallback.
 find_job_id() {
-  local rows rid rstate rtime best="" best_time=""
+  # fix7 (live 15 Dec 2026): during a resubmit the old FAILED job was
+  # returned instantly while the new submitter was still uploading, so
+  # the script died on the stale job. With $1 = submit-start ISO time,
+  # jobs created before it are ignored entirely.
+  local min_time="${1:-}" rows rid rstate rtime best="" best_time=""
   if cli_has "gcloud dataflow jobs list" "region"; then
     rows="$(gcloud dataflow jobs list --project="${PROJECT_ID}" "${DF_REGION_FLAG}=${REGION}" \
       --filter="name=${JOB_NAME}" --format='csv[no-heading](id,state,createTime)' 2>/dev/null || true)"
     if [ -n "$rows" ]; then
       while IFS=, read -r rid rstate rtime; do
         [ -n "$rid" ] || continue
+        if [ -n "$min_time" ] && [[ "$rtime" < "$min_time" ]]; then continue; fi
         if is_active_state "$rstate"; then printf '%s' "$rid"; return 0; fi
         if [ -z "$best" ] || [[ "$rtime" > "$best_time" ]]; then best="$rid"; best_time="$rtime"; fi
       done <<<"$rows"
       [ -n "$best" ] && { printf '%s' "$best"; return 0; }
+      [ -n "$min_time" ] && return 1
     fi
   fi
   parse_job_id_from_log "dataflow-submit.log"
@@ -653,6 +659,8 @@ submit_job() {
   echo "Submitting Dataflow job '${JOB_NAME}' (window=${WINDOW_MINUTES}min, disk=${WORKER_DISK_TYPE}, machine=${WORKER_MACHINE_TYPE}, worker SA: ${WORKER_SA:-default})..."
   # The sample's Pipeline context manager blocks on a streaming job, so submit
   # in the background and poll the Dataflow API + log for the job id/state.
+  local submit_min_time
+  submit_min_time="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   nohup ./df-env/bin/python PubSubToGCS.py \
     --project="${PROJECT_ID}" \
     --region="${REGION}" \
@@ -675,13 +683,13 @@ submit_job() {
   local start=${SECONDS} deadline=$((SECONDS+300)) n=0
   while [ "${SECONDS}" -lt "${deadline}" ]; do
     n=$((n+1))
-    JOB_ID="$(find_job_id || true)"
+    JOB_ID="$(find_job_id "${submit_min_time}" || true)"
     [ -n "${JOB_ID}" ] && break
     echo "[${n}] waiting for the Dataflow job id (jobs list by name, log fallback)... elapsed=$((SECONDS-start))s/300s"
     if ! kill -0 "${SUBMIT_PID}" 2>/dev/null; then
       # Submitter exited: one last API check before giving up (fix3: an
       # exited submitter can still have created the job).
-      JOB_ID="$(find_job_id || true)"
+      JOB_ID="$(find_job_id "${submit_min_time}" || true)"
       [ -n "${JOB_ID}" ] && break
       echo "--- dataflow-submit.log (tail) ---"; tail -n 50 dataflow-submit.log || true
       echo "Dataflow submitter exited before a job id appeared. See the log above." >&2
