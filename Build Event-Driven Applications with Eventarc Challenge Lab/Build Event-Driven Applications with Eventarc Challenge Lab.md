@@ -2,7 +2,9 @@
 
 Skill badge: **Build Event-Driven Applications with Eventarc** ([course_templates/727](https://www.skills.google/course_templates/727)). ARC118 is the badge's challenge lab (the only lab this solution scripts).
 
-Script version: `fix2-2026-12-14`, matched against the current lab manual (Manual Last Updated April 16, 2026).
+Script version: `fix3-2026-12-14`, matched against the current lab manual (Manual Last Updated April 16, 2026).
+
+fix3 (B3 audit, GSP380 lessons): ALREADY_EXISTS on topic/subscription/trigger create is a resume success (REST HTTP 409 likewise, real stderr printed); the Cloud Run region flag and all Eventarc create flags are verified from `--help` (plural first, word-boundary) with an immediate flip/REST-route retry on "unrecognized arguments"; trigger and Run Ready states are normalised before comparison with terminal-failure exit; every poll (Run readiness, trigger, delivery) prints elapsed/timeout progress.
 
 > Note: this lab was previously titled "Get Started with Eventarc: Challenge Lab". The old solution under that folder name has been replaced by this one; the tasks are unchanged.
 
@@ -29,8 +31,8 @@ Script behaviour:
 Fetch the script at the exact commit and verify the version marker before running:
 
 ```bash
-curl -LO "https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/34621b87888c7aa28cafc285389e3689f18db39c/Build%20Event-Driven%20Applications%20with%20Eventarc%20Challenge%20Lab/arc118.sh"
-grep "fix2-2026-12-14" arc118.sh
+curl -LO "https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/b5d67560cf255be342d46b81285034833ae84227/Build%20Event-Driven%20Applications%20with%20Eventarc%20Challenge%20Lab/arc118.sh"
+grep "fix3-2026-12-14" arc118.sh
 chmod +x arc118.sh
 ./arc118.sh
 ```
