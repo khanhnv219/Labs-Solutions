@@ -2,7 +2,7 @@
 
 Skill badge: **Build Event-Driven Applications with Eventarc** ([course_templates/727](https://www.skills.google/course_templates/727)). ARC118 is the badge's challenge lab (the only lab this solution scripts).
 
-Script version: `fix4-2026-12-15`, matched against the current lab manual (Manual Last Updated April 16, 2026). fix4 fixes a live failure where the trigger was never created yet the script polled "Unknown" for 300s: the REST create now checks HTTP status and the error body, sends the full service-account resource name, trigger existence is verified by describe after any create success claim, and describe failures print their real stderr once instead of being swallowed.
+Script version: `fix5-2026-12-15`, matched against the current lab manual (Manual Last Updated April 16, 2026). fix5 adds the required `trigger.name` resource name to the REST create payload (its absence drew a live HTTP 400 "trigger.name is empty") and stops immediately on INVALID_ARGUMENT instead of retrying an unfixable payload. fix4 fixes a live failure where the trigger was never created yet the script polled "Unknown" for 300s: the REST create now checks HTTP status and the error body, sends the full service-account resource name, trigger existence is verified by describe after any create success claim, and describe failures print their real stderr once instead of being swallowed.
 
 fix3 (B3 audit, GSP380 lessons): ALREADY_EXISTS on topic/subscription/trigger create is a resume success (REST HTTP 409 likewise, real stderr printed); the Cloud Run region flag and all Eventarc create flags are verified from `--help` (plural first, word-boundary) with an immediate flip/REST-route retry on "unrecognized arguments"; trigger and Run Ready states are normalised before comparison with terminal-failure exit; every poll (Run readiness, trigger, delivery) prints elapsed/timeout progress.
 
@@ -31,8 +31,8 @@ Script behaviour:
 Fetch the script at the exact commit and verify the version marker before running:
 
 ```bash
-curl -LO "https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/b02deedbfd4b2bf8179b5f9656ca2eb4ea35f88e/Build%20Event-Driven%20Applications%20with%20Eventarc%20Challenge%20Lab/arc118.sh"
-grep "fix4-2026-12-15" arc118.sh
+curl -LO "https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/b70277ea32d05ac58814682694177c92b2d51c66/Build%20Event-Driven%20Applications%20with%20Eventarc%20Challenge%20Lab/arc118.sh"
+grep "fix5-2026-12-15" arc118.sh
 chmod +x arc118.sh
 ./arc118.sh
 ```
