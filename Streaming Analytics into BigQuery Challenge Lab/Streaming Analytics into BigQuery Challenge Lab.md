@@ -4,7 +4,7 @@ Course: [Streaming Analytics into BigQuery](https://www.skills.google/course_tem
 (1 hour, Introductory, 1 credit). This folder scripts **only the
 challenge lab** (ARC106), not the other required labs of the course.
 
-Updated 2026-12-14 (`fix2-2026-12-14`) against the current lab guide
+Updated 2026-12-14 (`fix3-2026-12-15`) against the current lab guide
 
 fix2 (B3 audit, GSP380 lessons): ALREADY_EXISTS on bucket/dataset/table/topic create is a resume success (REST HTTP 409 likewise) and a Dataflow launch that finds the job name already active resumes onto that job; the Dataflow region-flag spelling is detected from `--help` (plural first) with an immediate flip retry on "unrecognized arguments"; job-state reads fall back from jobs list to jobs describe and print real stderr; existing-job selection scans every job with the lab name and picks an active one; job states are normalised (trim/uppercase/strip JOB_STATE_) with STOPPED terminal; both polls print elapsed/timeout progress.
 (manual last updated May 18, 2026): 5 tasks — (1) create a Cloud
@@ -22,7 +22,7 @@ different name), polled `jobs list` with an unbounded `while true`
 grep that could match any running job, queried BigQuery once
 immediately after publishing (streaming rows are not instant), and
 required editing `REGION/DATASET/TABLE/TOPIC/JOB` placeholders by hand.
-`fix2-2026-12-14` replaces it.
+`fix3-2026-12-15` replaces it.
 
 ## Panel values — copy these from your lab text
 
@@ -49,15 +49,15 @@ region from your lab text. Preset any value to skip its prompt, e.g.
 ## Run in Cloud Shell
 
 ```bash
-curl -fsSL -o arc106.sh "https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/b04d7d9d973882a0ec63f4fb2fe3e0d0bf273723/Streaming%20Analytics%20into%20BigQuery%20Challenge%20Lab/arc106.sh"
-grep -n "fix2-2026-12-14" arc106.sh
+curl -fsSL -o arc106.sh "https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/ac850fca473d5a66dbf0d4e42bdd11794153708e/Streaming%20Analytics%20into%20BigQuery%20Challenge%20Lab/arc106.sh"
+grep -n "fix3-2026-12-15" arc106.sh
 chmod +x arc106.sh
 ./arc106.sh
 ```
 
 The URL is pinned to the script commit
 `f666dd17cbd489d9bbe42e6a6a55b348791d210b`, so no cache-busting is
-needed; the `grep` must show the `fix2-2026-12-14` marker before you
+needed; the `grep` must show the `fix3-2026-12-15` marker before you
 run anything. If it does not, stop and re-download — do not run a
 stale copy.
 

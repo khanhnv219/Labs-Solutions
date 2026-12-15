@@ -1,15 +1,15 @@
 # Monitor and Manage Google Cloud Resources: Challenge Lab || [ARC101](https://www.skills.google/focuses/60441?parent=catalog) ||
 
 Course: [Monitor and Manage Google Cloud Resources](https://www.skills.google/course_templates/653) (course ID 653) — this guide scripts **only the challenge lab** (ARC101), not the other required labs.
-Lab manual last updated **November 5, 2026**. Script marker: **fix3-2026-12-14**.
+Lab manual last updated **November 5, 2026**. Script marker: **fix4-2026-12-15**.
 
 fix3 (B3 audit, GSP380 lessons): ALREADY_EXISTS on bucket/topic/notification-channel/alert-policy create is a resume success with real stderr printed; the function state is normalised before comparison and the ACTIVE poll exits immediately on a terminal failure state; deploy trigger flags and monitoring create flags are detected from `--help` with an immediate flip/REST retry on "unrecognized arguments"; alert-policy and channel existence matching tolerates JSON spacing and prints the existing list on mismatch; the API-enable check reads the real exit code; the Task 1 IAM resume check verifies member AND role.
 
 ## Run in Cloud Shell
 
 ```bash
-curl -LO "https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/695c0eb569b38e2903c0992388e32f99261786e4/Monitor%20and%20Manage%20Google%20Cloud%20Resources%20Challenge%20Lab/arc101.sh"
-grep -n "fix3-2026-12-14" arc101.sh
+curl -LO "https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/ac850fca473d5a66dbf0d4e42bdd11794153708e/Monitor%20and%20Manage%20Google%20Cloud%20Resources%20Challenge%20Lab/arc101.sh"
+grep -n "fix4-2026-12-15" arc101.sh
 chmod +x arc101.sh
 ./arc101.sh
 ```
