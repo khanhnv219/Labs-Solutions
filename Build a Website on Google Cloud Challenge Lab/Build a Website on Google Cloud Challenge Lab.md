@@ -1,1 +1,70 @@
-IyBCdWlsZCBhIFdlYnNpdGUgb24gR29vZ2xlIENsb3VkOiBDaGFsbGVuZ2UgTGFiIChHU1AzMTkpCgpDb3Vyc2UgNjM4IMK3IDUgY3JlZGl0cyDCtyBNYW51YWwgbGFzdCB1cGRhdGVkIDIwMjYtMDgtMDQgwrcgU2NyaXB0IG1hcmtlcjogYGZpeDItMjAyNi0xMi0xNWAKCiMjIFJ1bgoKSW4gQ2xvdWQgU2hlbGwgKGFmdGVyIHN0YXJ0aW5nIHRoZSBsYWIpOgoKYGBgYmFzaApjdXJsIC1MTyAiaHR0cHM6Ly9yYXcuZ2l0aHVidXNlcmNvbnRlbnQuY29tL2toYW5obnYyMTkvTGFicy1Tb2x1dGlvbnMvYWNhNDFhNjk5M2UxMjc5ZmIzNWJiNzliZWJlZmM5NWU0MDU4MWQ3MC9CdWlsZCUyMGElMjBXZWJzaXRlJTIwb24lMjBHb29nbGUlMjBDbG91ZCUyMENoYWxsZW5nZSUyMExhYi9nc3AzMTkuc2giCmdyZXAgImZpeDItMjAyNi0xMi0xNSIgZ3NwMzE5LnNoCmJhc2ggZ3NwMzE5LnNoCmBgYAoKVGhlIFVSTCBhYm92ZSBpcyBwaW5uZWQgdG8gY29tbWl0IGA2YmNiNTRlYmI2ZmIxODlhNjFiYTgzZDM1YTA5MjRmZGFiMTlkMTE0YCAoY29tbWl0LXBpbm5lZCBVUkwgYXZvaWRzIHN0YWxlIGNhY2hlOyB0aGUgZ3JlcCBtdXN0IHByaW50IHRoZSBtYXJrZXIgbGluZSBiZWZvcmUgeW91IHJ1bikuCgojIyBXaGF0IHRoZSBzY3JpcHQgYXNrcyB5b3UKCk9ubHkgdmFsdWVzIHJhbmRvbWlzZWQgcGVyIGxhYiBpbnN0YW5jZSwgY29waWVkIGZyb20gKip5b3VyKiogdGFzayB0ZXh0IChuYW1pbmcgc3RhbmRhcmQgaXMgKnRlYW0tcmVzb3VyY2UqLCBlLmcuIGBmYW5jeXN0b3JlLW9yZGVyc2VydmljZTFgKToKCnwgUHJvbXB0IHwgV2hlcmUgaW4gdGhlIGxhYiB0ZXh0IHwKfC0tLXwtLS18CnwgQ2x1c3RlciB6b25lIHwgVGFzayAyIHN0ZXAgMSAoUmVnaW9uL3pvbmUgbGluZSkgfAp8IENsdXN0ZXIgbmFtZSB8IFRhc2sgMiBzdGVwIDEgfAp8IE1vbm9saXRoIGNvbnRhaW5lciBuYW1lIHwgVGFzayAxIHN0ZXAgNiAoSW1hZ2UgbmFtZSkgfAp8IE9yZGVycyBjb250YWluZXIgbmFtZSB8IFRhc2sgMyB0YWJsZSB8CnwgUHJvZHVjdHMgY29udGFpbmVyIG5hbWUgfCBUYXNrIDMgdGFibGUgfAp8IEZyb250ZW5kIGNvbnRhaW5lciBuYW1lIHwgVGFzayA2IChJbWFnZSBuYW1lKSB8CgpQcm9qZWN0IElEIGlzIGF1dG8tZGV0ZWN0ZWQgZnJvbSBgZ2Nsb3VkIGNvbmZpZ2AgYW5kIHByaW50ZWQuIFJlZ2lvbiBpcyBkZXJpdmVkIGZyb20gdGhlIHpvbmUuIEltYWdlIHZlcnNpb24gYDEuMC4wYCBhbmQgYWxsIHBvcnRzIGFyZSBmaXhlZCBieSB0aGUgbGFiLgoKIyMgQXJ0aWZhY3QgUmVnaXN0cnkgaW5zdGVhZCBvZiBnY3IuaW8KClRoZSBsYWIgdGV4dCBzdGlsbCBwcmludHMgYGdjci5pby8ke0dPT0dMRV9DTE9VRF9QUk9KRUNUfWAgYXMgdGhlIHJlcG8sIGJ1dCBnY3IuaW8gaXMgcmV0aXJlZC4gVGhpcyBzY3JpcHQgY3JlYXRlcyBhIERvY2tlciByZXBvIGBmYW5jeXN0b3JlYCBpbiB5b3VyIHJlZ2lvbiBhbmQgYnVpbGRzL3B1c2hlcy9kZXBsb3lzIGV2ZXJ5IGltYWdlIGFzOgoKYGBgCjxyZWdpb24+LWRvY2tlci5wa2cuZGV2Lzxwcm9qZWN0Pi9mYW5jeXN0b3JlLzxuYW1lPjoxLjAuMApgYGAKCklmIHRoZSBgZ2Nsb3VkIGFydGlmYWN0c2AgQ0xJIGlzIG1pc3NpbmcsIHRoZSBzY3JpcHQgZmFsbHMgYmFjayB0byB0aGUgQXJ0aWZhY3QgUmVnaXN0cnkgUkVTVCBBUEkgZm9yIHJlcG8gY3JlYXRpb24gYW5kIHByaW50cyB3aGljaCByb3V0ZSBpdCB1c2VkLgoKIyMgV2hhdCBpdCBkb2VzLCB0YXNrIGJ5IHRhc2sKCjEuICoqVGFzayAxKiog4oCTIENsb25lcyBgZ29vZ2xlY29kZWxhYnMvbW9ub2xpdGgtdG8tbWljcm9zZXJ2aWNlc2AgKHJldXNlcyBhbiBleGlzdGluZyBjbG9uZSksIHJ1bnMgYHNldHVwLnNoYCBvbmNlLCBjaGVja3Mgbm9kZSAoc291cmNlcyBudm0sIGluc3RhbGxzIExUUyBpZiBtaXNzaW5nKSwgQ2xvdWQgQnVpbGRzIHRoZSBtb25vbGl0aCBpbWFnZSBmcm9tIGBtb25vbGl0aC9gLgoyLiAqKlRhc2sgMioqIOKAkyBDcmVhdGVzIHRoZSB6b25hbCBjbHVzdGVyICgzIG5vZGVzLCBgZTItbWVkaXVtYCBwZXIgbGFiIHN0YW5kYXJkczsgcmV1c2VzIHRoZSBjbHVzdGVyIGlmIGl0IGFscmVhZHkgZXhpc3RzKSwgZGVwbG95cyB0aGUgbW9ub2xpdGggKGNvbnRhaW5lciA4MDgwIOKGkiBzZXJ2aWNlIDgwKSwgcG9sbHMgdGhlIExvYWRCYWxhbmNlciBJUCB1bnRpbCBIVFRQIDIwMCB3aXRoIEZhbmN5IFN0b3JlIGNvbnRlbnQuCjMuICoqVGFzayAzKiog4oCTIENsb3VkIEJ1aWxkcyBPcmRlcnMgKGBtaWNyb3NlcnZpY2VzL3NyYy9vcmRlcnNgKSBhbmQgUHJvZHVjdHMgKGBtaWNyb3NlcnZpY2VzL3NyYy9wcm9kdWN0c2ApIGltYWdlcy4KNC4gKipUYXNrIDQqKiDigJMgRGVwbG95cyBPcmRlcnMgKDgwODEg4oaSIDgwKSBhbmQgUHJvZHVjdHMgKDgwODIg4oaSIDgwKTsgcG9sbHMgYGh0dHA6Ly88aXA+L2FwaS9vcmRlcnNgIGFuZCBgaHR0cDovLzxpcD4vYXBpL3Byb2R1Y3RzYCBmb3IgSFRUUCAyMDAgKyBKU09OIGNvbnRlbnQuCjUuICoqVGFzayA1Kiog4oCTIFJld3JpdGVzIGByZWFjdC1hcHAvLmVudmAgd2l0aCB0aGUgKipsaXZlKiogT3JkZXJzL1Byb2R1Y3RzIElQcyAocmVhZCBmcm9tIHRoZSBzZXJ2aWNlcyBhdCBydW4gdGltZSksIHJ1bnMgYG5wbSBydW4gYnVpbGRgLgo2LiAqKlRhc2sgNioqIOKAkyBJbnNwZWN0cyB0aGUgZnJvbnRlbmQgRG9ja2VyZmlsZSdzIENPUFkgbGluZXMgYXQgcnVuIHRpbWUsIHN0YWdlcyB0aGUgUmVhY3QgYGJ1aWxkL2Agb3V0cHV0IGlmIHRoZSBEb2NrZXJmaWxlIGV4cGVjdHMgaXQsIENsb3VkIEJ1aWxkcyB0aGUgZnJvbnRlbmQgaW1hZ2UuIFRoZSBpbWFnZSBpcyByZWJ1aWx0IHdoZW5ldmVyIHRoZSBgLmVudmAgSVBzIGNoYW5nZSAoaGFzaC10cmFja2VkKSwgc28gYSByZXN1bWUgYWZ0ZXIgSVAgY2hhbmdlcyBuZXZlciBzZXJ2ZXMgc3RhbGUgZW5kcG9pbnRzLgo3LiAqKlRhc2sgNyoqIOKAkyBEZXBsb3lzIHRoZSBmcm9udGVuZCAoODA4MCDihpIgODApLCByZXN0YXJ0cyB0aGUgcm9sbG91dCB0byBwaWNrIHVwIHRoZSBjdXJyZW50IGltYWdlLCBwb2xscyBIVFRQIDIwMCArIHN0b3JlIGNvbnRlbnQsIHByaW50cyBhbGwgZm91ciBVUkxzLgoKIyMgUmVzdW1lIHNhZmV0eQoKLSBFeGlzdGluZyBjbG9uZSwgYHNldHVwLnNoYCBtYXJrZXIsIGV4aXN0aW5nIGNsdXN0ZXIsIGFuZCBpbWFnZXMgYWxyZWFkeSBpbiBBcnRpZmFjdCBSZWdpc3RyeSBhcmUgcmV1c2VkIOKAlCBhIHJlcnVuIGRvZXMgbm90IHJlYnVpbGQgb3IgcmVjcmVhdGUgaGVhbHRoeSByZXNvdXJjZXMuCi0gRGVwbG95bWVudHMvc2VydmljZXMgYXJlIGFwcGxpZWQgaWRlbXBvdGVudGx5IChga3ViZWN0bCBjcmVhdGUgLS1kcnktcnVuPWNsaWVudCAtbyB5YW1sIHwga3ViZWN0bCBhcHBseSAtZiAtYCkuCi0gSVBzIGFyZSByZS1kZXJpdmVkIGZyb20gbGl2ZSBzZXJ2aWNlcyBvbiBldmVyeSBydW47IHRoZSBmcm9udGVuZCBpbWFnZSByZWJ1aWxkcyBvbmx5IHdoZW4gdGhlIElQIGhhc2ggY2hhbmdlcy4KLSBPbiBhbnkgcG9sbCB0aW1lb3V0IHRoZSBzY3JpcHQgcHJpbnRzIHBvZC9zZXJ2aWNlIHN0YXRlLCBzZXJ2aWNlIGRlc2NyaWJlLCBkZXBsb3ltZW50IGxvZ3MgYW5kIHRoZSBsYXN0IHJlc3BvbnNlIGJvZHkgaW5zdGVhZCBvZiBmYWlsaW5nIHNpbGVudGx5LgoKIyMgUGFuZWwgdmFsdWVzIChmaXhlZCBieSB0aGUgbGFiKQoKLSBJbWFnZSB2ZXJzaW9uOiBgMS4wLjBgIGZvciBldmVyeSBzZXJ2aWNlCi0gQ2x1c3RlcjogMyBub2RlcywgYGUyLW1lZGl1bWAsIHpvbmFsCi0gUG9ydHM6IG1vbm9saXRoIDgwODDihpI4MCwgb3JkZXJzIDgwODHihpI4MCwgcHJvZHVjdHMgODA4MuKGkjgwLCBmcm9udGVuZCA4MDgw4oaSODAKLSBWZXJpZnkgVVJMczogYC9hcGkvb3JkZXJzYCwgYC9hcGkvcHJvZHVjdHNgCgojIyBVbnZlcmlmaWVkIChuZWVkcyBhIGxpdmUgbGFiIHJ1bikKCi0gV2hldGhlciB0aGUgY2hlY2tlciBsb29rcyBmb3IgaW1hZ2VzIHVuZGVyIHRoZSBvbGQgYGdjci5pby88cHJvamVjdD5gIHBhdGggb3IgYWNjZXB0cyBBcnRpZmFjdCBSZWdpc3RyeSBwYXRocyAoc2NyaXB0IGZvbGxvd3MgdGhlIGN1cnJlbnQgQXJ0aWZhY3QgUmVnaXN0cnkgcm91dGU7IGRlcGxveW1lbnRzIHJ1biB0aGUgQVIgaW1hZ2VzIGVpdGhlciB3YXkpLgotIEZyb250ZW5kIERvY2tlcmZpbGUgbGF5b3V0IGluIHRoZSBjdXJyZW50IHNvdXJjZSBzbmFwc2hvdCAoc2NyaXB0IGluc3BlY3RzIENPUFkgbGluZXMgYXQgcnVuIHRpbWUgYW5kIHN0YWdlcyBgYnVpbGQvYCBvbmx5IGlmIHJlZmVyZW5jZWQpLgotIE5vZGUgdmVyc2lvbiBpbnN0YWxsZWQgYnkgdGhlIGxhYidzIFRhc2sgMSBzdGVwIDMgbnZtIGNvbW1hbmQgKGhpZGRlbiBpbiB0aGUgcHVibGljIHBhZ2UpOyBzY3JpcHQgY2hlY2tzIGBub2RlIC12YCBhdCBydW4gdGltZS4K
+# Build a Website on Google Cloud: Challenge Lab (GSP319)
+
+Course 638 · 5 credits · Manual last updated 2026-08-04 · Script marker: `fix2-2026-12-15`
+
+## Run
+
+In Cloud Shell (after starting the lab):
+
+```bash
+curl -LO "https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/83229c4d933af8026964c7c6d8c211715d0aedc8/Build%20a%20Website%20on%20Google%20Cloud%20Challenge%20Lab/gsp319.sh"
+grep "fix2-2026-12-15" gsp319.sh
+bash gsp319.sh
+```
+
+The URL above is pinned to commit `6bcb54ebb6fb189a61ba83d35a0924fdab19d114` (commit-pinned URL avoids stale cache; the grep must print the marker line before you run).
+
+## What the script asks you
+
+Only values randomised per lab instance, copied from **your** task text (naming standard is *team-resource*, e.g. `fancystore-orderservice1`):
+
+| Prompt | Where in the lab text |
+|---|---|
+| Cluster zone | Task 2 step 1 (Region/zone line) |
+| Cluster name | Task 2 step 1 |
+| Monolith container name | Task 1 step 6 (Image name) |
+| Orders container name | Task 3 table |
+| Products container name | Task 3 table |
+| Frontend container name | Task 6 (Image name) |
+
+Project ID is auto-detected from `gcloud config` and printed. Region is derived from the zone. Image version `1.0.0` and all ports are fixed by the lab.
+
+## Artifact Registry instead of gcr.io
+
+The lab text still prints `gcr.io/${GOOGLE_CLOUD_PROJECT}` as the repo, but gcr.io is retired. This script creates a Docker repo `fancystore` in your region and builds/pushes/deploys every image as:
+
+```
+<region>-docker.pkg.dev/<project>/fancystore/<name>:1.0.0
+```
+
+If the `gcloud artifacts` CLI is missing, the script falls back to the Artifact Registry REST API for repo creation and prints which route it used.
+
+## What it does, task by task
+
+1. **Task 1** – Clones `googlecodelabs/monolith-to-microservices` (reuses an existing clone), runs `setup.sh` once, checks node (sources nvm, installs LTS if missing), Cloud Builds the monolith image from `monolith/`.
+2. **Task 2** – Creates the zonal cluster (3 nodes, `e2-medium` per lab standards; reuses the cluster if it already exists), deploys the monolith (container 8080 → service 80), polls the LoadBalancer IP until HTTP 200 with Fancy Store content.
+3. **Task 3** – Cloud Builds Orders (`microservices/src/orders`) and Products (`microservices/src/products`) images.
+4. **Task 4** – Deploys Orders (8081 → 80) and Products (8082 → 80); polls `http://<ip>/api/orders` and `http://<ip>/api/products` for HTTP 200 + JSON content.
+5. **Task 5** – Rewrites `react-app/.env` with the **live** Orders/Products IPs (read from the services at run time), runs `npm run build`.
+6. **Task 6** – Inspects the frontend Dockerfile's COPY lines at run time, stages the React `build/` output if the Dockerfile expects it, Cloud Builds the frontend image. The image is rebuilt whenever the `.env` IPs change (hash-tracked), so a resume after IP changes never serves stale endpoints.
+7. **Task 7** – Deploys the frontend (8080 → 80), restarts the rollout to pick up the current image, polls HTTP 200 + store content, prints all four URLs.
+
+## Resume safety
+
+- Existing clone, `setup.sh` marker, existing cluster, and images already in Artifact Registry are reused — a rerun does not rebuild or recreate healthy resources.
+- Deployments/services are applied idempotently (`kubectl create --dry-run=client -o yaml | kubectl apply -f -`).
+- IPs are re-derived from live services on every run; the frontend image rebuilds only when the IP hash changes.
+- On any poll timeout the script prints pod/service state, service describe, deployment logs and the last response body instead of failing silently.
+
+## Panel values (fixed by the lab)
+
+- Image version: `1.0.0` for every service
+- Cluster: 3 nodes, `e2-medium`, zonal
+- Ports: monolith 8080→80, orders 8081→80, products 8082→80, frontend 8080→80
+- Verify URLs: `/api/orders`, `/api/products`
+
+## Unverified (needs a live lab run)
+
+- Whether the checker looks for images under the old `gcr.io/<project>` path or accepts Artifact Registry paths (script follows the current Artifact Registry route; deployments run the AR images either way).
+- Frontend Dockerfile layout in the current source snapshot (script inspects COPY lines at run time and stages `build/` only if referenced).
+- Node version installed by the lab's Task 1 step 3 nvm command (hidden in the public page); script checks `node -v` at run time.

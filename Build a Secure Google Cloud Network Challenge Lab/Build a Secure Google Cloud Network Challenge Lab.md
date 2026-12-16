@@ -1,1 +1,105 @@
-IyBCdWlsZCBhIFNlY3VyZSBHb29nbGUgQ2xvdWQgTmV0d29yazogQ2hhbGxlbmdlIExhYiB8fCBHU1AzMjIKCi0gQ291cnNlOiBCdWlsZCBhIFNlY3VyZSBHb29nbGUgQ2xvdWQgTmV0d29yayDigJQgaHR0cHM6Ly93d3cuc2tpbGxzLmdvb2dsZS9jb3Vyc2VfdGVtcGxhdGVzLzY1NCAoY291cnNlIElEIDY1NCkKLSBDaGFsbGVuZ2UgbGFiOiBodHRwczovL3d3dy5za2lsbHMuZ29vZ2xlL2ZvY3VzZXMvMTIwNjgg4oCUIE1hbnVhbCBMYXN0IFVwZGF0ZWQgTm92ZW1iZXIgNywgMjAyNjsgTGFiIExhc3QgVGVzdGVkIE5vdmVtYmVyIDcsIDIwMjYKLSBTY3JpcHQgdmVyc2lvbiBtYXJrZXI6IGBmaXgyLTIwMjYtMTItMTVgCgpUaGlzIHNvbHV0aW9uIHNjcmlwdHMgKipvbmx5IHRoZSBjaGFsbGVuZ2UgbGFiKiogKEdTUDMyMikgZnJvbSBjb3Vyc2UgNjU0LCBub3QgdGhlIGd1aWRlZCBsYWJzIGluIHRoZSBjb3Vyc2UuCgojIyBSdW4gY29tbWFuZHMgKENsb3VkIFNoZWxsLCBhZnRlciBTdGFydCBMYWIpCgpgYGBiYXNoCmN1cmwgLUxPICJodHRwczovL3Jhdy5naXRodWJ1c2VyY29udGVudC5jb20va2hhbmhudjIxOS9MYWJzLVNvbHV0aW9ucy81ZmIzOWVmNzM2N2ExOTNjYjRhOTVkOTc1OTEwNmU2YTdhMGRhMWU1L0J1aWxkJTIwYSUyMFNlY3VyZSUyMEdvb2dsZSUyMENsb3VkJTIwTmV0d29yayUyMENoYWxsZW5nZSUyMExhYi9nc3AzMjIuc2giCmdyZXAgLW4gImZpeDItMjAyNi0xMi0xNSIgZ3NwMzIyLnNoCmNobW9kICt4IGdzcDMyMi5zaAouL2dzcDMyMi5zaApgYGAKCkRvIG5vdCBydW4gdGhlIHNjcmlwdCBpZiB0aGUgYGdyZXBgIGRvZXMgbm90IHByaW50IHRoZSBgZml4Mi0yMDI2LTEyLTE1YCBtYXJrZXIg4oCUIHRoYXQgbWVhbnMgeW91IGRvd25sb2FkZWQgYSBzdGFsZSBvciB3cm9uZyBjb3B5LiBUaGUgY29tbWl0LXBpbm5lZCBVUkwgcGx1cyB0aGUgbWFya2VyIGdyZXAgbWFrZSBzdXJlIGEgY2FjaGVkIGNvcHkgbmV2ZXIgcnVucy4KCk9wdGlvbmFsOiBwcmUtc2V0IHRoZSB0aHJlZSBwZXItaW5zdGFuY2UgbmV0d29yayB0YWdzIHRvIHNraXAgdGhlIHByb21wdHMgKGNvcHkgdGhlbSBmcm9tIHlvdXIgbGFiIHBhbmVsIGZpcnN0KToKCmBgYGJhc2gKZXhwb3J0IElBUF9ORVRfVEFHPSI8dGFnIGZyb20gVGFzayAzPiIKZXhwb3J0IEhUVFBfTkVUX1RBRz0iPHRhZyBmcm9tIFRhc2sgND4iCmV4cG9ydCBJTlRfTkVUX1RBRz0iPHRhZyBmcm9tIFRhc2sgNT4iCi4vZ3NwMzIyLnNoCmBgYAoKV2hlbiB0aGUgc2NyaXB0IGZpbmlzaGVzLCBjbGljayAqKkNoZWNrIG15IHByb2dyZXNzKiogZm9yIFRhc2tzIDHigJM2IGluIHRoZSBsYWIgcGFuZWwuIFRoZSBzY3JpcHQgY2Fubm90IGNsaWNrIHRob3NlIGJ1dHRvbnMuIFJlcnVubmluZyBgLi9nc3AzMjIuc2hgIGlzIHJlc3VtZS1zYWZlOiBjb3JyZWN0IGZpcmV3YWxsIHJ1bGVzIGFuZCB0YWdzIGFyZSB2ZXJpZmllZCBhbmQgc2tpcHBlZC4KCiMjIFBhbmVsIHZhbHVlcyB0byBjb3B5IChvbmx5IGlmIHRoZSBzY3JpcHQgcHJvbXB0cykKClRoZSBzY3JpcHQgYXV0by1kZXRlY3RzIHRoZSBQcm9qZWN0IElEIGZyb20gYGdjbG91ZCBjb25maWdgIGFuZCBwcmludHMgaXQuIEluc3RhbmNlIHpvbmVzIGNvbWUgZnJvbSB0aGUgcnVudGltZSBpbnN0YW5jZSBsaXN0LCBhbmQgdGhlIFRhc2sgNSBzb3VyY2UgcmFuZ2UgY29tZXMgZnJvbSB0aGUgcnVudGltZSBgYWNtZS1tZ210LXN1Ym5ldGAgQ0lEUiDigJQgbmVpdGhlciBpcyBwcm9tcHRlZC4gVGhlIG9ubHkgdmFsdWVzIHRoYXQgY2Fubm90IGJlIGRldGVjdGVkIGFyZSB0aGUgdGhyZWUgbmV0d29yayB0YWdzLCB3aGljaCBhcmUgcmFuZG9taXNlZCBwZXIgbGFiIGluc3RhbmNlIGFuZCBwcmludGVkIG9ubHkgaW4geW91ciB0YXNrIHRleHQ6Cgp8IFByb21wdCB8IFdoZXJlIHRvIGNvcHkgaXQgfCBFeGFtcGxlIHNoYXBlIHwKfC0tLXwtLS18LS0tfAp8IFRhc2sgMyB0YWcgKFNTSCBmcm9tIElBUCB0byBiYXN0aW9uKSB8IFRhc2sgMyB0ZXh0IOKGkiAidXNpbmcgYSBuZXR3b3JrIHRhZyBvZiDigKYiIHwgYGFsbG93LXNzaC1pYXAtaW5ncmVzcy1xbC01OTVgIHwKfCBUYXNrIDQgdGFnIChIVFRQIHRvIGp1aWNlLXNob3ApIHwgVGFzayA0IHRleHQg4oaSICJ1c2luZyBhIG5ldHdvcmsgdGFnIG9mIOKApiIgfCBgYWxsb3ctaHR0cC1pbmdyZXNzLXFsLeKApmAgfAp8IFRhc2sgNSB0YWcgKFNTSCBmcm9tIGJhc3Rpb24gc3VibmV0IHRvIGp1aWNlLXNob3ApIHwgVGFzayA1IHRleHQg4oaSICJ1c2luZyBhIG5ldHdvcmsgdGFnIG9mIOKApiIgfCBgYWxsb3ctc3NoLWludGVybmFsLWluZ3Jlc3MtcWwt4oCmYCB8CgpDb3B5IGVhY2ggdGFnIGNoYXJhY3RlciBmb3IgY2hhcmFjdGVyLiBUaGUgc2NyaXB0IHZhbGlkYXRlcyB0aGUgdGFnIHNoYXBlIChsb3dlcmNhc2UgbGV0dGVycywgbnVtYmVycywgaHlwaGVuczsgc3RhcnRzIHdpdGggYSBsZXR0ZXIpLCByZXF1aXJlcyB0aGUgdGhyZWUgdGFncyB0byBiZSBkaWZmZXJlbnQsIGFuZCBnaXZlcyB5b3UgMyB0cmllcyBwZXIgdGFnLiBJZiBhIHN1Ym5ldCBwcm9tcHQgYXBwZWFycywgaXQgbWVhbnMgYGFjbWUtbWdtdC1zdWJuZXRgIHdhcyBub3QgZm91bmQgYW5kIHRoZSBWUEMgaGFzIHNldmVyYWwgc3VibmV0cyDigJQgcGljayB0aGUgbWFuYWdlbWVudCBzdWJuZXQgdGhlIGJhc3Rpb24gc2l0cyBpbiBmcm9tIHRoZSBwcmludGVkIGxpc3QuCgojIyBXaGF0IHRoZSBzY3JpcHQgZG9lcwoKIyMjIFRhc2sgMS4gUmVtb3ZlIHRoZSBvdmVybHkgcGVybWlzc2l2ZSBydWxlcwoKLSBMaXN0cyBldmVyeSBmaXJld2FsbCBydWxlIG9uIGBhY21lLXZwY2AgZmlyc3QsIHRoZW4gZGVsZXRlcyBpbmdyZXNzIHJ1bGVzIHRoYXQgYWxsb3cgYHRjcDoyMmAgb3IgYWxsIHByb3RvY29scyBmcm9tIGAwLjAuMC4wLzBgICh0aGlzIGNvdmVycyB0aGUgcHJlLXByb3Zpc2lvbmVkIGBvcGVuLWFjY2Vzc2AgcnVsZSBhbmQgYW55IGRlZmF1bHQgYWxsb3ctc3NoIHJ1bGUpLiBUaGUgc2NyaXB0J3Mgb3duIFRhc2sgM+KAkzUgcnVsZXMgYXJlIG5ldmVyIGRlbGV0ZWQuIFJlYWQtYmFjayBsaXN0cyB0aGUgcmVtYWluaW5nIHJ1bGVzLgoKIyMjIFRhc2sgMi4gU3RhcnQgdGhlIGJhc3Rpb24gaG9zdCBpbnN0YW5jZQoKLSBQb2xscyBgYmFzdGlvbmAgdG8gUlVOTklORyAoc3RhcnRpbmcgaXQgaWYgVEVSTUlOQVRFRCksIHZlcmlmaWVzIGl0IGhhcyAqKm5vIHB1YmxpYyBJUCoqIGFuZCByZW1vdmVzIHRoZSBhY2Nlc3MgY29uZmlnIGlmIG9uZSBpcyBwcmVzZW50LCB0aGVuIHBvbGxzIGBqdWljZS1zaG9wYCB0byBSVU5OSU5HLiBUaW1lb3V0IHByaW50cyBpbnN0YW5jZSBzdGF0ZSwgYWNjZXNzIGNvbmZpZ3MgYW5kIHRoZSBsYXN0IDIwIHNlcmlhbC1wb3J0IGxpbmVzLgoKIyMjIFRhc2sgMy4gU1NIICh0Y3AvMjIpIGZyb20gdGhlIElBUCBzZXJ2aWNlICsgdGFnIG9uIGJhc3Rpb24KCi0gRmlyZXdhbGwgYHNzaC1pbmdyZXNzYDogSU5HUkVTUyBBTExPVyBgdGNwOjIyYCwgc291cmNlIGAzNS4yMzUuMjQwLjAvMjBgICh0aGUgSUFQIHNlcnZpY2UgcmFuZ2UpLCB0YXJnZXQgdGFnID0geW91ciBUYXNrIDMgdGFnLCBuZXR3b3JrIGBhY21lLXZwY2AuIEFkZHMgdGhlIHRhZyB0byBgYmFzdGlvbmAuIEFuIGV4aXN0aW5nIG1pc21hdGNoZWQgcnVsZSBpcyB1cGRhdGVkIGluIHBsYWNlLCBub3QgcmVjcmVhdGVkLgoKIyMjIFRhc2sgNC4gSFRUUCAodGNwLzgwKSB0byBhbnkgYWRkcmVzcyArIHRhZyBvbiBqdWljZS1zaG9wCgotIEZpcmV3YWxsIGBodHRwLWluZ3Jlc3NgOiBJTkdSRVNTIEFMTE9XIGB0Y3A6ODBgLCBzb3VyY2UgYDAuMC4wLjAvMGAsIHRhcmdldCB0YWcgPSB5b3VyIFRhc2sgNCB0YWcuIEFkZHMgdGhlIHRhZyB0byBganVpY2Utc2hvcGAuCgojIyMgVGFzayA1LiBTU0ggKHRjcC8yMikgZnJvbSBgYWNtZS1tZ210LXN1Ym5ldGAgKyB0YWcgb24ganVpY2Utc2hvcAoKLSBGaXJld2FsbCBgaW50ZXJuYWwtc3NoLWluZ3Jlc3NgOiBJTkdSRVNTIEFMTE9XIGB0Y3A6MjJgLCBzb3VyY2UgPSB0aGUgKipydW50aW1lLWRldGVjdGVkIENJRFIgb2YgYGFjbWUtbWdtdC1zdWJuZXRgKiogKHJlYWQgZnJvbSB0aGUgc3VibmV0IGxpc3QsIG5vdCBoYXJkY29kZWQpLCB0YXJnZXQgdGFnID0geW91ciBUYXNrIDUgdGFnLiBBZGRzIHRoZSB0YWcgdG8gYGp1aWNlLXNob3BgLgoKIyMjIFRhc2sgNi4gU1NIIHRvIGJhc3Rpb24gdmlhIElBUCBhbmQganVpY2Utc2hvcCB2aWEgYmFzdGlvbgoKLSBCb3VuZGVkIEhUVFAgcG9sbCBvZiB0aGUganVpY2Utc2hvcCBleHRlcm5hbCBJUCB1bnRpbCBIVFRQIDIwMCAodGltZW91dCBwcmludHMgZmlyZXdhbGwgcnVsZXMsIGluc3RhbmNlIHRhZ3MvSVAgYW5kIHNlcmlhbCBvdXRwdXQpLgotIEJvdW5kZWQgU1NIIHBvbGw6IGBnY2xvdWQgY29tcHV0ZSBzc2ggYmFzdGlvbiAtLXR1bm5lbC10aHJvdWdoLWlhcGAgKGVjaG8gdGVzdCksIHRoZW4gZnJvbSBiYXN0aW9uIGBnY2xvdWQgY29tcHV0ZSBzc2gganVpY2Utc2hvcCAtLWludGVybmFsLWlwYC4gSWYgdGhlIG9uLWJhc3Rpb24gYGdjbG91ZGAgcm91dGUgZmFpbHMsIGEga2V5LWJhc2VkIGZhbGxiYWNrIGdlbmVyYXRlcyBhIGtleSBvbiBiYXN0aW9uLCByZWdpc3RlcnMgaXQgb24ganVpY2Utc2hvcCBtZXRhZGF0YSAocHJlc2VydmluZyBleGlzdGluZyBrZXlzKSwgYW5kIFNTSGVzIGJhc3Rpb24g4oaSIGp1aWNlLXNob3AgaW50ZXJuYWwgSVAuIFRpbWVvdXQgcHJpbnRzIGZpcmV3YWxsIHJ1bGVzLCBib3RoIGluc3RhbmNlcycgdGFncy9JUHMsIGFuZCB0aGUgbGFiJ3MgYC0tdHJvdWJsZXNob290YCBoaW50LgoKIyMjIENyb3NzLWN1dHRpbmcgYmVoYXZpb3VyCgotICoqUnVudGltZSB2YWxpZGF0aW9uOioqIGxpc3RzIGluc3RhbmNlcywgbmV0d29ya3MgYW5kIHN1Ym5ldHMgYmVmb3JlIHVzZTsgc3RvcHMgd2l0aCBhIGNsZWFyIG1lc3NhZ2UgaWYgYGJhc3Rpb25gLCBganVpY2Utc2hvcGAsIGBhY21lLXZwY2Agb3IgdGhlIG1hbmFnZW1lbnQgc3VibmV0IGlzIG1pc3NpbmcgKHdyb25nIHByb2plY3QpLCBhbmQgdmFsaWRhdGVzIHRoZSBzdWJuZXQgbmFtZSBhZ2FpbnN0IHRoZSBydW50aW1lIGxpc3QgYmVmb3JlIGJ1aWxkaW5nIHRoZSBUYXNrIDUgcnVsZS4KLSAqKkFQSSBjaGVjay1maXJzdCwgd2Fybi1jb250aW51ZToqKiBjaGVja3Mgd2hldGhlciBgY29tcHV0ZS5nb29nbGVhcGlzLmNvbWAgYW5kIGBpYXAuZ29vZ2xlYXBpcy5jb21gIGFyZSBlbmFibGVkIGJlZm9yZSB0cnlpbmcgdG8gZW5hYmxlIHRoZW07IGEgcGVybWlzc2lvbiBlcnJvciBvbiBlbmFibGUgaXMgYSB3YXJuaW5nLCBub3QgYSBzdG9wLgotICoqQ0xJIHZlcmlmaWNhdGlvbiArIFJFU1QgZmFsbGJhY2s6KiogYXQgc3RhcnR1cCB0aGUgc2NyaXB0IGNoZWNrcyBldmVyeSByZXF1aXJlZCBgZ2Nsb3VkIGNvbXB1dGUg4oCmYCBzdWJjb21tYW5kIHZpYSBgLS1oZWxwYCBhbmQgcHJpbnRzIHRoZSByZXN1bHQuIElmIGBmaXJld2FsbC1ydWxlcyBjcmVhdGVgL2B1cGRhdGVgIGlzIG1pc3NpbmcgaW4gdGhlIGluc3RhbGxlZCBDTEksIGl0IGZhbGxzIGJhY2sgdG8gdGhlIENvbXB1dGUgUkVTVCBBUEkgKGBQT1NUYC9gUEFUQ0gg4oCmL2dsb2JhbC9maXJld2FsbHNgKSBhbmQgcHJpbnRzIHRoYXQgaXQgZGlkIHNvLgotICoqUmVhZC1iYWNrczoqKiBhZnRlciBlYWNoIGNoYW5nZSB0aGUgc2NyaXB0IGRlc2NyaWJlcyB0aGUgcmVzb3VyY2UgYW5kIHByaW50cyBpdHMgZWZmZWN0aXZlIG5hbWUvcG9ydHMvc291cmNlcy90YWdzLgotICoqUmVzdW1lLXNhZmU6KiogZXZlcnkgY3JlYXRlIGlzIGd1YXJkZWQgYnkgYSBkZXNjcmliZSBjaGVjay4gUmVydW5zIHNraXAgY29ycmVjdCBydWxlcy90YWdzLCB1cGRhdGUgbWlzbWF0Y2hlZCBydWxlcyBpbiBwbGFjZSwgc3RhcnQgYSBzdG9wcGVkIFZNLCBhbmQgbmV2ZXIgZGVsZXRlIGEgaGVhbHRoeSByZXNvdXJjZS4gVGFzayAxIGRlbGV0aW9ucyBhcmUgdGhlIHRhc2sgaXRzZWxmLCBzbyB0aGVyZSBpcyBubyBwYXVzZSBiZWZvcmUgdGhlbSBhbmQgbm8gZWFybGllciBjaGVjayBkZXBlbmRzIG9uIHRoZSBkZWxldGVkIHJ1bGVzLgotICoqUGF1c2VzOioqIG5vbmUgbWlkLXNjcmlwdC4gVGhlIG9ubHkgbWFudWFsIHN0ZXBzIGFyZSB0aGUgc2l4ICoqQ2hlY2sgbXkgcHJvZ3Jlc3MqKiBjbGlja3MgYWZ0ZXIgaXQgZmluaXNoZXMsIHBsdXMgYW5zd2VyaW5nIHRoZSB0YWcgcHJvbXB0cyBpZiB5b3UgZGlkIG5vdCBleHBvcnQgdGhlbS4KCiMjIFRhc2stdG8tcmVzb3VyY2UgbWFwIChmaXhlZCBuYW1lcyBoYXJkY29kZWQgZnJvbSB0aGUgY3VycmVudCBsYWIgdGV4dCkKCnwgVGFzayB8IFJlc291cmNlcyB8CnwtLS18LS0tfAp8IDEgfCBkZWxldGUgb3Zlcmx5IHBlcm1pc3NpdmUgaW5ncmVzcyBydWxlcyBvbiBgYWNtZS12cGNgIHwKfCAyIHwgYGJhc3Rpb25gIFJVTk5JTkcsIG5vIHB1YmxpYyBJUCB8CnwgMyB8IGBzc2gtaW5ncmVzc2AgdGNwOjIyIOKGkCBgMzUuMjM1LjI0MC4wLzIwYCwgdGFnID0gVGFzayAzIHRhZyBvbiBgYmFzdGlvbmAgfAp8IDQgfCBgaHR0cC1pbmdyZXNzYCB0Y3A6ODAg4oaQIGAwLjAuMC4wLzBgLCB0YWcgPSBUYXNrIDQgdGFnIG9uIGBqdWljZS1zaG9wYCB8CnwgNSB8IGBpbnRlcm5hbC1zc2gtaW5ncmVzc2AgdGNwOjIyIOKGkCBgYWNtZS1tZ210LXN1Ym5ldGAgQ0lEUiAocnVudGltZS1kZXRlY3RlZCksIHRhZyA9IFRhc2sgNSB0YWcgb24gYGp1aWNlLXNob3BgIHwKfCA2IHwgU1NIIENsb3VkIFNoZWxsIOKGkiBiYXN0aW9uIChJQVApIOKGkiBqdWljZS1zaG9wIChpbnRlcm5hbCBJUCk7IEhUVFAgMjAwIGZyb20ganVpY2Utc2hvcCB8CgojIyBXaGF0IGNoYW5nZWQgdnMgdGhlIG9sZCBzY3JpcHQKCi0gT2xkIHNjcmlwdCByZXF1aXJlZCBgSUFQX05FVF9UQUdgL2BJTlRfTkVUX1RBR2AvYEhUVFBfTkVUX1RBR2AvYFpPTkVgIGVudiB2YXJzIGFuZCBkZWxldGVkIG9ubHkgYG9wZW4tYWNjZXNzYDsgdGhlIG5ldyBzY3JpcHQgcHJvbXB0cyBmb3IgdGhlIHRhZ3MgKHZhbGlkYXRlZCkgb3IgcmVhZHMgdGhlIGVudiB2YXJzLCBkZXRlY3RzIHpvbmVzL3N1Ym5ldCBDSURSIGF0IHJ1bnRpbWUsIGFuZCBkZWxldGVzIGV2ZXJ5IG92ZXJseSBwZXJtaXNzaXZlIHJ1bGUuCi0gT2xkIHNjcmlwdCBTU0hlZCB0byBiYXN0aW9uIHdpdGhvdXQgYC0tdHVubmVsLXRocm91Z2gtaWFwYCAoZmFpbHMgb25jZSB0aGUgYmFzdGlvbiBoYXMgbm8gcHVibGljIElQKTsgdGhlIG5ldyBzY3JpcHQgdXNlcyB0aGUgSUFQIHR1bm5lbCBhbmQgdmVyaWZpZXMgdGhlIGZ1bGwgYmFzdGlvbiDihpIganVpY2Utc2hvcCBwYXRoIHdpdGggYm91bmRlZCBwb2xscyBhbmQgZGlhZ25vc3RpY3MuCgojIyBVbnZlcmlmaWVkIChuZWVkcyB0aGUgbGl2ZSBsYWIgc2Vzc2lvbikKCi0gVGhlIGV4YWN0IHBlci1pbnN0YW5jZSB0YWcgdmFsdWVzIChwcm9tcHRlZCBmcm9tIHlvdXIgcGFuZWwpIGFuZCB0aGUgYGFjbWUtbWdtdC1zdWJuZXRgIENJRFIgKHJ1bnRpbWUtZGV0ZWN0ZWQpIOKAlCBib3RoIGFyZSBjb25maXJtZWQgaW4tc2Vzc2lvbiBieSB0aGUgc2NyaXB0J3MgcmVhZC1iYWNrcy4KLSBXaGV0aGVyIHRoZSBUYXNrIDYgY2hlY2tlciBhY2NlcHRzIHRoZSBrZXktYmFzZWQgZmFsbGJhY2sgU1NIIGxvZ2luIGFzIGVxdWl2YWxlbnQgdG8gdGhlIG9uLWJhc3Rpb24gYGdjbG91ZCBjb21wdXRlIHNzaGAgcm91dGU7IHRoZSBzY3JpcHQgdHJpZXMgdGhlIGBnY2xvdWRgIHJvdXRlIGZpcnN0LgotIEZpcmV3YWxsIHJ1bGUgbmFtZXMgKGBzc2gtaW5ncmVzc2AsIGBodHRwLWluZ3Jlc3NgLCBgaW50ZXJuYWwtc3NoLWluZ3Jlc3NgKSBhcmUgY2FycmllZCBvdmVyIGZyb20gdGhlIHByZXZpb3VzIHNvbHV0aW9uOyB0aGUgY2hlY2tlciBpcyBleHBlY3RlZCB0byBtYXRjaCBvbiBwb3J0cy9zb3VyY2VzL3RhZ3MuCgojIyBmaXgyLTIwMjYtMTItMTUgYXVkaXQgbm90ZXMKCi0gUkVTVCBmYWxsYmFjayBub3cgY2hlY2tzIEhUVFAgc3RhdHVzICsgZXJyb3IgYm9keSBhbmQgYnVpbGRzIEpTT04gd2l0aCBhbiBlbmNvZGVyIChubyBwaGFudG9tIHN1Y2Nlc3MpOyBmaXJld2FsbCBydWxlcyBhcmUgdmVyaWZpZWQgYnkgSlNPTiB2ZXJkaWN0IChuZXR3b3JrL2RpcmVjdGlvbi9kaXNhYmxlZC9kZW5pZWQvZXhhY3Qgc291cmNlcykgd2l0aCB1cGRhdGUtb3ItcmVjcmVhdGUgcmVwYWlyIGFuZCBhIGhhcmQgcmVhZC1iYWNrIGdhdGUuCi0gVGFzayAxIHJlLXNjYW5zIGFmdGVyIGRlbGV0ZXMgYW5kIGRpZXMgaWYgYSBwZXJtaXNzaXZlIHJ1bGUgc3Vydml2ZXM7IGEgZmFpbGVkIHJ1bGUgbGlzdCBjYW4gbm8gbG9uZ2VyIHJlYWQgYXMgImFscmVhZHkgc2F0aXNmaWVkIi4gQmFzdGlvbiBwdWJsaWMtSVAgcmVtb3ZhbCBzY2FucyBldmVyeSBOSUMgYW5kIHJlLXZlcmlmaWVzLgotIFBvbGxzIGZhaWwgZmFzdCBvbiBDTEkgYXJndW1lbnQgZXJyb3JzOyBwcm9tcHRzIGRpZSBjbGVhbmx5IG9uIEVPRi4gTW9jayB0ZXN0czogMzUvMzUgKHN0YXRlZnVsIHN0dWJzKS4gTm90IHlldCBydW4gbGl2ZS4K
+# Build a Secure Google Cloud Network: Challenge Lab || GSP322
+
+- Course: Build a Secure Google Cloud Network — https://www.skills.google/course_templates/654 (course ID 654)
+- Challenge lab: https://www.skills.google/focuses/12068 — Manual Last Updated November 7, 2026; Lab Last Tested November 7, 2026
+- Script version marker: `fix2-2026-12-15`
+
+This solution scripts **only the challenge lab** (GSP322) from course 654, not the guided labs in the course.
+
+## Run commands (Cloud Shell, after Start Lab)
+
+```bash
+curl -LO "https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/83229c4d933af8026964c7c6d8c211715d0aedc8/Build%20a%20Secure%20Google%20Cloud%20Network%20Challenge%20Lab/gsp322.sh"
+grep -n "fix2-2026-12-15" gsp322.sh
+chmod +x gsp322.sh
+./gsp322.sh
+```
+
+Do not run the script if the `grep` does not print the `fix2-2026-12-15` marker — that means you downloaded a stale or wrong copy. The commit-pinned URL plus the marker grep make sure a cached copy never runs.
+
+Optional: pre-set the three per-instance network tags to skip the prompts (copy them from your lab panel first):
+
+```bash
+export IAP_NET_TAG="<tag from Task 3>"
+export HTTP_NET_TAG="<tag from Task 4>"
+export INT_NET_TAG="<tag from Task 5>"
+./gsp322.sh
+```
+
+When the script finishes, click **Check my progress** for Tasks 1–6 in the lab panel. The script cannot click those buttons. Rerunning `./gsp322.sh` is resume-safe: correct firewall rules and tags are verified and skipped.
+
+## Panel values to copy (only if the script prompts)
+
+The script auto-detects the Project ID from `gcloud config` and prints it. Instance zones come from the runtime instance list, and the Task 5 source range comes from the runtime `acme-mgmt-subnet` CIDR — neither is prompted. The only values that cannot be detected are the three network tags, which are randomised per lab instance and printed only in your task text:
+
+| Prompt | Where to copy it | Example shape |
+|---|---|---|
+| Task 3 tag (SSH from IAP to bastion) | Task 3 text → "using a network tag of …" | `allow-ssh-iap-ingress-ql-595` |
+| Task 4 tag (HTTP to juice-shop) | Task 4 text → "using a network tag of …" | `allow-http-ingress-ql-…` |
+| Task 5 tag (SSH from bastion subnet to juice-shop) | Task 5 text → "using a network tag of …" | `allow-ssh-internal-ingress-ql-…` |
+
+Copy each tag character for character. The script validates the tag shape (lowercase letters, numbers, hyphens; starts with a letter), requires the three tags to be different, and gives you 3 tries per tag. If a subnet prompt appears, it means `acme-mgmt-subnet` was not found and the VPC has several subnets — pick the management subnet the bastion sits in from the printed list.
+
+## What the script does
+
+### Task 1. Remove the overly permissive rules
+
+- Lists every firewall rule on `acme-vpc` first, then deletes ingress rules that allow `tcp:22` or all protocols from `0.0.0.0/0` (this covers the pre-provisioned `open-access` rule and any default allow-ssh rule). The script's own Task 3–5 rules are never deleted. Read-back lists the remaining rules.
+
+### Task 2. Start the bastion host instance
+
+- Polls `bastion` to RUNNING (starting it if TERMINATED), verifies it has **no public IP** and removes the access config if one is present, then polls `juice-shop` to RUNNING. Timeout prints instance state, access configs and the last 20 serial-port lines.
+
+### Task 3. SSH (tcp/22) from the IAP service + tag on bastion
+
+- Firewall `ssh-ingress`: INGRESS ALLOW `tcp:22`, source `35.235.240.0/20` (the IAP service range), target tag = your Task 3 tag, network `acme-vpc`. Adds the tag to `bastion`. An existing mismatched rule is updated in place, not recreated.
+
+### Task 4. HTTP (tcp/80) to any address + tag on juice-shop
+
+- Firewall `http-ingress`: INGRESS ALLOW `tcp:80`, source `0.0.0.0/0`, target tag = your Task 4 tag. Adds the tag to `juice-shop`.
+
+### Task 5. SSH (tcp/22) from `acme-mgmt-subnet` + tag on juice-shop
+
+- Firewall `internal-ssh-ingress`: INGRESS ALLOW `tcp:22`, source = the **runtime-detected CIDR of `acme-mgmt-subnet`** (read from the subnet list, not hardcoded), target tag = your Task 5 tag. Adds the tag to `juice-shop`.
+
+### Task 6. SSH to bastion via IAP and juice-shop via bastion
+
+- Bounded HTTP poll of the juice-shop external IP until HTTP 200 (timeout prints firewall rules, instance tags/IP and serial output).
+- Bounded SSH poll: `gcloud compute ssh bastion --tunnel-through-iap` (echo test), then from bastion `gcloud compute ssh juice-shop --internal-ip`. If the on-bastion `gcloud` route fails, a key-based fallback generates a key on bastion, registers it on juice-shop metadata (preserving existing keys), and SSHes bastion → juice-shop internal IP. Timeout prints firewall rules, both instances' tags/IPs, and the lab's `--troubleshoot` hint.
+
+### Cross-cutting behaviour
+
+- **Runtime validation:** lists instances, networks and subnets before use; stops with a clear message if `bastion`, `juice-shop`, `acme-vpc` or the management subnet is missing (wrong project), and validates the subnet name against the runtime list before building the Task 5 rule.
+- **API check-first, warn-continue:** checks whether `compute.googleapis.com` and `iap.googleapis.com` are enabled before trying to enable them; a permission error on enable is a warning, not a stop.
+- **CLI verification + REST fallback:** at startup the script checks every required `gcloud compute …` subcommand via `--help` and prints the result. If `firewall-rules create`/`update` is missing in the installed CLI, it falls back to the Compute REST API (`POST`/`PATCH …/global/firewalls`) and prints that it did so.
+- **Read-backs:** after each change the script describes the resource and prints its effective name/ports/sources/tags.
+- **Resume-safe:** every create is guarded by a describe check. Reruns skip correct rules/tags, update mismatched rules in place, start a stopped VM, and never delete a healthy resource. Task 1 deletions are the task itself, so there is no pause before them and no earlier check depends on the deleted rules.
+- **Pauses:** none mid-script. The only manual steps are the six **Check my progress** clicks after it finishes, plus answering the tag prompts if you did not export them.
+
+## Task-to-resource map (fixed names hardcoded from the current lab text)
+
+| Task | Resources |
+|---|---|
+| 1 | delete overly permissive ingress rules on `acme-vpc` |
+| 2 | `bastion` RUNNING, no public IP |
+| 3 | `ssh-ingress` tcp:22 ← `35.235.240.0/20`, tag = Task 3 tag on `bastion` |
+| 4 | `http-ingress` tcp:80 ← `0.0.0.0/0`, tag = Task 4 tag on `juice-shop` |
+| 5 | `internal-ssh-ingress` tcp:22 ← `acme-mgmt-subnet` CIDR (runtime-detected), tag = Task 5 tag on `juice-shop` |
+| 6 | SSH Cloud Shell → bastion (IAP) → juice-shop (internal IP); HTTP 200 from juice-shop |
+
+## What changed vs the old script
+
+- Old script required `IAP_NET_TAG`/`INT_NET_TAG`/`HTTP_NET_TAG`/`ZONE` env vars and deleted only `open-access`; the new script prompts for the tags (validated) or reads the env vars, detects zones/subnet CIDR at runtime, and deletes every overly permissive rule.
+- Old script SSHed to bastion without `--tunnel-through-iap` (fails once the bastion has no public IP); the new script uses the IAP tunnel and verifies the full bastion → juice-shop path with bounded polls and diagnostics.
+
+## Unverified (needs the live lab session)
+
+- The exact per-instance tag values (prompted from your panel) and the `acme-mgmt-subnet` CIDR (runtime-detected) — both are confirmed in-session by the script's read-backs.
+- Whether the Task 6 checker accepts the key-based fallback SSH login as equivalent to the on-bastion `gcloud compute ssh` route; the script tries the `gcloud` route first.
+- Firewall rule names (`ssh-ingress`, `http-ingress`, `internal-ssh-ingress`) are carried over from the previous solution; the checker is expected to match on ports/sources/tags.
+
+## fix2-2026-12-15 audit notes
+
+- REST fallback now checks HTTP status + error body and builds JSON with an encoder (no phantom success); firewall rules are verified by JSON verdict (network/direction/disabled/denied/exact sources) with update-or-recreate repair and a hard read-back gate.
+- Task 1 re-scans after deletes and dies if a permissive rule survives; a failed rule list can no longer read as "already satisfied". Bastion public-IP removal scans every NIC and re-verifies.
+- Polls fail fast on CLI argument errors; prompts die cleanly on EOF. Mock tests: 35/35 (stateful stubs). Not yet run live.

@@ -1,1 +1,98 @@
-IyBHU1AzNzQg4oCUIFBlcmZvcm0gUHJlZGljdGl2ZSBEYXRhIEFuYWx5c2lzIGluIEJpZ1F1ZXJ5OiBDaGFsbGVuZ2UgTGFiCgpTY3JpcHQ6IGBnc3AzNzQuc2hgIOKAlCBtYXJrZXIgYGdzcDM3NCBmaXgzLTIwMjYtMTItMTVgClJlcG8gcGF0aDogYFBlcmZvcm0gUHJlZGljdGl2ZSBEYXRhIEFuYWx5c2lzIGluIEJpZ1F1ZXJ5IENoYWxsZW5nZSBMYWIvZ3NwMzc0LnNoYAoKUnVuIGluIENsb3VkIFNoZWxsIGluc2lkZSB0aGUgbGFiIHNlc3Npb246IGBiYXNoIGdzcDM3NC5zaGAKQmVmb3JlIHJ1bm5pbmcsIGdyZXAgdGhlIGZldGNoZWQgZmlsZSBmb3IgYGZpeDMtMjAyNi0xMi0xNWAgc28gYSBzdGFsZQpjYWNoZWQgY29weSBuZXZlciBydW5zOyB0aGUgZmlyc3QgYmFubmVyIGxpbmUgcHJpbnRzIHRoZSBzYW1lIG1hcmtlci4KCiMjIFByb21wdHMgKGNvcHkgZXhhY3QgdmFsdWVzIGZyb20geW91ciB0YXNrIHRleHQ7IG5vIGRlZmF1bHRzKQoKUHJvamVjdCBJRCBpcyBhdXRvLWRldGVjdGVkIGFuZCBwcmludGVkIChwcm9tcHRlZCBvbmx5IGlmIGRldGVjdGlvbiBmYWlscykuClRoZW4sIGluIG9yZGVyOgoKfCBQcm9tcHQgfCBXaGVyZSB0byBjb3B5IGZyb20gfCBFeGFtcGxlIHwKfC0tLXwtLS18LS0tfAp8IEV2ZW50cyB0YWJsZSBuYW1lIHwgVGFzayAxLCB0YWJsZSBuYW1lIGZvciBgZXZlbnRzLmpzb25gIHwgYGV2ZW50czU0NWAgfAp8IFRhZ3MgdGFibGUgbmFtZSB8IFRhc2sgMSwgdGFibGUgbmFtZSBmb3IgYHRhZ3MybmFtZS5jc3ZgIHwgYHRhZ3MybmFtZTU0NWAgfAp8IFNob3QtZGlzdGFuY2UgZnVuY3Rpb24gbmFtZSB8IFRhc2sgNCB8IGBHZXRTaG90RGlzdGFuY2VUb0dvYWw1NDVgIHwKfCBTaG90LWFuZ2xlIGZ1bmN0aW9uIG5hbWUgfCBUYXNrIDQgfCBgR2V0U2hvdEFuZ2xlVG9Hb2FsNTQ1YCB8CnwgTW9kZWwgbmFtZSB8IFRhc2sgNCB8IGB4Z19sb2dpc3RpY19yZWdfbW9kZWxfNTQ1YCB8CnwgRmllbGQgWC1heGlzIGxlbmd0aCB8IFRhc2sgNCBjb2RlIGJsb2NrIHwgYDEwNWAgfAp8IEZpZWxkIFktYXhpcyBsZW5ndGggfCBUYXNrIDQgY29kZSBibG9jayB8IGA2OGAgfAp8IFggZ29hbC1tb3V0aCB8IFRhc2sgNCBjb2RlIGJsb2NrIHwgYDEwMGAgfAp8IFkgZ29hbC1tb3V0aCB8IFRhc2sgNCBjb2RlIGJsb2NrIHwgYDUwYCB8CnwgWS1heGlzIGhhbGYgfCBUYXNrIDQgYW5nbGUgY29kZSBibG9jayB8IGAzNGAgfAoKT24gYSByZXJ1biwgdGFibGUvZnVuY3Rpb24vbW9kZWwgbmFtZXMgYXJlIGRldGVjdGVkIGZyb20gdGhlIGRhdGFzZXQgYW5kCm5vdCByZS1wcm9tcHRlZDsgdGhlIGZpdmUgbnVtYmVycyBhcmUgYWx3YXlzIHByb21wdGVkLiBBbnkgdmFsdWUgY2FuIGJlCnByZXNldCB2aWEgZW52LCBlLmcuIGBFVkVOVF9UQUJMRT1ldmVudHM1NDUgWF9BWElTPTEwNSBiYXNoIGdzcDM3NC5zaGAKKGludmFsaWQgcHJlc2V0cyBhcmUgcmVqZWN0ZWQgYW5kIHJlLXByb21wdGVkKS4KCiMjIEZsb3cgLyBwYXVzZSBwb2ludHMKClRoZSBzY3JpcHQgcnVucyBzdHJhaWdodCB0aHJvdWdoIHdpdGggbm8gaW50ZXJuYWwgcGF1c2VzLiBDbGljawoqKkNoZWNrIG15IHByb2dyZXNzKiogaW4gdGhlIGxhYiBwYW5lbCBhZnRlciBlYWNoIHRhc2sgYmFubmVyOgoKMS4gVGFzayAxIOKAlCB0YWJsZXMgY3JlYXRlZCAoNiBsb2FkcywgZWFjaCB2ZXJpZmllZCBieSByb3cgY291bnQgKyBzY2hlbWEpCjIuIFRhc2sgMiDigJQgcGVuYWx0eSBraWNrIHN1Y2Nlc3MgcmF0ZQozLiBUYXNrIDMg4oCUIHNob3QgZGlzdGFuY2UgYW5hbHlzaXMKNC4gVGFzayA0IOKAlCBzaG90IGRpc3RhbmNlIGZ1bmN0aW9uICh0ZXN0IGNhbGwgcHJpbnRlZCkKNS4gVGFzayA0IOKAlCBzaG90IGFuZ2xlIGZ1bmN0aW9uICh0ZXN0IGNhbGwgcHJpbnRlZCkKNi4gVGFzayA0IOKAlCBsb2dpc3RpYyByZWdyZXNzaW9uIG1vZGVsIChhbHNvIG9wZW4gdGhlIG1vZGVsJ3MgRVZBTFVBVElPTgogICB0YWIgZm9yIExvZyBsb3NzIC8gUk9DIEFVQywgYXMgdGhlIGxhYiBhc2tzKQo3LiBUYXNrIDUg4oCUIFdvcmxkIEN1cCBwcmVkaWN0aW9ucyAoKyBnb2Fscy1vbmx5IGV4dHJhIHF1ZXJ5KQoKRXZlcnkgcXVlcnkgaXMgcHJpbnRlZCwgZHJ5LXJ1biBmaXJzdCwgdGhlbiBleGVjdXRlZDsgYSBCaWdRdWVyeSBqb2IgdGhhdAplbmRzIERPTkUgd2l0aCBhbiBlcnJvciBzdG9wcyB0aGUgc2NyaXB0IHdpdGggdGhlIHJlYWwgZXJyb3IgcHJpbnRlZC4KCiMjIER1cmF0aW9uCgpSb3VnaGx5IDXigJMxMCBtaW51dGVzOiBzaXggdGFibGUgbG9hZHMgKGV2ZW50cy5qc29uIGlzIHRoZSBsYXJnZSBvbmUpLAphYm91dCB0ZW4gcXVlcmllcywgYW5kIEJRTUwgbG9naXN0aWMgdHJhaW5pbmcgKHR5cGljYWxseSAx4oCTMyBtaW51dGVzKS4KCiMjIFJlc3VtZQoKU2FmZSB0byByZS1ydW4gYWZ0ZXIgYW55IHN0b3A6IHRhYmxlcyB0aGF0IGFscmVhZHkgaG9sZCByb3dzIGFyZSBub3QKcmVsb2FkZWQsIGFuIGV4aXN0aW5nIG1vZGVsIGlzIG5vdCByZXRyYWluZWQsIGFuZCB0aGUgdHdvIFVERnMgYXJlCnJlLWFwcGxpZWQgd2l0aCB0aGUgY3VycmVudCBwYW5lbCBjb25zdGFudHMuIElmIHlvdSBjb3JyZWN0ZWQgY29uc3RhbnRzCmFuZCB3YW50IHRoZSBtb2RlbCByZXRyYWluZWQsIGRlbGV0ZSBpdCBmaXJzdDoKYGJxIHJtIC0tbW9kZWwgLWYgc29jY2VyLjxNT0RFTD5gLCB0aGVuIHJlLXJ1bi4KCiMjIGZpeDMtMjAyNi0xMi0xNSBjaGFuZ2VzCgpQcm9tcHQgRU9GIG5vdyBkaWVzIGluc3RlYWQgb2YgbG9vcGluZzsgcHJlc2V0IGVudiB2YWx1ZXMgYXJlIHZhbGlkYXRlZDsKQmlnUXVlcnkgZXJyb3JzIGFyZSBwcmludGVkIGluc3RlYWQgb2Ygc3dhbGxvd2VkOyB0YWJsZS9tb2RlbCBsaXN0aW5nIGlzCnBhcnNlZCBmcm9tIEpTT04gKGZpeDEgcmVhZCB0aGUgVHlwZSBjb2x1bW4gb2YgdGhlIENTViBsaXN0aW5nLCBzbyByZXN1bWUKZGV0ZWN0aW9uIG9mIHRoZSBldmVudHMvdGFncyB0YWJsZXMgbmV2ZXIgbWF0Y2hlZCk7IGRhdGFzZXQgY3JlYXRpb24gaXMKQUxSRUFEWV9FWElTVFMtc2FmZSB3aXRoIGEgVVMgbG9jYXRpb24gcmVhZC1iYWNrOyByb3V0aW5lL21vZGVsIGV4aXN0ZW5jZQp1c2VzIGV4YWN0IG1hdGNoZXM7IHRoZSBtb2RlbCB2aXNpYmlsaXR5IHBvbGwgaXMgMTIwcyB3aXRoIGRpYWdub3N0aWNzOwpmaW5hbCB2ZXJpZmljYXRpb24gaXMgYSBoYXJkIGdhdGUuCgojIyBSdW4gY29tbWFuZHMgKHBpbiBhZnRlciBwdXNoKQoKRmV0Y2ggYnkgZXhhY3QgY29tbWl0IGFuZCBncmVwIHRoZSBtYXJrZXIgYmVmb3JlIHJ1bm5pbmcuIGA0NzA5NjEyMjc2ZDJlMzczYTliNWUzY2M2MzNlOWE3Y2ZjOWFjNjQ2YAppcyByZXBsYWNlZCB3aXRoIHRoZSBzY3JpcHQgY29tbWl0IFNIQSBhdCBwdXNoIHRpbWUgKHNjcmlwdCBjb21taXQgZmlyc3QsIHRoZW4KdGhpcyBndWlkZSBpcyBwaW5uZWQgYW5kIHB1c2hlZCk6CgpgYGBiYXNoCmN1cmwgLXNMICJodHRwczovL3Jhdy5naXRodWJ1c2VyY29udGVudC5jb20va2hhbmhudjIxOS9MYWJzLVNvbHV0aW9ucy80NzA5NjEyMjc2ZDJlMzczYTliNWUzY2M2MzNlOWE3Y2ZjOWFjNjQ2L1BlcmZvcm0lMjBQcmVkaWN0aXZlJTIwRGF0YSUyMEFuYWx5c2lzJTIwaW4lMjBCaWdRdWVyeSUyMENoYWxsZW5nZSUyMExhYi9nc3AzNzQuc2giIC1vICJnc3AzNzQuc2giCmdyZXAgLW4gImZpeDMtMjAyNi0xMi0xNSIgImdzcDM3NC5zaCIKYmFzaCAiZ3NwMzc0LnNoIgpgYGAKCklmIHRoZSBzdGFydHVwIGJhbm5lciBkb2VzIG5vdCBzaG93IGBmaXgzLTIwMjYtMTItMTVgLCB5b3UgZmV0Y2hlZCBhIHN0YWxlIGNvcHkg4oCUIHN0b3AgYW5kIHJlLWZldGNoLgoKIyMgZml4My0yMDI2LTEyLTE1IGNoYW5nZXMKCi0gYHByb21wdF9uYW1lYCBub3cgbm9ybWFsaXNlcyBjb3BpZWQgQmlnUXVlcnkgbmFtZXMgaW5zdGVhZCBvZiByZWplY3RpbmcKICB0aGVtOiBgc29jY2VyLkdldFNob3REaXN0YW5jZVRvR29hbDE0NWAgKHRoZSBuYXR1cmFsIGNvcHktcGFzdGUgZnJvbSBsYWIKICB0ZXh0LCByZWplY3RlZCBsaXZlIHRvZGF5KSBiZWNvbWVzIGBHZXRTaG90RGlzdGFuY2VUb0dvYWwxNDVgLCB3aXRoIGEgbG9nCiAgbGluZS4gQmFja3RpY2tzIGFuZCBwcm9qZWN0IHByZWZpeGVzIGFyZSBzdHJpcHBlZCB0aGUgc2FtZSB3YXk7IHByZXNldAogIGVudiB2YWx1ZXMgdG9vLgotIFRoZSBmaXZlIFRhc2sgNCBudW1iZXIgcHJvbXB0cyBub3cgc2F5IHdoZXJlIGVhY2ggdmFsdWUgc2l0cyBpbiB0aGUgY29kZQogIGJsb2NrIChkaW1lbnNpb25zIGNvbW1lbnQgYDEwNHg3MWAsIGAoPFg+IC0geClgLCBgKDxZPiAtIHkpYCwgdGhlIG51bWJlcgogIGJlZm9yZSBgKyAoNy4zMi8yKWApIGluc3RlYWQgb2YgZ2l2aW5nIHZhcmlhbnQtc3BlY2lmaWMgZXhhbXBsZXMKICAoMTA1LzY4LzEwMC81MC8zNCkgdGhhdCBkaWQgbm90IG1hdGNoIHRoaXMgaW5zdGFuY2UgKDEwNC83MS85MC82MC8zNS41KS4KICBNb2NrLXRlc3RlZCA2LzYgcHJvbXB0IGNhc2VzOyBub3QgeWV0IHJ1biBsaXZlIG9uIEdDUC4K
+# GSP374 — Perform Predictive Data Analysis in BigQuery: Challenge Lab
+
+Script: `gsp374.sh` — marker `gsp374 fix3-2026-12-15`
+Repo path: `Perform Predictive Data Analysis in BigQuery Challenge Lab/gsp374.sh`
+
+Run in Cloud Shell inside the lab session: `bash gsp374.sh`
+Before running, grep the fetched file for `fix3-2026-12-15` so a stale
+cached copy never runs; the first banner line prints the same marker.
+
+## Prompts (copy exact values from your task text; no defaults)
+
+Project ID is auto-detected and printed (prompted only if detection fails).
+Then, in order:
+
+| Prompt | Where to copy from | Example |
+|---|---|---|
+| Events table name | Task 1, table name for `events.json` | `events545` |
+| Tags table name | Task 1, table name for `tags2name.csv` | `tags2name545` |
+| Shot-distance function name | Task 4 | `GetShotDistanceToGoal545` |
+| Shot-angle function name | Task 4 | `GetShotAngleToGoal545` |
+| Model name | Task 4 | `xg_logistic_reg_model_545` |
+| Field X-axis length | Task 4 code block | `105` |
+| Field Y-axis length | Task 4 code block | `68` |
+| X goal-mouth | Task 4 code block | `100` |
+| Y goal-mouth | Task 4 code block | `50` |
+| Y-axis half | Task 4 angle code block | `34` |
+
+On a rerun, table/function/model names are detected from the dataset and
+not re-prompted; the five numbers are always prompted. Any value can be
+preset via env, e.g. `EVENT_TABLE=events545 X_AXIS=105 bash gsp374.sh`
+(invalid presets are rejected and re-prompted).
+
+## Flow / pause points
+
+The script runs straight through with no internal pauses. Click
+**Check my progress** in the lab panel after each task banner:
+
+1. Task 1 — tables created (6 loads, each verified by row count + schema)
+2. Task 2 — penalty kick success rate
+3. Task 3 — shot distance analysis
+4. Task 4 — shot distance function (test call printed)
+5. Task 4 — shot angle function (test call printed)
+6. Task 4 — logistic regression model (also open the model's EVALUATION
+   tab for Log loss / ROC AUC, as the lab asks)
+7. Task 5 — World Cup predictions (+ goals-only extra query)
+
+Every query is printed, dry-run first, then executed; a BigQuery job that
+ends DONE with an error stops the script with the real error printed.
+
+## Duration
+
+Roughly 5–10 minutes: six table loads (events.json is the large one),
+about ten queries, and BQML logistic training (typically 1–3 minutes).
+
+## Resume
+
+Safe to re-run after any stop: tables that already hold rows are not
+reloaded, an existing model is not retrained, and the two UDFs are
+re-applied with the current panel constants. If you corrected constants
+and want the model retrained, delete it first:
+`bq rm --model -f soccer.<MODEL>`, then re-run.
+
+## fix3-2026-12-15 changes
+
+Prompt EOF now dies instead of looping; preset env values are validated;
+BigQuery errors are printed instead of swallowed; table/model listing is
+parsed from JSON (fix1 read the Type column of the CSV listing, so resume
+detection of the events/tags tables never matched); dataset creation is
+ALREADY_EXISTS-safe with a US location read-back; routine/model existence
+uses exact matches; the model visibility poll is 120s with diagnostics;
+final verification is a hard gate.
+
+## Run commands (pin after push)
+
+Fetch by exact commit and grep the marker before running. `83229c4d933af8026964c7c6d8c211715d0aedc8`
+is replaced with the script commit SHA at push time (script commit first, then
+this guide is pinned and pushed):
+
+```bash
+curl -sL "https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/83229c4d933af8026964c7c6d8c211715d0aedc8/Perform%20Predictive%20Data%20Analysis%20in%20BigQuery%20Challenge%20Lab/gsp374.sh" -o "gsp374.sh"
+grep -n "fix3-2026-12-15" "gsp374.sh"
+bash "gsp374.sh"
+```
+
+If the startup banner does not show `fix3-2026-12-15`, you fetched a stale copy — stop and re-fetch.
+
+## fix3-2026-12-15 changes
+
+- `prompt_name` now normalises copied BigQuery names instead of rejecting
+  them: `soccer.GetShotDistanceToGoal145` (the natural copy-paste from lab
+  text, rejected live today) becomes `GetShotDistanceToGoal145`, with a log
+  line. Backticks and project prefixes are stripped the same way; preset
+  env values too.
+- The five Task 4 number prompts now say where each value sits in the code
+  block (dimensions comment `104x71`, `(<X> - x)`, `(<Y> - y)`, the number
+  before `+ (7.32/2)`) instead of giving variant-specific examples
+  (105/68/100/50/34) that did not match this instance (104/71/90/60/35.5).
+  Mock-tested 6/6 prompt cases; not yet run live on GCP.

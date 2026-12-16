@@ -1,1 +1,69 @@
-IyBHU1AzMjcgR3VpZGUg4oCUIEVuZ2luZWVyIERhdGEgZm9yIFByZWRpY3RpdmUgTW9kZWxpbmcgd2l0aCBCaWdRdWVyeSBNTCAoZml4My0yMDI2LTEyLTE1KQoKUmVwbyBwYXRoOiBgRW5naW5lZXIgRGF0YSBmb3IgUHJlZGljdGl2ZSBNb2RlbGluZyB3aXRoIEJpZ1F1ZXJ5IE1MIENoYWxsZW5nZSBMYWIvZ3NwMzI3LnNoYAoKUnVuIGluIENsb3VkIFNoZWxsIGluc2lkZSB0aGUgbGFiIHNlc3Npb246IGBiYXNoIGdzcDMyNy5zaGAKRmlyc3Qgb3V0cHV0IGxpbmUgbXVzdCByZWFkIGA9PT0gZ3NwMzI3IGZpeDMtMjAyNi0xMi0xNSA9PT1gIOKAlCBpZiBpdCBzaG93cwpmaXgxLCB5b3UgaGF2ZSBhIHN0YWxlIGNvcHk7IHJlLWZldGNoIGJlZm9yZSBydW5uaW5nLgoKIyMgV2hhdCB0aGUgc2NyaXB0IGRvZXMKLSBUYXNrIDE6IGJ1aWxkcyB0aGUgY2xlYW5lZCB0cmFpbmluZyB0YWJsZSBmcm9tIGB0YXhpcmlkZXMuaGlzdG9yaWNhbF90YXhpX3JpZGVzX3Jhd2AKICAoUkFORCgpIDwgMC4wMDEgc2FtcGxlLCB5b3VyIHBhbmVsIHRocmVzaG9sZHMsIE5ZQyBsYXQvbG9uIGJvdW5kcykuCi0gVGFzayAyOiB0cmFpbnMgYGxpbmVhcl9yZWdgIHdpdGggdGhlIGxhYiBUUkFOU0ZPUk0gKGV1Y2xpZGVhbiBkaXN0YW5jZSwKICBkYXlvZndlZWssIGhvdXJvZmRheSksIHRoZW4gdmVyaWZpZXMgTUwuRVZBTFVBVEUgUk1TRSDiiaQgMTAuCi0gVGFzayAzOiBiYXRjaC1wcmVkaWN0cyBgcmVwb3J0X3ByZWRpY3Rpb25fZGF0YWAgaW50bwogIGAyMDE1X2ZhcmVfYW1vdW50X3ByZWRpY3Rpb25zYCBhbmQgdmVyaWZpZXMgcm93IGNvdW50ICsgcHJlZGljdGVkIGNvbHVtbi4KLSBQcmludHMgIlRhc2sgTiBkb25lIC0gY2xpY2sgQ2hlY2sgbXkgcHJvZ3Jlc3MiIGFmdGVyIGVhY2ggdGFzazsgY2xpY2sgdGhlCiAgbGFiJ3MgQ2hlY2sgYnV0dG9ucyBhcyB0aGV5IGFwcGVhciAobm8gcGF1c2UgcG9pbnRzIGluc2lkZSB0aGUgc2NyaXB0IOKAlAogIGl0IHJ1bnMgc3RyYWlnaHQgdGhyb3VnaDsgcmUtcnVucyByZXN1bWUgYW5kIHNraXAgZmluaXNoZWQgdGFza3MpLgoKIyMgUHJvbXB0cyAoY29weSBleGFjdGx5IGZyb20gWU9VUiB0YXNrIHRleHQg4oCUIHZhbHVlcyBhcmUgcmFuZG9taXNlZCBwZXIgaW5zdGFuY2UpCk9ubHkgYXNrZWQgd2hlbiBub3QgYXV0by1kZXRlY3RlZCBmcm9tIGEgcHJldmlvdXMgcnVuOyBubyBkZWZhdWx0czoKMS4gQ2xlYW5lZCB0cmFpbmluZyB0YWJsZSBuYW1lIOKAlCBUYXNrIDEgIm1ha2UgYSBjb3B5IHRvIF9fXyBpbiB0aGUgc2FtZSBkYXRhc2V0Ii4KMi4gVGFyZ2V0IGNvbHVtbiBuYW1lIOKAlCBUYXNrIDEgIk1ha2Ugc3VyZSB5b3VyIHRhcmdldCBjb2x1bW4gaXMgY2FsbGVkIF9fXyIuCjMuIE1vZGVsIG5hbWUg4oCUIFRhc2sgMiAiQ2FsbCB0aGUgbW9kZWwgX19fIi4KNC4gT25seSBpZiBUYXNrIDEgbXVzdCAocmUpYnVpbGQ6IHRyaXBfZGlzdGFuY2UgPiBfX18sIGZhcmVfYW1vdW50IOKJpSAkX19fLAogICBwYXNzZW5nZXJfY291bnQgPiBfX18gKHBsYWluIG51bWJlcnMgZnJvbSB0aGUgVGFzayAxIGJ1bGxldHMpLgpGaXhlZCB2YWx1ZXMgKGRhdGFzZXQgYHRheGlyaWRlc2AsIHJhdy9wcmVkaWN0aW9uIHRhYmxlIG5hbWVzLCBib3VuZHMpIGFyZQpoYXJkY29kZWQg4oCUIG5ldmVyIHByb21wdGVkLiBBbnkgcHJvbXB0IHZhbHVlIGNhbiBiZSBwcmVzZXQgdmlhIGVudiwgZS5nLgpgVEFCTEVfTkFNRT0uLi4gVEFSR0VUX0NPTD0uLi4gTU9ERUxfTkFNRT0uLi4gYmFzaCBnc3AzMjcuc2hgIChwcmVzZXRzIGFyZQp2YWxpZGF0ZWQ7IGFuIGludmFsaWQgcHJlc2V0IHN0b3BzIHRoZSBzY3JpcHQgd2l0aCBhIGNsZWFyIG1lc3NhZ2UpLgoKIyMgVGltaW5nCi0gUmF3IGRhdGEgbWF5IHRha2UgMeKAkzMgbWluIHRvIHBvcHVsYXRlIChzY3JpcHQgcG9sbHMgdXAgdG8gMTgwcywgcHJpbnRzCiAgZWxhcHNlZDsgYSByZWFsIEJpZ1F1ZXJ5IGVycm9yIHN0b3BzIGl0IGltbWVkaWF0ZWx5IHdpdGggdGhlIGVycm9yIHNob3duKS4KLSBUYXNrIDEgcXVlcnk6IH4xIG1pbi4gVGFzayAyIHRyYWluaW5nOiBhIGZldyBtaW51dGVzIChzeW5jaHJvbm91cykuCiAgVGFzayAzOiB+MSBtaW4uIFRvdGFsIHR5cGljYWxseSA14oCTMTAgbWluIHBsdXMgZGF0YS1wb3B1bGF0aW9uIHdhaXQuCgojIyBJZiBpdCBzdG9wcwotIFRoZSBzY3JpcHQgcHJpbnRzIHRoZSByZWFsIEJpZ1F1ZXJ5IGVycm9yIGJlZm9yZSBzdG9wcGluZyDigJQgcmVhZCB0aGF0CiAgZmlyc3QuIEZpeCB0aGUgcGFuZWwgdmFsdWUgLyB3YWl0IGZvciBkYXRhLCB0aGVuIHJlLXJ1biB0aGUgc2FtZSBjb21tYW5kOgogIGZpbmlzaGVkIHRhc2tzIGFyZSBkZXRlY3RlZCAoc2NoZW1hICsgcm93cyBmb3IgVGFzayAxLCBSTVNFIOKJpCAxMCBmb3IKICBUYXNrIDIsIHJvdy1jb3VudCBtYXRjaCBmb3IgVGFzayAzKSBhbmQgc2tpcHBlZCwgbmV2ZXIgcmVkb25lLgotICJSTVNFIGFib3ZlIDEwIiB3YXJuaW5nOiByZS1ydW4gZm9yIGEgZnJlc2ggcmFuZG9tIHNhbXBsZTsgaWYgaXQgcGVyc2lzdHMsCiAgZHJvcCB0aGUgdHJhaW5pbmcgdGFibGUgaW4gdGhlIGNvbnNvbGUgYW5kIHJlLXJ1biBzbyBUYXNrIDEgcmVidWlsZHMuCgojIyBSdW4gY29tbWFuZHMgKHBpbiBhZnRlciBwdXNoKQoKRmV0Y2ggYnkgZXhhY3QgY29tbWl0IGFuZCBncmVwIHRoZSBtYXJrZXIgYmVmb3JlIHJ1bm5pbmcuIGA4N2RjZjdjYmY0YmQ0MDc0MDBiZDNiM2U5YWUxMGViYjM5ZmM1ZDM0YAppcyByZXBsYWNlZCB3aXRoIHRoZSBzY3JpcHQgY29tbWl0IFNIQSBhdCBwdXNoIHRpbWUgKHNjcmlwdCBjb21taXQgZmlyc3QsIHRoZW4KdGhpcyBndWlkZSBpcyBwaW5uZWQgYW5kIHB1c2hlZCk6CgpgYGBiYXNoCmN1cmwgLXNMICJodHRwczovL3Jhdy5naXRodWJ1c2VyY29udGVudC5jb20va2hhbmhudjIxOS9MYWJzLVNvbHV0aW9ucy84N2RjZjdjYmY0YmQ0MDc0MDBiZDNiM2U5YWUxMGViYjM5ZmM1ZDM0L0VuZ2luZWVyJTIwRGF0YSUyMGZvciUyMFByZWRpY3RpdmUlMjBNb2RlbGluZyUyMHdpdGglMjBCaWdRdWVyeSUyME1MJTIwQ2hhbGxlbmdlJTIwTGFiL2dzcDMyNy5zaCIgLW8gImdzcDMyNy5zaCIKZ3JlcCAtbiAiZml4My0yMDI2LTEyLTE1IiAiZ3NwMzI3LnNoIgpiYXNoICJnc3AzMjcuc2giCmBgYAoKSWYgdGhlIHN0YXJ0dXAgYmFubmVyIGRvZXMgbm90IHNob3cgYGZpeDMtMjAyNi0xMi0xNWAsIHlvdSBmZXRjaGVkIGEgc3RhbGUgY29weSDigJQgc3RvcCBhbmQgcmUtZmV0Y2guCgojIyBmaXgzLTIwMjYtMTItMTUgY2hhbmdlcwoKLSBgcHJvbXB0X25hbWVgIG5vdyBub3JtYWxpc2VzIGNvcGllZCBCaWdRdWVyeSBuYW1lcyBpbnN0ZWFkIG9mIHJlamVjdGluZwogIHRoZW06IGJhY2t0aWNrcywgd2hpdGVzcGFjZSBhbmQgYW55IGRhdGFzZXQvcHJvamVjdCBwcmVmaXgKICAoYHRheGlyaWRlcy48dGFibGU+YCwgYHByb2plY3QuZGF0YXNldC48dGFibGU+YCkgYXJlIHN0cmlwcGVkIHRvIHRoZSBiYXJlCiAgbmFtZSwgd2l0aCBhIGxvZyBsaW5lIHNob3dpbmcgdGhlIG5vcm1hbGlzYXRpb24uIFByZXNldCBlbnYgdmFsdWVzIGFyZQogIG5vcm1hbGlzZWQgdGhlIHNhbWUgd2F5LiBMZXNzb24gZnJvbSB0aGUgbGl2ZSBHU1AzNzQgcnVuIGVhcmxpZXIgdG9kYXksCiAgd2hlcmUgdGhlIG5hdHVyYWwgY29weS1wYXN0ZSBgc29jY2VyLkdldFNob3REaXN0YW5jZVRvR29hbDE0NWAgd2FzCiAgcmVqZWN0ZWQuIE1vY2stdGVzdGVkIDYvNiBjYXNlcyAocXVhbGlmaWVkLCBiYWNrdGlja2VkLCBwcm9qZWN0LXF1YWxpZmllZCwKICBiYXJlLCBwcmVzZXQsIGludmFsaWQtdGhlbi1yZXRyeSk7IG5vdCB5ZXQgcnVuIGxpdmUgb24gR0NQLgo=
+# GSP327 Guide — Engineer Data for Predictive Modeling with BigQuery ML (fix3-2026-12-15)
+
+Repo path: `Engineer Data for Predictive Modeling with BigQuery ML Challenge Lab/gsp327.sh`
+
+Run in Cloud Shell inside the lab session: `bash gsp327.sh`
+First output line must read `=== gsp327 fix3-2026-12-15 ===` — if it shows
+fix1, you have a stale copy; re-fetch before running.
+
+## What the script does
+- Task 1: builds the cleaned training table from `taxirides.historical_taxi_rides_raw`
+  (RAND() < 0.001 sample, your panel thresholds, NYC lat/lon bounds).
+- Task 2: trains `linear_reg` with the lab TRANSFORM (euclidean distance,
+  dayofweek, hourofday), then verifies ML.EVALUATE RMSE ≤ 10.
+- Task 3: batch-predicts `report_prediction_data` into
+  `2015_fare_amount_predictions` and verifies row count + predicted column.
+- Prints "Task N done - click Check my progress" after each task; click the
+  lab's Check buttons as they appear (no pause points inside the script —
+  it runs straight through; re-runs resume and skip finished tasks).
+
+## Prompts (copy exactly from YOUR task text — values are randomised per instance)
+Only asked when not auto-detected from a previous run; no defaults:
+1. Cleaned training table name — Task 1 "make a copy to ___ in the same dataset".
+2. Target column name — Task 1 "Make sure your target column is called ___".
+3. Model name — Task 2 "Call the model ___".
+4. Only if Task 1 must (re)build: trip_distance > ___, fare_amount ≥ $___,
+   passenger_count > ___ (plain numbers from the Task 1 bullets).
+Fixed values (dataset `taxirides`, raw/prediction table names, bounds) are
+hardcoded — never prompted. Any prompt value can be preset via env, e.g.
+`TABLE_NAME=... TARGET_COL=... MODEL_NAME=... bash gsp327.sh` (presets are
+validated; an invalid preset stops the script with a clear message).
+
+## Timing
+- Raw data may take 1–3 min to populate (script polls up to 180s, prints
+  elapsed; a real BigQuery error stops it immediately with the error shown).
+- Task 1 query: ~1 min. Task 2 training: a few minutes (synchronous).
+  Task 3: ~1 min. Total typically 5–10 min plus data-population wait.
+
+## If it stops
+- The script prints the real BigQuery error before stopping — read that
+  first. Fix the panel value / wait for data, then re-run the same command:
+  finished tasks are detected (schema + rows for Task 1, RMSE ≤ 10 for
+  Task 2, row-count match for Task 3) and skipped, never redone.
+- "RMSE above 10" warning: re-run for a fresh random sample; if it persists,
+  drop the training table in the console and re-run so Task 1 rebuilds.
+
+## Run commands (pin after push)
+
+Fetch by exact commit and grep the marker before running. `83229c4d933af8026964c7c6d8c211715d0aedc8`
+is replaced with the script commit SHA at push time (script commit first, then
+this guide is pinned and pushed):
+
+```bash
+curl -sL "https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/83229c4d933af8026964c7c6d8c211715d0aedc8/Engineer%20Data%20for%20Predictive%20Modeling%20with%20BigQuery%20ML%20Challenge%20Lab/gsp327.sh" -o "gsp327.sh"
+grep -n "fix3-2026-12-15" "gsp327.sh"
+bash "gsp327.sh"
+```
+
+If the startup banner does not show `fix3-2026-12-15`, you fetched a stale copy — stop and re-fetch.
+
+## fix3-2026-12-15 changes
+
+- `prompt_name` now normalises copied BigQuery names instead of rejecting
+  them: backticks, whitespace and any dataset/project prefix
+  (`taxirides.<table>`, `project.dataset.<table>`) are stripped to the bare
+  name, with a log line showing the normalisation. Preset env values are
+  normalised the same way. Lesson from the live GSP374 run earlier today,
+  where the natural copy-paste `soccer.GetShotDistanceToGoal145` was
+  rejected. Mock-tested 6/6 cases (qualified, backticked, project-qualified,
+  bare, preset, invalid-then-retry); not yet run live on GCP.
