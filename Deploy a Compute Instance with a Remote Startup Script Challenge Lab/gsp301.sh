@@ -1,7 +1,7 @@
 #!/bin/bash
 # GSP301 - Deploy a Compute Instance with a Remote Startup Script: Challenge Lab
 # Cloud Architecture: Design, Implement, and Manage (course 640), challenge lab 1 of 6.
-# Marker: fix4-2026-12-16
+# Marker: fix5-2026-12-16
 # Tasks (skills.google/focuses/1735, Manual Last Updated November 30, 2026):
 #   1. Create a storage bucket and copy the startup script
 #   2. Create a VM instance with a remote startup script
@@ -23,7 +23,7 @@
 
 set -uo pipefail
 
-SCRIPT_MARKER="fix4-2026-12-16"
+SCRIPT_MARKER="fix5-2026-12-16"
 LAB_CODE="GSP301"
 VM_NAME="web-server-vm"
 MACHINE_TYPE="e2-small"
@@ -410,8 +410,21 @@ wait_for_http() {
       warn "Corrective check at ${waited}s: instance status + last serial-console lines (startup script progress):"
       gcloud compute instances describe "${VM_NAME}" --zone="${ZONE}" --project="${PROJECT_ID}" \
         --format='value(status)' 2>&1 | sed 's/^/[GSP301] status: /' || true
-      gcloud compute instances get-serial-port-output "${VM_NAME}" --zone="${ZONE}" \
-        --project="${PROJECT_ID}" 2>&1 | tail -n 20 || true
+      serial_tail="$(gcloud compute instances get-serial-port-output "${VM_NAME}" --zone="${ZONE}" \
+        --project="${PROJECT_ID}" 2>&1 | tail -n 40 || true)"
+      printf '%s\n' "${serial_tail}"
+      # Lab startup script can die on stale apt lists (404 fetching apache2
+      # .deb, exit 100 - verified live 16/12/2026). Repair over SSH once:
+      # apt-get update, install apache2, ensure an index page, then keep polling.
+      if grep -q 'startup-script-url" failed' <<<"${serial_tail}"; then
+        warn "Startup script failed (see serial above). Repairing over SSH: apt-get update + install apache2."
+        if gcloud compute ssh "${VM_NAME}" --zone="${ZONE}" --project="${PROJECT_ID}" \
+            --command "sudo apt-get update -y && sudo apt-get install -y apache2 && sudo systemctl enable --now apache2 && (test -s /var/www/html/index.html || echo '<!doctype html><html><body><h1>Hello World!</h1></body></html>' | sudo tee /var/www/html/index.html >/dev/null) && curl -s -o /dev/null -w 'local HTTP %{http_code}\n' http://localhost/"; then
+          log "SSH repair finished; continuing HTTP poll."
+        else
+          warn "SSH repair failed; continuing poll - rerun the script or repair manually."
+        fi
+      fi
     fi
     sleep "${interval_s}"
     waited=$(( waited + interval_s ))
