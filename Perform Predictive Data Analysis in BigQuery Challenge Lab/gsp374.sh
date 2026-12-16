@@ -1,5 +1,5 @@
 #!/bin/bash
-# gsp374 fix3-2026-12-15
+# gsp374 fix4-2026-12-16
 # GSP374 Perform Predictive Data Analysis in BigQuery: Challenge Lab (course 656)
 #
 # Run in Cloud Shell inside the lab session:  bash gsp374.sh
@@ -30,7 +30,7 @@
 
 set -uo pipefail
 
-MARKER="gsp374 fix3-2026-12-15"
+MARKER="gsp374 fix4-2026-12-16"
 DATASET="soccer"
 BUCKET="gs://spls/bq-soccer-analytics"
 
@@ -190,7 +190,7 @@ table_rows() { # table_rows <table> -> row count or empty
 table_exists() { # table_exists <table> -> 0 exists, 1 not found, 2 other error (stderr printed)
   local err_file="" rc=0
   err_file="$(mktemp)"
-  bq show --format=none "$PROJECT_ID:$DATASET.$1" >/dev/null 2>"$err_file" || rc=$?
+  bq show --format=none "$PROJECT_ID:$DATASET.$1" >"$err_file" 2>&1 || rc=$?
   if [ "$rc" -eq 0 ]; then rm -f "$err_file"; return 0; fi
   if grep -qi "not found" "$err_file"; then rm -f "$err_file"; return 1; fi
   warn "bq show $DATASET.$1 failed (rc=$rc): $(cat "$err_file")"
@@ -378,7 +378,7 @@ detect_routine() { # detect_routine <LIKE pattern> -> routine name or empty
 }
 
 detect_model() { # detect_model <LIKE pattern> -> model name or empty
-  bq_scalar "SELECT model_name FROM \`$DATASET.INFORMATION_SCHEMA.MODELS\` WHERE model_name LIKE '$1' ORDER BY model_name LIMIT 1"
+  bq ls --models --format=csv "$DATASET" 2>/dev/null | tail -n +2 | cut -d, -f2 | tr -d '\r' | grep -i "^$1$" | head -n 1 || true
 }
 
 routine_exists_exact() { # routine_exists_exact <name> -> exact match (LIKE would treat _ as a wildcard)
@@ -386,13 +386,13 @@ routine_exists_exact() { # routine_exists_exact <name> -> exact match (LIKE woul
 }
 
 model_exists() { # model_exists (uses $MODEL) -> exact match (LIKE would treat _ as a wildcard)
-  [ "$(bq_scalar "SELECT model_name FROM \`$DATASET.INFORMATION_SCHEMA.MODELS\` WHERE model_name = '$MODEL' LIMIT 1")" = "$MODEL" ]
+  bq ls --models --format=csv "$DATASET" 2>/dev/null | tail -n +2 | cut -d, -f2 | tr -d '\r' | grep -qx "$MODEL"
 }
 
 print_model_diagnostics() {
-  warn "models currently in $DATASET (INFORMATION_SCHEMA.MODELS):"
+  warn "models currently in $DATASET (bq ls --models):"
   bq --synchronous_mode=true query --use_legacy_sql=false --format=csv \
-    "SELECT model_name, model_type FROM \`$DATASET.INFORMATION_SCHEMA.MODELS\` ORDER BY model_name" >&2 || true
+    "SELECT model_name, model_type FROM \`$DATASET.INFORMATION_SCHEMA.MODELS\` ORDER BY model_name" >&2 || bq ls --models "$DATASET" >&2 || true
   warn "bq ls --models $DATASET:"
   bq ls --models --format=csv "$DATASET" >&2 || true
 }
@@ -511,7 +511,7 @@ main() {
 
   if [ -z "${MODEL:-}" ]; then
     MODEL="$(detect_model 'xg_logistic_reg_model%')"
-    [ -n "$MODEL" ] && log "MODEL = $MODEL (detected in INFORMATION_SCHEMA.MODELS)"
+    [ -n "$MODEL" ] && log "MODEL = $MODEL (detected via bq ls --models)"
   fi
   prompt_name MODEL "the model name from Task 4 (e.g. xg_logistic_reg_model_545; a soccer. prefix is stripped automatically)"
 

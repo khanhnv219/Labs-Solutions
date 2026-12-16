@@ -1,5 +1,5 @@
 #!/bin/bash
-# gsp327 fix3-2026-12-15
+# gsp327 fix4-2026-12-16
 # GSP327 Engineer Data for Predictive Modeling with BigQuery ML: Challenge Lab (course 627)
 #
 # Run in Cloud Shell inside the lab session:  bash gsp327.sh
@@ -25,7 +25,7 @@
 
 set -uo pipefail
 
-MARKER="gsp327 fix3-2026-12-15"
+MARKER="gsp327 fix4-2026-12-16"
 DATASET="taxirides"
 RAW_TABLE="historical_taxi_rides_raw"
 PRED_INPUT_TABLE="report_prediction_data"
@@ -211,14 +211,14 @@ table_rows() { # table_rows <table> -> prints row count; rc 2 on query error / n
 }
 
 table_exists() { # table_exists <table> : 0 exists, 1 not found, 2 other error
-  local err_file rc
-  err_file="$(mktemp)"
-  bq show "$PROJECT_ID:$DATASET.$1" >/dev/null 2>"$err_file"; rc=$?
-  if [ "$rc" -eq 0 ]; then rm -f "$err_file"; return 0; fi
-  if grep -qi 'not found' "$err_file"; then rm -f "$err_file"; return 1; fi
+  # NOTE: bq prints "BigQuery error in show operation: Not found: ..." to
+  # STDOUT in some builds, so capture stdout+stderr together before matching.
+  local out rc
+  out="$(bq show "$PROJECT_ID:$DATASET.$1" 2>&1)"; rc=$?
+  if [ "$rc" -eq 0 ]; then return 0; fi
+  if printf '%s' "$out" | grep -qi 'not found'; then return 1; fi
   warn "bq show $PROJECT_ID:$DATASET.$1 failed (rc=$rc):"
-  cat "$err_file" >&2
-  rm -f "$err_file"
+  printf '%s\n' "$out" >&2
   return 2
 }
 
@@ -245,11 +245,30 @@ raw_ready() { # lab note: data may take 1-3 minutes to populate. rc 2 = query er
   return 1
 }
 
-model_exists() { # 0 exists, 1 absent, 2 query error. Case-insensitive match.
-  local found rc
-  found="$(bq_scalar "SELECT model_name FROM \`$DATASET.INFORMATION_SCHEMA.MODELS\` WHERE LOWER(model_name) = LOWER('$(sql_str_escape "$MODEL_NAME")')")"; rc=$?
+list_model_ids() { # prints model ids in $DATASET, one per line; rc 2 on error
+  # Uses bq ls --models (location-agnostic) instead of INFORMATION_SCHEMA.MODELS,
+  # whose dataset-level view fails when the dataset is outside the query location.
+  local out err_file rc
+  err_file="$(mktemp)"
+  out="$(bq ls --models --format=csv "$DATASET" 2>"$err_file")"; rc=$?
+  if [ "$rc" -ne 0 ]; then
+    warn "bq ls --models $DATASET failed (rc=$rc):"
+    cat "$err_file" >&2
+    rm -f "$err_file"
+    return 2
+  fi
+  rm -f "$err_file"
+  printf '%s\n' "$out" | tail -n +2 | cut -d, -f2 | tr -d '\r' | sed 's/^[[:space:]"]*//; s/[[:space:]"]*$//' | grep -v '^$' || true
+}
+
+model_exists() { # 0 exists, 1 absent, 2 CLI error. Case-insensitive match.
+  local ids rc id
+  ids="$(list_model_ids)"; rc=$?
   [ "$rc" -eq 2 ] && return 2
-  [ "$(norm_name "$found")" = "$(norm_name "$MODEL_NAME")" ] && return 0
+  while IFS= read -r id; do
+    [ -n "$id" ] || continue
+    [ "$(norm_name "$id")" = "$(norm_name "$MODEL_NAME")" ] && return 0
+  done <<< "$ids"
   return 1
 }
 
@@ -400,10 +419,10 @@ LIMIT 1")"
 
   if [ -z "${MODEL_NAME:-}" ]; then
     local models
-    models="$(bq_rows_csv "SELECT model_name FROM \`$DATASET.INFORMATION_SCHEMA.MODELS\` ORDER BY model_name")" || models=""
+    models="$(list_model_ids)" || models=""
     if [ "$(printf '%s\n' "$models" | grep -c .)" = "1" ]; then
       MODEL_NAME="$(printf '%s\n' "$models" | head -n 1 | tr -d '[:space:]')"
-      log "MODEL_NAME = $MODEL_NAME (detected in INFORMATION_SCHEMA.MODELS)"
+      log "MODEL_NAME = $MODEL_NAME (detected via bq ls --models)"
     fi
   fi
   prompt_name MODEL_NAME "the model name from Task 2 (Call the model ___; bare name, a dataset prefix is stripped automatically)"
@@ -513,7 +532,7 @@ SELECT * FROM \`$DATASET.$TABLE_NAME\`
     # returns); this short poll only absorbs catalog visibility lag.
     poll_until 12 10 model_exists
     rc=$?
-    [ "$rc" -eq 0 ] || die "verify failed: model $DATASET.$MODEL_NAME did not appear in INFORMATION_SCHEMA.MODELS within 120s (rc=$rc)"
+    [ "$rc" -eq 0 ] || die "verify failed: model $DATASET.$MODEL_NAME did not appear in bq ls --models within 120s (rc=$rc)"
     mtype="$(model_type)" || die "verify failed: model $MODEL_NAME not readable via bq show --model after training (real error above)"
     [ "$mtype" = "LINEAR_REG" ] || die "verify failed: model $MODEL_NAME modelType=$mtype, expected LINEAR_REG"
     rmse="$(model_rmse)" || die "ML.EVALUATE failed for $MODEL_NAME after training (real error above)"
@@ -567,7 +586,7 @@ SELECT * FROM ML.PREDICT(MODEL \`$DATASET.$MODEL_NAME\`,(
   log "table $DATASET.$TABLE_NAME rows=$(table_rows "$TABLE_NAME")"
   log "table $DATASET.$PRED_TABLE rows=$(table_rows "$PRED_TABLE")"
   log "models in $DATASET:"
-  bq_rows_csv "SELECT model_name FROM \`$DATASET.INFORMATION_SCHEMA.MODELS\` ORDER BY model_name" | sed 's/^/  /' || true
+  list_model_ids | sed 's/^/  /' || true
   log "model $MODEL_NAME RMSE=$(model_rmse)"
   log "=== $MARKER complete. Click Check my progress for each task in the lab panel. ==="
 }
