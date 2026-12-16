@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # GSP541 - Use Agent Skills with Multi-Agent Systems: Challenge Lab
-# fix2-2026-12-15
+# fix3-2026-12-16
 #
 # Current lab version (manual last updated 2026-12-08, lab last tested
 # 2026-12-04; focuses/164314, course 1842). Single GEAR challenge lab,
@@ -23,7 +23,7 @@
 set -Eeuo pipefail
 trap 'echo "ERROR at line $LINENO: $BASH_COMMAND (exit $?)" >&2' ERR
 
-MARKER="fix2-2026-12-15"
+MARKER="fix3-2026-12-16"
 echo "GSP541 $MARKER"
 echo "Use Agent Skills with Multi-Agent Systems: Challenge Lab"
 
@@ -463,7 +463,11 @@ cli_ok() { # cli_ok "label" cmd args...
   echo "CLI missing: $label"; return 1
 }
 RUN_CLI="gcloud"
-if gcloud run deploy --help 2>&1 | grep -Eq '(^|[[:space:]])--source([=[:space:]]|$)' && \
+# Capture help first: grep -q exits on first match, gcloud then dies on SIGPIPE,
+# and under pipefail the pipeline reports failure even though --source exists
+# (verified live 16/12/2026, SDK 594.0.1: --source=SOURCE is in the help).
+deploy_help="$(gcloud run deploy --help 2>&1 || true)"
+if grep -Eq '(^|[[:space:]])--source([=[:space:]]|$)' <<<"$deploy_help" && \
    gcloud run services describe --help >/dev/null 2>&1; then
   echo "Route: gcloud run deploy --source (CLI), describe via CLI"
 else
