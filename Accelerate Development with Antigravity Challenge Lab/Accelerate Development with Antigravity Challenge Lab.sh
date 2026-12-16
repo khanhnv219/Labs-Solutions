@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Accelerate Development with Antigravity: Challenge Lab
 # Course 1984 "Develop and Validate Agents with Google Antigravity" (GEAR)
-# Version marker: fix2-2026-12-15
+# Version marker: fix3-2026-12-16
 #
 # What this script automates:
 #   - Environment setup: project auto-detect, API check-first (warn + continue),
@@ -26,7 +26,7 @@
 # Self-test (no cloud access needed):  bash script.sh --self-test
 set -uo pipefail
 
-MARKER="fix2-2026-12-15"
+MARKER="fix3-2026-12-16"
 echo "=== Accelerate Development with Antigravity: Challenge Lab (${MARKER}) ==="
 
 # ---------------------------------------------------------------------------
@@ -135,13 +135,16 @@ cli_has() { # cli_has <binary> <subcommand...> : help must succeed AND not say u
   local bin="$1"; shift
   command -v "$bin" >/dev/null 2>&1 || return 1
   local out; out="$("$bin" "$@" --help 2>&1)" || return 1
-  printf '%s' "$out" | grep -qiE "unknown command|no such command|invalid choice|unrecognized" && return 1
+  grep -qiE "unknown command|no such command|invalid choice|unrecognized" <<<"$out" && return 1
   return 0
 }
 cli_flag_has() { # cli_flag_has <binary> <flag> <subcommand...> : whole-token flag in help
   local bin="$1" flag="$2"; shift 2
   command -v "$bin" >/dev/null 2>&1 || return 1
-  "$bin" "$@" --help 2>&1 | grep -qE "(^|[^A-Za-z0-9_-])${flag}([^A-Za-z0-9_-]|$)"
+  # SIGPIPE-safe (sweep 2026-12-16): capture help first; '--help | grep -q' under
+  # pipefail false-negatives when grep exits on first match (verified live GSP327).
+  local help; help="$("$bin" "$@" --help 2>&1)" || true
+  grep -qE "(^|[^A-Za-z0-9_-])${flag}([^A-Za-z0-9_-]|$)" <<<"$help"
 }
 run_cli() { # run_cli <logfile> <cmd...> : plain call, stderr visible, rc preserved
   local lf="$1"; shift
@@ -639,7 +642,8 @@ if [ -z "${RUNTIME_ID}" ]; then
     ENH_ARGS=()
     if cli_flag_has agents-cli --deployment-target scaffold enhance; then
       TARGET_VAL="agent_runtime"
-      agents-cli scaffold enhance --help 2>&1 | grep -q "agent-runtime" && TARGET_VAL="agent-runtime"
+      ENH_HELP="$(agents-cli scaffold enhance --help 2>&1)" || true
+      grep -q "agent-runtime" <<<"$ENH_HELP" && TARGET_VAL="agent-runtime"
       ENH_ARGS+=(--deployment-target "${TARGET_VAL}")
     else
       warn "scaffold enhance help shows no --deployment-target flag; trying bare enhance (stderr will show)."
