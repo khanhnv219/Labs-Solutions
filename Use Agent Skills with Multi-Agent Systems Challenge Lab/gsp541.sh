@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # GSP541 - Use Agent Skills with Multi-Agent Systems: Challenge Lab
-# fix6-2026-12-16
+# fix7-2026-12-16
 #
 # Current lab version (manual last updated 2026-12-08, lab last tested
 # 2026-12-04; focuses/164314, course 1842). Single GEAR challenge lab,
@@ -17,13 +17,27 @@
 # other checkpoint can be clicked at the end from the final summary.
 #
 # Resume-safe: re-running skips Cloud Run services that are already
-# Ready with the expected env config, reuses the downloaded starter
-# tree, and re-applies the code patches idempotently.
+# Ready with the expected env config AND a source hash matching the
+# hash recorded at deploy time, reuses the downloaded starter tree,
+# and re-applies the code patches idempotently.
+#
+# fix7 (live failure 16/12/2026): the starter orchestrator Dockerfile
+# ends in CMD ["./run.sh"], and run.sh starts adk_app.py with
+# agents_dir "." and no --a2a, so ADK loads zero apps (/list-apps
+# returns [], the A2A card route 404s) while Cloud Run still reports
+# the service Ready. The specialists instead run
+# `mkdir -p /tmp/agent && python3 adk_app.py /tmp ... --a2a`. fix7
+# patches every agent Dockerfile CMD to that specialist entrypoint
+# pattern before deploy (derived from a specialist Dockerfile at run
+# time when one is already correct), polls /list-apps plus the agent
+# card with fail-fast on the empty-apps signature, keys deploy resume
+# on a source hash so a patched Dockerfile always redeploys, and
+# requires a real HTTP 200 on the frontend root route the lab opens.
 
 set -Eeuo pipefail
 trap 'echo "ERROR at line $LINENO: $BASH_COMMAND (exit $?)" >&2' ERR
 
-MARKER="fix6-2026-12-16"
+MARKER="fix7-2026-12-16"
 echo "GSP541 $MARKER"
 echo "Use Agent Skills with Multi-Agent Systems: Challenge Lab"
 
@@ -32,11 +46,18 @@ die() { echo "ERROR: $*" >&2; exit 1; }
 
 # ---------------------------------------------------------------------------
 # Readiness classification (mock-tested by --self-test).
-# classify_response HTTP_CODE SERVICE_READY(yes|no)
+# classify_response HTTP_CODE SERVICE_READY(yes|no) - generic route check:
 #   200            -> pass (real route answered)
 #   404 + Ready    -> pass (request reached the app; poll path differs)
 #   401 / 403      -> fail (IAM still blocks the request)
 #   anything else  -> fail (keep polling / report)
+# Agent services (fix7) poll TWO real routes via orch_observe:
+# /list-apps must return a non-empty app list AND the A2A card route
+# must return a valid card. Ready with /list-apps=[] for ~60s fails
+# fast as the entrypoint defect class instead of polling 600s.
+# The frontend polls GET / via classify_frontend: the lab opens that
+# URL in a browser, so only a real 200 passes (404+Ready would mask a
+# frontend that is not serving its app on the lab-stated route).
 # ---------------------------------------------------------------------------
 # === MOCK-EXTRACT-BEGIN ===
 classify_response() {
@@ -55,6 +76,115 @@ normalize_http_code() {
   local c="${1:-}"
   c="$(printf '%s' "$c" | tr -d '[:space:]')"
   if [[ "$c" =~ ^[0-9]{3}$ ]]; then printf '%s' "$c"; else printf '000'; fi
+}
+
+# Parse an ADK /list-apps body file. Verdict on stdout:
+# empty | nonempty | unparseable ; detail on stderr. ADK returns a JSON
+# array of app names (["agent"]); a dict wrapper with an apps/agents/
+# items list is tolerated, anything else is unparseable, never success.
+parse_list_apps() { # parse_list_apps BODYFILE
+  python3 - "$1" <<'PYEOF'
+import json, sys
+path = sys.argv[1]
+try:
+    with open(path) as f:
+        raw = f.read()
+except Exception as e:
+    print(f"list-apps detail: cannot read body: {e}", file=sys.stderr); print("unparseable"); sys.exit()
+s = raw.strip()
+try:
+    d = json.loads(s)
+except Exception as e:
+    print(f"list-apps detail: JSON parse failed: {e}; body[:200]={s[:200]!r}", file=sys.stderr); print("unparseable"); sys.exit()
+if isinstance(d, list):
+    names = [str(x) for x in d]
+    print(f"list-apps detail: {len(names)} app(s): {names}", file=sys.stderr)
+    print("nonempty" if names else "empty"); sys.exit()
+if isinstance(d, dict):
+    for key in ("apps", "agents", "items"):
+        v = d.get(key)
+        if isinstance(v, list):
+            print(f"list-apps detail: dict wrapper {key}={v}", file=sys.stderr)
+            print("nonempty" if v else "empty"); sys.exit()
+    print(f"list-apps detail: JSON object without an app list; keys={sorted(d)[:10]}", file=sys.stderr)
+    print("unparseable"); sys.exit()
+print(f"list-apps detail: JSON {type(d).__name__}, not a list", file=sys.stderr); print("unparseable")
+PYEOF
+}
+
+# Frontend root-route classification: only a real 200 passes.
+classify_frontend() { # classify_frontend HTTP_CODE -> pass|iam|wait
+  case "$1" in
+    200) echo pass ;;
+    401|403) echo iam ;;
+    *) echo wait ;;
+  esac
+}
+
+# Agent dual-route poll decision (plain calls only; sets ORCH_ACTION /
+# ORCH_REASON and updates the streak globals - never call in $(...)).
+# Actions: pass | wait | grant-iam | die-empty | die-noa2a | die-card |
+# die-terminal. Streaks count only while the service reports Ready:
+# 6 polls x 10s = ~60s of Ready+[] (or Ready+card-404 with apps
+# loaded) fails fast; 3 polls of 401/403 trigger one corrective IAM
+# grant. A routes-good observation passes even if the Ready flag lags,
+# because two real routes answering is stronger serving evidence.
+ORCH_EMPTY_STREAK=0; ORCH_NOA2A_STREAK=0; ORCH_IAM_STREAK=0; ORCH_IAM_GRANTED=0
+ORCH_ACTION="wait"; ORCH_REASON=""
+orch_reset() {
+  ORCH_EMPTY_STREAK=0; ORCH_NOA2A_STREAK=0; ORCH_IAM_STREAK=0; ORCH_IAM_GRANTED=0
+  ORCH_ACTION="wait"; ORCH_REASON=""
+}
+orch_mark_iam_granted() { ORCH_IAM_GRANTED=1; ORCH_IAM_STREAK=0; }
+orch_observe() { # orch_observe READY LIST_CODE LIST_VERDICT CARD_CODE CARD_VERDICT
+  local ready="$1" lcode="$2" lverdict="$3" ccode="$4" cverdict="$5"
+  ORCH_ACTION="wait"; ORCH_REASON=""
+  if [[ "$ready" == "failed" ]]; then
+    ORCH_ACTION="die-terminal"; ORCH_REASON="service terminal failed state"; return
+  fi
+  if [[ "$ccode" == "200" && ( "$cverdict" == "localhost" || "$cverdict" == "missing-fields" ) ]]; then
+    ORCH_ACTION="die-card"; ORCH_REASON="agent card verdict $cverdict"; return
+  fi
+  if [[ "$lcode" == "200" && "$lverdict" == "nonempty" && "$ccode" == "200" && "$cverdict" == "ok" ]]; then
+    ORCH_EMPTY_STREAK=0; ORCH_NOA2A_STREAK=0; ORCH_IAM_STREAK=0
+    ORCH_ACTION="pass"; ORCH_REASON="list-apps nonempty and agent card ok"; return
+  fi
+  if [[ "$ready" == "yes" && ( "$lcode" == "401" || "$lcode" == "403" || "$ccode" == "401" || "$ccode" == "403" ) ]]; then
+    ORCH_IAM_STREAK=$((ORCH_IAM_STREAK + 1))
+    if (( ORCH_IAM_STREAK >= 3 )) && [[ "$ORCH_IAM_GRANTED" == "0" ]]; then
+      ORCH_ACTION="grant-iam"; ORCH_REASON="HTTP 401/403 while Ready (IAM streak $ORCH_IAM_STREAK); granting allUsers run.invoker once"
+    else
+      ORCH_REASON="HTTP 401/403 while Ready (IAM streak $ORCH_IAM_STREAK)"
+    fi
+    return
+  fi
+  if [[ "$ready" == "yes" ]]; then
+    if [[ "$lcode" == "200" && "$lverdict" == "empty" ]]; then
+      ORCH_EMPTY_STREAK=$((ORCH_EMPTY_STREAK + 1)); ORCH_REASON="list-apps=[] while Ready (empty streak $ORCH_EMPTY_STREAK)"
+    elif [[ "$lcode" == "404" && "$ccode" == "404" ]]; then
+      ORCH_EMPTY_STREAK=$((ORCH_EMPTY_STREAK + 1)); ORCH_REASON="list-apps and card both 404 while Ready (empty streak $ORCH_EMPTY_STREAK)"
+    elif [[ "$lverdict" == "nonempty" ]]; then
+      ORCH_EMPTY_STREAK=0
+    fi
+    if (( ORCH_EMPTY_STREAK >= 6 )); then ORCH_ACTION="die-empty"; return; fi
+    if [[ "$lverdict" == "nonempty" && "$ccode" == "404" ]]; then
+      ORCH_NOA2A_STREAK=$((ORCH_NOA2A_STREAK + 1)); ORCH_REASON="apps loaded but card 404 (no-a2a streak $ORCH_NOA2A_STREAK)"
+      if (( ORCH_NOA2A_STREAK >= 6 )); then ORCH_ACTION="die-noa2a"; return; fi
+    elif [[ "$ccode" == "200" ]]; then
+      ORCH_NOA2A_STREAK=0
+    fi
+  fi
+  [[ -n "$ORCH_REASON" ]] || ORCH_REASON="waiting (Ready=$ready list=$lcode/$lverdict card=$ccode/$cverdict)"
+}
+
+# Hash of the deployable sources under a directory (per-file sha256
+# listing, __pycache__/*.pyc excluded). Resume compares this against
+# the hash recorded at deploy time so a patched source always
+# redeploys instead of being masked by a Ready stale image.
+src_hash() { # src_hash DIR
+  local dir="$1" listing=""
+  listing="$(cd "$dir" 2>/dev/null && find . -type f ! -path '*/__pycache__/*' ! -name '*.pyc' -print0 | sort -z | xargs -0 sha256sum 2>/dev/null || true)"
+  printf '%s' "$listing" | sha256sum | cut -d' ' -f1
 }
 
 # Parse a Cloud Run service JSON (v1 gcloud shape or v2 REST shape) from
@@ -249,6 +379,14 @@ verify_invoker() { # allUsers run.invoker read-back; grant with --condition=None
   die "$svc does not allow unauthenticated invocations after grant attempts; the lab agents and frontend call it without identity tokens."
 }
 
+grant_invoker_once() { # best-effort corrective grant during a poll; verify_invoker stays authoritative
+  local svc="$1" out=""
+  echo "Corrective action: granting allUsers roles/run.invoker on $svc (poll saw 401/403 while Ready)."
+  out="$(gcloud run services add-iam-policy-binding "$svc" --project "$PROJECT_ID" --region "$REGION" --member=allUsers --role=roles/run.invoker --condition=None 2>&1)" || \
+    out="$(gcloud run services add-iam-policy-binding "$svc" --project "$PROJECT_ID" --region "$REGION" --member=allUsers --role=roles/run.invoker 2>&1 || true)"
+  printf '%s\n' "$out" | tail -3
+}
+
 diagnostics() { # diagnostics SERVICE URL LAST_CODE BODY_FILE
   local svc="$1" url="$2" code="$3" body="$4"
   echo "--- diagnostics for $svc ---"
@@ -265,10 +403,65 @@ diagnostics() { # diagnostics SERVICE URL LAST_CODE BODY_FILE
   echo "--- end diagnostics ---"
 }
 
-wait_service() { # wait_service SERVICE ROUTE_PATH TIMEOUT
-  local svc="$1" path="$2" timeout="$3" waited=0 empty_streak=0
+wait_agent_service() { # wait_agent_service SERVICE TIMEOUT - dual-route poll: /list-apps nonempty AND agent card ok
+  local svc="$1" timeout="$2" waited=0 url_empty=0
+  local lbody cbody; lbody="$(mktemp)"; cbody="$(mktemp)"
+  local lcode="000" ccode="000" lverdict="n/a" cverdict="n/a"
+  local card_path="${CARD_PATH:-/a2a/agent/.well-known/agent-card.json}"
+  orch_reset
+  while (( waited < timeout )); do
+    fetch_svc "$svc" || true
+    if [[ "$SVC_READY" == "failed" ]]; then
+      diagnostics "$svc" "$SVC_URL" "$ccode" "$cbody"; rm -f "$lbody" "$cbody"
+      die "$svc reached a terminal failed state ($SVC_DETAIL). See diagnostics above; fix the cause and re-run (resume-safe)."
+    fi
+    if [[ -n "$SVC_URL" ]]; then
+      url_empty=0
+      lcode="$(curl -s -o "$lbody" -w '%{http_code}' --max-time 10 "${SVC_URL}/list-apps")" || lcode="000"
+      lcode="$(normalize_http_code "$lcode")"
+      if [[ "$lcode" == "200" ]]; then lverdict="$(parse_list_apps "$lbody")"; else lverdict="n/a"; fi
+      ccode="$(curl -s -o "$cbody" -w '%{http_code}' --max-time 10 "${SVC_URL}${card_path}")" || ccode="000"
+      ccode="$(normalize_http_code "$ccode")"
+      if [[ "$ccode" == "200" ]]; then cverdict="$(validate_card "$cbody" remote)"; else cverdict="n/a"; fi
+      orch_observe "$SVC_READY" "$lcode" "$lverdict" "$ccode" "$cverdict"
+      echo "poll $svc: Ready=$SVC_READY list-apps=$lcode/$lverdict card=$ccode/$cverdict -> $ORCH_ACTION ($ORCH_REASON) (${waited}s/${timeout}s)"
+      case "$ORCH_ACTION" in
+        pass)
+          rm -f "$lbody" "$cbody"; echo "Ready: $svc at $SVC_URL (list-apps nonempty, agent card ok)"; return 0 ;;
+        grant-iam)
+          grant_invoker_once "$svc"; orch_mark_iam_granted ;;
+        die-card)
+          diagnostics "$svc" "$SVC_URL" "$ccode" "$cbody"; rm -f "$lbody" "$cbody"
+          die "$svc serves an agent card with verdict '$cverdict' - remote agents cannot call it. See the card detail and diagnostics above; fix the agent card URL configuration and re-run." ;;
+        die-empty)
+          echo "list-apps body: $(head -c 200 "$lbody")"
+          diagnostics "$svc" "$SVC_URL" "$lcode" "$lbody"; rm -f "$lbody" "$cbody"
+          die "$svc is Ready but ADK loaded zero apps (/list-apps stayed empty for ~60s). Entrypoint class: the container CMD likely starts adk_app.py with agents_dir '.' (no app subdir) or via run.sh without --a2a - the starter orchestrator defect fix7 patches in agents/*/Dockerfile before deploy. Check the Dockerfile CMD printed in the pre-deploy step and the last log lines above; if this is a resume run against an image built before the patch, the source-hash resume should have redeployed - delete $WORKDIR/.gsp541-deploy-hashes/$svc.sha256 to force a redeploy, then re-run." ;;
+        die-noa2a)
+          diagnostics "$svc" "$SVC_URL" "$ccode" "$cbody"; rm -f "$lbody" "$cbody"
+          die "$svc loaded its apps (/list-apps nonempty) but the A2A card route stayed 404 for ~60s while Ready: the ADK server was started without --a2a. Check the Dockerfile CMD printed in the pre-deploy step (fix7 patches it to the specialist pattern) and the log lines above, then re-run." ;;
+        die-terminal)
+          diagnostics "$svc" "$SVC_URL" "$ccode" "$cbody"; rm -f "$lbody" "$cbody"
+          die "$svc reached a terminal failed state ($SVC_DETAIL). See diagnostics above; fix the cause and re-run (resume-safe)." ;;
+      esac
+    else
+      url_empty=$((url_empty + 1))
+      echo "poll $svc: no URL yet (empty streak $url_empty, ${waited}s/${timeout}s)"
+      if (( url_empty >= 6 )); then
+        diagnostics "$svc" "" "$ccode" "$cbody"; rm -f "$lbody" "$cbody"
+        die "$svc has no service URL after 6 consecutive describe attempts. See diagnostics above (describe stderr was printed when it changed)."
+      fi
+    fi
+    sleep 10; waited=$((waited + 10))
+  done
+  diagnostics "$svc" "$SVC_URL" "$ccode" "$cbody"; rm -f "$lbody" "$cbody"
+  die "$svc did not become ready within ${timeout}s (last list-apps $lcode/$lverdict, card $ccode/$cverdict, Ready=$SVC_READY). See diagnostics above; fix the cause and re-run (resume-safe)."
+}
+
+wait_frontend_service() { # wait_frontend_service SERVICE TIMEOUT - the lab opens GET / in a browser; require a real 200
+  local svc="$1" timeout="$2" waited=0 url_empty=0 iam_streak=0 iam_granted=0
   local body; body="$(mktemp)"
-  local code="000" verdict="fail" card="n/a"
+  local code="000" verdict="wait"
   while (( waited < timeout )); do
     fetch_svc "$svc" || true
     if [[ "$SVC_READY" == "failed" ]]; then
@@ -276,31 +469,22 @@ wait_service() { # wait_service SERVICE ROUTE_PATH TIMEOUT
       die "$svc reached a terminal failed state ($SVC_DETAIL). See diagnostics above; fix the cause and re-run (resume-safe)."
     fi
     if [[ -n "$SVC_URL" ]]; then
-      empty_streak=0
-      code="$(curl -s -o "$body" -w '%{http_code}' --max-time 10 "${SVC_URL}${path}")" || code="000"
+      url_empty=0
+      code="$(curl -s -o "$body" -w '%{http_code}' --max-time 10 "${SVC_URL}/")" || code="000"
       code="$(normalize_http_code "$code")"
-      verdict="$(classify_response "$code" "$SVC_READY")"
-      card="n/a"
-      if [[ "$path" == *agent-card.json ]]; then
-        if [[ "$code" == "404" ]]; then
-          # The card path is lab-stated and real; a 404 here means the A2A
-          # mount is missing, so Ready alone must not pass this route.
-          verdict="fail"; card="http-404"
-        elif [[ "$verdict" == "pass" && "$code" == "200" ]]; then
-          card="$(validate_card "$body" remote)"
-          if [[ "$card" == "localhost" || "$card" == "missing-fields" ]]; then
-            diagnostics "$svc" "$SVC_URL" "$code" "$body"; rm -f "$body"
-            die "$svc serves an agent card with verdict '$card' - remote agents cannot call it. See the card detail and diagnostics above; fix the agent card URL configuration and re-run."
-          fi
-          [[ "$card" == "ok" ]] || verdict="fail"
+      verdict="$(classify_frontend "$code")"
+      echo "poll $svc /: HTTP $code, Ready=$SVC_READY -> $verdict (${waited}s/${timeout}s)"
+      if [[ "$verdict" == "pass" ]]; then rm -f "$body"; echo "Ready: $svc at $SVC_URL"; return 0; fi
+      if [[ "$verdict" == "iam" && "$SVC_READY" == "yes" ]]; then
+        iam_streak=$((iam_streak + 1))
+        if (( iam_streak >= 3 )) && [[ $iam_granted -eq 0 ]]; then
+          grant_invoker_once "$svc"; iam_granted=1; iam_streak=0
         fi
       fi
-      echo "poll $svc ${path}: HTTP $code, Ready=$SVC_READY, card=$card -> $verdict (${waited}s/${timeout}s)"
-      if [[ "$verdict" == "pass" ]]; then rm -f "$body"; echo "Ready: $svc at $SVC_URL"; return 0; fi
     else
-      empty_streak=$((empty_streak + 1))
-      echo "poll $svc: no URL yet (empty streak $empty_streak, ${waited}s/${timeout}s)"
-      if (( empty_streak >= 6 )); then
+      url_empty=$((url_empty + 1))
+      echo "poll $svc: no URL yet (empty streak $url_empty, ${waited}s/${timeout}s)"
+      if (( url_empty >= 6 )); then
         diagnostics "$svc" "" "$code" "$body"; rm -f "$body"
         die "$svc has no service URL after 6 consecutive describe attempts. See diagnostics above (describe stderr was printed when it changed)."
       fi
@@ -308,20 +492,29 @@ wait_service() { # wait_service SERVICE ROUTE_PATH TIMEOUT
     sleep 10; waited=$((waited + 10))
   done
   diagnostics "$svc" "$SVC_URL" "$code" "$body"; rm -f "$body"
-  die "$svc did not become ready within ${timeout}s (last HTTP $code, Ready=$SVC_READY). See diagnostics above; fix the cause and re-run (resume-safe)."
+  die "$svc frontend did not return HTTP 200 on GET / within ${timeout}s (last HTTP $code, Ready=$SVC_READY). The lab test opens this URL in a browser, so a non-200 root route means the frontend is not serving its app. See diagnostics above; fix the cause and re-run (resume-safe)."
 }
 
-deploy_service() { # deploy_service SERVICE SOURCE_DIR ENV_VARS_CSV ROUTE_PATH
-  local svc="$1" src="$2" envs="$3" path="$4"
+deploy_service() { # deploy_service SERVICE SOURCE_DIR ENV_VARS_CSV MODE(agent|frontend)
+  local svc="$1" src="$2" envs="$3" mode="${4:-agent}"
+  local hash_dir="$WORKDIR/.gsp541-deploy-hashes" hash_file cur_hash recorded_hash=""
+  mkdir -p "$hash_dir"
+  hash_file="$hash_dir/$svc.sha256"
+  cur_hash="$(src_hash "$src")"
+  [[ -f "$hash_file" ]] && recorded_hash="$(cat "$hash_file")"
   if svc_exists "$svc"; then
     fetch_svc "$svc" || true
     if [[ "$SVC_READY" == "yes" ]] && verify_envs "$svc" "$envs"; then
-      echo "Resume: $svc already deployed, Ready, env config matches - skipping deploy."
-      wait_service "$svc" "$path" 120
-      verify_invoker "$svc"
-      return 0
+      if [[ -n "$recorded_hash" && "$recorded_hash" == "$cur_hash" ]]; then
+        echo "Resume: $svc already deployed, Ready, env config and source hash match - skipping deploy."
+        if [[ "$mode" == "frontend" ]]; then wait_frontend_service "$svc" 120; else wait_agent_service "$svc" 120; fi
+        verify_invoker "$svc"
+        return 0
+      fi
+      echo "Resume: $svc is Ready with matching env config but the source hash differs (recorded '${recorded_hash:-none}', current '$cur_hash') - redeploying so the running image matches the local sources."
+    else
+      echo "Resume: $svc exists but is not Ready with matching env config (Ready=$SVC_READY) - redeploying."
     fi
-    echo "Resume: $svc exists but is not Ready with matching env config (Ready=$SVC_READY) - redeploying."
   fi
   echo "Deploying $svc from $src ..."
   if ! gcloud run deploy "$svc" \
@@ -334,9 +527,11 @@ deploy_service() { # deploy_service SERVICE SOURCE_DIR ENV_VARS_CSV ROUTE_PATH
     --quiet; then
     die "gcloud run deploy failed for $svc (output above). Fix the cause and re-run (resume-safe)."
   fi
-  wait_service "$svc" "$path" 600
+  if [[ "$mode" == "frontend" ]]; then wait_frontend_service "$svc" 600; else wait_agent_service "$svc" 600; fi
   verify_envs "$svc" "$envs" || die "Post-deploy env read-back mismatch on $svc (drift lines above)."
   verify_invoker "$svc"
+  printf '%s' "$cur_hash" >"$hash_file"
+  echo "Recorded source hash for $svc: $cur_hash"
 }
 
 poll_local() { # poll_local URL LABEL TIMEOUT [PID]
@@ -420,6 +615,62 @@ if [[ "${1:-}" == "--self-test" ]]; then
   printf 'not json' >"$cf"
   [[ "$(validate_card "$cf" remote 2>/dev/null)" == "bad-json" ]] && echo "PASS: card bad-json" || { echo "FAIL: card bad-json"; fail=1; }
   rm -f "$cf"
+  # --- fix7: /list-apps parsing ---
+  lf="$(mktemp)"
+  la() { # la body expected label
+    printf '%s' "$1" >"$lf"
+    local got; got="$(parse_list_apps "$lf" 2>/dev/null)"
+    if [[ "$got" == "$2" ]]; then echo "PASS: $3 (-> $got)"; else echo "FAIL: $3 (-> $got, expected $2)"; fail=1; fi
+  }
+  la '[]' empty "list-apps [] is empty"
+  la '["agent"]' nonempty "list-apps [agent] is nonempty"
+  la ' ["a", "b"] ' nonempty "list-apps two apps nonempty"
+  la '{"apps": []}' empty "list-apps dict wrapper empty"
+  la '{"apps": ["agent"]}' nonempty "list-apps dict wrapper nonempty"
+  la 'not json' unparseable "list-apps garbage unparseable"
+  la '' unparseable "list-apps empty body unparseable"
+  la '{"detail": "x"}' unparseable "list-apps dict without app list unparseable"
+  rm -f "$lf"
+  # --- fix7: frontend root-route classification ---
+  fe() { # fe code expected
+    local got; got="$(classify_frontend "$1")"
+    if [[ "$got" == "$2" ]]; then echo "PASS: frontend $1 -> $got"; else echo "FAIL: frontend $1 -> $got, expected $2"; fail=1; fi
+  }
+  fe 200 pass; fe 404 wait; fe 403 iam; fe 401 iam; fe 500 wait; fe 000 wait
+  # --- fix7: agent dual-route poll decisions (streak logic) ---
+  orch_reset; orch_observe yes 200 nonempty 200 ok
+  [[ "$ORCH_ACTION" == "pass" ]] && echo "PASS: poll nonempty+card ok passes" || { echo "FAIL: poll pass ($ORCH_ACTION)"; fail=1; }
+  orch_reset
+  for i in 1 2 3 4 5; do orch_observe yes 200 empty 404 n/a; done
+  [[ "$ORCH_ACTION" == "wait" && $ORCH_EMPTY_STREAK -eq 5 ]] && echo "PASS: poll [] streak 5 still waits" || { echo "FAIL: poll [] streak 5 ($ORCH_ACTION/$ORCH_EMPTY_STREAK)"; fail=1; }
+  orch_observe yes 200 empty 404 n/a
+  [[ "$ORCH_ACTION" == "die-empty" ]] && echo "PASS: poll [] streak 6 fail-fast die-empty" || { echo "FAIL: poll [] streak 6 ($ORCH_ACTION)"; fail=1; }
+  orch_reset; orch_observe no 200 empty 404 n/a
+  [[ "$ORCH_ACTION" == "wait" && $ORCH_EMPTY_STREAK -eq 0 ]] && echo "PASS: poll [] before Ready does not streak" || { echo "FAIL: poll pre-Ready [] ($ORCH_ACTION/$ORCH_EMPTY_STREAK)"; fail=1; }
+  orch_reset
+  for i in 1 2 3 4 5 6; do orch_observe yes 200 nonempty 404 n/a; done
+  [[ "$ORCH_ACTION" == "die-noa2a" ]] && echo "PASS: poll card 404 streak 6 die-noa2a" || { echo "FAIL: poll noa2a ($ORCH_ACTION)"; fail=1; }
+  orch_reset; orch_observe yes 403 n/a 403 n/a; orch_observe yes 403 n/a 403 n/a
+  [[ "$ORCH_ACTION" == "wait" ]] && echo "PASS: poll 403 streak 2 waits" || { echo "FAIL: poll 403 streak 2 ($ORCH_ACTION)"; fail=1; }
+  orch_observe yes 403 n/a 403 n/a
+  [[ "$ORCH_ACTION" == "grant-iam" ]] && echo "PASS: poll 403 streak 3 grant-iam" || { echo "FAIL: poll 403 streak 3 ($ORCH_ACTION)"; fail=1; }
+  orch_mark_iam_granted; orch_observe yes 403 n/a 403 n/a; orch_observe yes 403 n/a 403 n/a; orch_observe yes 403 n/a 403 n/a
+  [[ "$ORCH_ACTION" == "wait" ]] && echo "PASS: poll 403 after grant waits (no second grant)" || { echo "FAIL: poll 403 post-grant ($ORCH_ACTION)"; fail=1; }
+  orch_reset; orch_observe yes 200 nonempty 200 localhost
+  [[ "$ORCH_ACTION" == "die-card" ]] && echo "PASS: poll localhost card die-card" || { echo "FAIL: poll localhost card ($ORCH_ACTION)"; fail=1; }
+  orch_reset; orch_observe failed 000 n/a 000 n/a
+  [[ "$ORCH_ACTION" == "die-terminal" ]] && echo "PASS: poll terminal failed die-terminal" || { echo "FAIL: poll terminal ($ORCH_ACTION)"; fail=1; }
+  orch_reset; orch_observe yes 200 empty 404 n/a; orch_observe yes 200 nonempty 200 ok
+  [[ "$ORCH_ACTION" == "pass" && $ORCH_EMPTY_STREAK -eq 0 ]] && echo "PASS: poll recovery resets empty streak and passes" || { echo "FAIL: poll recovery ($ORCH_ACTION/$ORCH_EMPTY_STREAK)"; fail=1; }
+  # --- fix7: source hash ---
+  hd="$(mktemp -d)"; mkdir -p "$hd/sub"; printf 'a' >"$hd/sub/f.txt"
+  h1="$(src_hash "$hd")"; h2="$(src_hash "$hd")"
+  [[ -n "$h1" && "$h1" == "$h2" ]] && echo "PASS: src_hash stable" || { echo "FAIL: src_hash stable ($h1/$h2)"; fail=1; }
+  printf 'b' >"$hd/sub/f.txt"; h3="$(src_hash "$hd")"
+  [[ "$h3" != "$h1" ]] && echo "PASS: src_hash changes with content" || { echo "FAIL: src_hash content change"; fail=1; }
+  mkdir -p "$hd/__pycache__"; printf 'x' >"$hd/__pycache__/m.pyc"; h4="$(src_hash "$hd")"
+  [[ "$h4" == "$h3" ]] && echo "PASS: src_hash excludes __pycache__" || { echo "FAIL: src_hash pycache exclusion"; fail=1; }
+  rm -rf "$hd"
   [[ $fail -eq 0 ]] && echo "SELF-TEST OK ($MARKER)" || { echo "SELF-TEST FAILED"; exit 1; }
   exit 0
 fi
@@ -578,6 +829,73 @@ def sub_required(p, text, pattern, repl, label, count=1, flags=0):
         fail(f"{label}: pattern not found in {p}: {pattern}", p, text)
     print(f"patched {p}: {label} ({n} replacement)")
     return new
+
+# --- Dockerfile helpers (fix7) -------------------------------------------
+def df_instructions(text):
+    # [(kind, start_idx, end_idx, joined_text)] for CMD/ENTRYPOINT,
+    # joining backslash continuations. Indices are 0-based line numbers.
+    lines = text.splitlines()
+    out = []; i = 0
+    while i < len(lines):
+        m = re.match(r"\s*(CMD|ENTRYPOINT)\b(.*)", lines[i], re.I)
+        if m:
+            j = i; parts = [lines[i]]
+            while lines[j].rstrip().endswith("\\") and j + 1 < len(lines):
+                j += 1; parts.append(lines[j])
+            out.append((m.group(1).upper(), i, j, "\n".join(parts)))
+            i = j + 1
+        else:
+            i += 1
+    return out
+
+def df_tokens(joined):
+    import json as _json
+    body = re.sub(r"^\s*(CMD|ENTRYPOINT)\s+", "", joined, flags=re.I).strip()
+    body = body.replace("\\\n", " ")
+    if body.startswith("["):
+        try:
+            arr = _json.loads(body)
+            if isinstance(arr, list):
+                return [str(x) for x in arr]
+        except Exception:
+            pass
+    return body.split()
+
+def df_agents_dir(tokens):
+    # adk_app.py takes agents_dir as its positional argument; options
+    # may precede it (the starter run.sh puts "." last), so scan the
+    # tokens after adk_app.py, skipping flags and known flag values.
+    value_flags = {"--host", "--port", "--log_level", "--session_service_uri",
+                   "--artifact_service_uri", "--memory_service_uri",
+                   "--eval_storage_uri", "--url_prefix", "--allow_origins",
+                   "--extra_plugins"}
+    for k, tok in enumerate(tokens):
+        if tok.endswith("adk_app.py"):
+            rest = tokens[k + 1:]; idx = 0
+            while idx < len(rest):
+                t = rest[idx]
+                if t in value_flags:
+                    idx += 2; continue
+                if t.startswith("--"):
+                    idx += 1; continue
+                return t
+            return None
+    return None
+
+def df_classify(joined):
+    # good: adk_app.py with a real agents_dir (not ".") and --a2a, no
+    # run.sh indirection. bad-anchor: run.sh or an adk_app.py call that
+    # misses the pattern. unknown: anything else (refuse to guess).
+    tokens = df_tokens(joined)
+    has_adk = any(t.endswith("adk_app.py") for t in tokens)
+    has_a2a = "--a2a" in tokens
+    adir = df_agents_dir(tokens)
+    uses_runsh = any("run.sh" in t for t in tokens)
+    if has_adk and has_a2a and adir not in (None, ".", "./") and not uses_runsh:
+        return "good", adir
+    if uses_runsh or has_adk:
+        return "bad-anchor", adir
+    return "unknown", adir
 
 mode = sys.argv[1]
 
@@ -812,11 +1130,140 @@ elif mode == "run-local":
     else:
         print(f"already patched: {p}")
 
+elif mode == "agent-dockerfile":
+    # Patch an agent Dockerfile CMD to the specialist ADK entrypoint
+    # pattern (fix7). Args: TARGET_DOCKERFILE CANDIDATE_DOCKERFILE...
+    # The replacement is derived from the first candidate whose CMD
+    # already classifies good (researcher first), else the known
+    # specialist fallback line. Prints a unified diff on change and a
+    # DOCKERFILE-RESULT token; fails loud on unknown variants.
+    import difflib
+    target = Path(sys.argv[2]); candidates = [Path(a) for a in sys.argv[3:]]
+    FALLBACK_CMD = "CMD mkdir -p /tmp/agent && python3 adk_app.py /tmp --host 0.0.0.0 --trace_to_cloud --a2a"
+    if not target.exists():
+        print(f"PATCH-FAIL: {target} does not exist; cannot verify the agent entrypoint.")
+        d = target.parent
+        if d.exists():
+            print(f"--- listing of {d} ---")
+            print("\n".join(sorted(p.name for p in d.iterdir())))
+        sys.exit(1)
+    text = target.read_text()
+    insts = df_instructions(text)
+    entrypoints = [x for x in insts if x[0] == "ENTRYPOINT"]
+    if entrypoints:
+        print(f"PATCH-FAIL: {target} has an ENTRYPOINT; CMD alone no longer decides the entrypoint, refusing to guess.")
+        for kind, a, b, joined in insts:
+            print(f"{kind} (lines {a + 1}-{b + 1}): {joined}")
+        sys.exit(1)
+    cmds = [x for x in insts if x[0] == "CMD"]
+    if not cmds:
+        print(f"PATCH-FAIL: no CMD instruction in {target}; entrypoint variant unknown, refusing to guess.")
+        print(f"--- {target} ---"); print(text)
+        sys.exit(1)
+    kind, a, b, joined = cmds[-1]
+    verdict, adir = df_classify(joined)
+    print(f"dockerfile {target}: effective CMD (lines {a + 1}-{b + 1}): {joined}")
+    if verdict == "good":
+        print(f"already patched: {target} (CMD runs adk_app.py with agents_dir={adir} and --a2a)")
+        print("DOCKERFILE-RESULT unchanged"); sys.exit(0)
+    if verdict == "unknown":
+        print(f"PATCH-FAIL: CMD in {target} matches neither the specialist ADK pattern nor a known bad anchor (run.sh / adk_app.py); refusing to guess.")
+        for k2, a2, b2, j2 in insts:
+            print(f"{k2} (lines {a2 + 1}-{b2 + 1}): {j2}")
+        sys.exit(1)
+    replacement = None; source = ""
+    for cand in candidates:
+        if cand == target or not cand.exists():
+            continue
+        cinsts = [x for x in df_instructions(cand.read_text()) if x[0] == "CMD"]
+        if not cinsts:
+            continue
+        cjoined = cinsts[-1][3]
+        cverdict, _ = df_classify(cjoined)
+        if cverdict == "good":
+            replacement = cjoined; source = f"derived from {cand}"
+            break
+    if replacement is None:
+        replacement = FALLBACK_CMD; source = "known specialist fallback (no good candidate CMD found)"
+    nverdict, nadir = df_classify(replacement)
+    if nverdict != "good":
+        print(f"PATCH-FAIL: derived replacement does not classify as good ({nverdict}): {replacement}")
+        sys.exit(1)
+    lines = text.splitlines()
+    new_lines = lines[:a] + replacement.splitlines() + lines[b + 1:]
+    new_text = "\n".join(new_lines) + ("\n" if text.endswith("\n") else "")
+    # Read-back validation: the written CMD must classify good.
+    target.write_text(new_text)
+    rverdict, radir = df_classify([x for x in df_instructions(target.read_text()) if x[0] == "CMD"][-1][3])
+    if rverdict != "good":
+        print(f"PATCH-FAIL: post-patch read-back of {target} classifies {rverdict}, not good; not reporting patched.")
+        sys.exit(1)
+    print(f"patched {target}: CMD -> specialist entrypoint ({source}, agents_dir={radir})")
+    print("--- diff ---")
+    for dl in difflib.unified_diff(text.splitlines(), new_text.splitlines(), fromfile=f"{target} (before)", tofile=f"{target} (after)", lineterm=""):
+        print(dl)
+    print("DOCKERFILE-RESULT changed")
+
+elif mode == "frontend-dockerfile":
+    # Structural check of the course-creator Dockerfile (fix7): print
+    # the entrypoint, require exec-form JSON to parse and any
+    # referenced ./script to exist. No patching: the frontend
+    # entrypoint shape is not guessed at.
+    import json as _json
+    df = Path(sys.argv[2]); appdir = Path(sys.argv[3])
+    if not df.exists():
+        print(f"frontend dockerfile: {df} not found - gcloud run deploy --source will use buildpacks; the GET / readiness poll remains the arbiter.")
+        print("FRONTEND-DOCKERFILE-RESULT warn"); sys.exit(0)
+    text = df.read_text()
+    insts = df_instructions(text)
+    if not insts:
+        print(f"PATCH-FAIL: no CMD/ENTRYPOINT in {df}; cannot verify the frontend entrypoint.")
+        print(text); sys.exit(1)
+    for kind, a, b, joined in insts:
+        print(f"frontend {kind} (lines {a + 1}-{b + 1}): {joined}")
+    kind, a, b, joined = insts[-1]
+    body = re.sub(r"^\s*(CMD|ENTRYPOINT)\s+", "", joined, flags=re.I).strip().replace("\\\n", " ")
+    tokens = body.split()
+    if body.startswith("["):
+        try:
+            arr = _json.loads(body); tokens = [str(x) for x in arr]
+        except Exception as e:
+            print(f"PATCH-FAIL: exec-form {kind} in {df} is not valid JSON: {e}"); sys.exit(1)
+    for tok in tokens:
+        if tok.endswith(".sh"):
+            rel = tok[2:] if tok.startswith("./") else tok
+            if not (appdir / rel).exists():
+                print(f"PATCH-FAIL: frontend entrypoint references {tok} but {appdir / rel} does not exist.")
+                print("--- app listing ---")
+                print("\n".join(sorted(p.name for p in appdir.iterdir())) if appdir.exists() else "(app dir missing)")
+                sys.exit(1)
+    print("FRONTEND-DOCKERFILE-RESULT ok")
+
 else:
     print(f"PATCH-FAIL: unknown mode {mode}"); sys.exit(1)
 PYEOF
 }
 
+
+# Dockerfile entrypoint wrappers (fix7). Output is captured first and
+# printed whole; the result token is grepped from the captured text,
+# never from a live pipe (SIGPIPE + pipefail lesson).
+patch_agent_dockerfile() { # patch_agent_dockerfile AGENT_DIR LABEL
+  local dir="$1" label="$2" out rc=0
+  out="$(patch_py agent-dockerfile "$dir/Dockerfile" agents/researcher/Dockerfile agents/judge/Dockerfile agents/content_builder/Dockerfile agents/orchestrator/Dockerfile)" || rc=$?
+  printf '%s\n' "$out"
+  if [[ $rc -ne 0 ]]; then
+    die "Dockerfile entrypoint check failed for $label ($dir/Dockerfile). See PATCH-FAIL output above; fix the Dockerfile manually or report the starter variant, then re-run."
+  fi
+  grep -q "DOCKERFILE-RESULT" <<<"$out" || die "Dockerfile patcher for $label returned no result token; refusing to continue on an unverified entrypoint."
+}
+
+inspect_frontend_dockerfile() {
+  local out rc=0
+  out="$(patch_py frontend-dockerfile app/Dockerfile app)" || rc=$?
+  printf '%s\n' "$out"
+  [[ $rc -eq 0 ]] || die "Frontend Dockerfile check failed (see PATCH-FAIL above). Fix app/Dockerfile or report the starter variant, then re-run."
+}
 
 # ---------------------------------------------------------------------------
 # Task 1: researcher agent (skill rules + researcher_toolset)
@@ -908,6 +1355,8 @@ else
   poll_local "http://localhost:8003/a2a/agent/.well-known/agent-card.json" "Content Builder agent card (8003)" 120 "$LOCAL_PID" || local_ok=0
   poll_local "http://localhost:8001/a2a/agent/.well-known/agent-card.json" "Researcher agent card (8001)" 120 "$LOCAL_PID" || \
     echo "NOTE: Researcher card on 8001 did not return 200 with a valid card; the lab only pins the 8002/8003 card URLs, so this alone is not fatal - check $LOCAL_LOG."
+  poll_local "http://localhost:8004/a2a/agent/.well-known/agent-card.json" "Orchestrator agent card (8004)" 120 "$LOCAL_PID" || \
+    echo "NOTE: Orchestrator card on 8004 did not return 200 with a valid card; advisory only (the frontend poll on 8080 is the gating check) - check $LOCAL_LOG."
   poll_local "http://localhost:8080/" "Local frontend (8080)" 180 "$LOCAL_PID" || local_ok=0
   if [[ $local_ok -ne 1 ]]; then
     echo "--- last 40 lines of $LOCAL_LOG ---"; tail -40 "$LOCAL_LOG" || true
@@ -931,18 +1380,30 @@ fi
 
 # ---------------------------------------------------------------------------
 # Task 6: deploy 5 Cloud Run services (resume-safe per service)
-# Readiness: Ready condition + poll the real A2A agent-card route for the
-# four agents and GET / for the frontend (the lab opens the frontend URL
-# in a browser). 401/403 = IAM block; app 404 + Ready = serving.
+# Pre-deploy (fix7): patch every agent Dockerfile CMD to the specialist
+# ADK entrypoint pattern and structurally check the frontend
+# Dockerfile. Readiness: agents must pass BOTH /list-apps (non-empty)
+# and the A2A agent-card route, failing fast (~60s) on the Ready+[]
+# entrypoint signature; the frontend must return a real 200 on GET /
+# (the lab opens that URL in a browser). 401/403 = IAM block, with one
+# corrective invoker grant mid-poll. Resume skips a service only when
+# Ready + env + recorded source hash all match.
 # ---------------------------------------------------------------------------
 log "Task 6: Deploy the microservices to Cloud Run"
+
+log "Task 6 pre-deploy: agent Dockerfile entrypoint check (fix7)"
+patch_agent_dockerfile agents/researcher researcher
+patch_agent_dockerfile agents/judge judge
+patch_agent_dockerfile agents/content_builder content-builder
+patch_agent_dockerfile agents/orchestrator orchestrator
+inspect_frontend_dockerfile
 
 BASE_ENVS="GOOGLE_CLOUD_PROJECT=$PROJECT_ID,GOOGLE_CLOUD_LOCATION=$GOOGLE_CLOUD_LOCATION,GOOGLE_GENAI_USE_VERTEXAI=true,MODEL=$MODEL"
 CARD_PATH="/a2a/agent/.well-known/agent-card.json"
 
-deploy_service researcher      agents/researcher/      "$BASE_ENVS" "$CARD_PATH"
-deploy_service judge           agents/judge/           "$BASE_ENVS" "$CARD_PATH"
-deploy_service content-builder agents/content_builder/ "$BASE_ENVS" "$CARD_PATH"
+deploy_service researcher      agents/researcher/      "$BASE_ENVS" agent
+deploy_service judge           agents/judge/           "$BASE_ENVS" agent
+deploy_service content-builder agents/content_builder/ "$BASE_ENVS" agent
 
 fetch_svc researcher || true; RESEARCHER_URL="$SVC_URL"
 fetch_svc judge || true; JUDGE_URL="$SVC_URL"
@@ -953,7 +1414,7 @@ echo "Content Builder URL: $CONTENT_BUILDER_URL"
 [[ -n "$RESEARCHER_URL" && -n "$JUDGE_URL" && -n "$CONTENT_BUILDER_URL" ]] || die "Could not capture specialist service URLs."
 
 ORCH_ENVS="RESEARCHER_AGENT_CARD_URL=$RESEARCHER_URL$CARD_PATH,JUDGE_AGENT_CARD_URL=$JUDGE_URL$CARD_PATH,CONTENT_BUILDER_AGENT_CARD_URL=$CONTENT_BUILDER_URL$CARD_PATH,$BASE_ENVS"
-deploy_service orchestrator agents/orchestrator/ "$ORCH_ENVS" "$CARD_PATH"
+deploy_service orchestrator agents/orchestrator/ "$ORCH_ENVS" agent
 
 fetch_svc orchestrator || true; ORCHESTRATOR_URL="$SVC_URL"
 echo "Orchestrator URL: $ORCHESTRATOR_URL"
@@ -961,7 +1422,7 @@ echo "Orchestrator URL: $ORCHESTRATOR_URL"
 
 echo "Frontend wiring read-back (env name the deploy step sets):"
 grep -rn "AGENT_SERVER_URL" app || echo "WARNING: AGENT_SERVER_URL is not referenced under app/ - check how the starter frontend locates the orchestrator before relying on the deploy."
-deploy_service course-creator app "AGENT_SERVER_URL=$ORCHESTRATOR_URL,GOOGLE_CLOUD_PROJECT=$PROJECT_ID" "/"
+deploy_service course-creator app "AGENT_SERVER_URL=$ORCHESTRATOR_URL,GOOGLE_CLOUD_PROJECT=$PROJECT_ID" frontend
 
 fetch_svc course-creator || true; FRONTEND_URL="$SVC_URL"
 [[ -n "$FRONTEND_URL" ]] || die "Could not capture the course-creator frontend URL."
