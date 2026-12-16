@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # GSP541 - Use Agent Skills with Multi-Agent Systems: Challenge Lab
-# fix5-2026-12-16
+# fix6-2026-12-16
 #
 # Current lab version (manual last updated 2026-12-08, lab last tested
 # 2026-12-04; focuses/164314, course 1842). Single GEAR challenge lab,
@@ -23,7 +23,7 @@
 set -Eeuo pipefail
 trap 'echo "ERROR at line $LINENO: $BASH_COMMAND (exit $?)" >&2' ERR
 
-MARKER="fix5-2026-12-16"
+MARKER="fix6-2026-12-16"
 echo "GSP541 $MARKER"
 echo "Use Agent Skills with Multi-Agent Systems: Challenge Lab"
 
@@ -357,8 +357,15 @@ poll_local() { # poll_local URL LABEL TIMEOUT [PID]
       echo "poll $label: HTTP $code (${waited}s/${timeout}s)"
     fi
     if [[ -n "$pid" ]] && ! kill -0 "$pid" 2>/dev/null; then
-      echo "run_local.sh (PID $pid) exited while waiting for $label - see the local log tail printed by the caller."
-      rm -f "$body"; return 1
+      # run_local.sh may exit after spawning detached uvicorn/streamlit
+      # children; only a dead launcher with no children left is fatal.
+      if pgrep -f "uvicorn|streamlit" >/dev/null 2>&1; then
+        echo "run_local.sh (PID $pid) exited but local agent processes are still running - continuing to poll $label."
+        pid=""
+      else
+        echo "run_local.sh (PID $pid) exited while waiting for $label - see the local log tail printed by the caller."
+        rm -f "$body"; return 1
+      fi
     fi
     sleep 5; waited=$((waited + 5))
   done
@@ -576,23 +583,31 @@ mode = sys.argv[1]
 
 if mode == "researcher-skill":
     p, t = read("agents/researcher/skills/SKILL.md")
-    rules = ("Do not try to invoke any skills or tools directly. "
-             "Do not output raw function calls or JSON payloads. "
-             "Do not call any function named 'skills_search'. "
-             "Provide your research findings directly as a plain text summary.")
-    if "skills_search" in t and "plain text summary" in t:
+    # Lab Task 1 wording, verbatim (manual 2026-12-08): the checkpoint may
+    # match on this text, so it goes in exactly as the lab states it. The
+    # skills_search guard from earlier fixes stays as one extra sentence.
+    lab_rules = ("Do not try to invoke any skills or tools directly. "
+                 "Do not output raw function calls or JSON payloads. "
+                 "Always respond to the user with natural language text "
+                 "based on the information gathered.")
+    guard = "Do not call any function named 'skills_search'."
+    if "Always respond to the user with natural language text" in t:
         print(f"already patched: {p}")
     else:
-        p.write_text(t.rstrip() + "\n\n" + rules + "\n")
-        print(f"patched {p}: appended researcher skill rules")
+        addition = lab_rules if "skills_search" in t else lab_rules + " " + guard
+        p.write_text(t.rstrip() + "\n\n" + addition + "\n")
+        print(f"patched {p}: appended lab-exact researcher skill rules")
 
 elif mode == "tools-toolset":
     path, toolset = sys.argv[2], sys.argv[3]
     p, t = read(path)
-    if toolset in t and "tools=[None]" not in t.replace(" ", ""):
+    # Already-patched means the tools list itself holds the toolset. The
+    # toolset name also appears at its definition, so a bare substring
+    # check would skip a multiline tools=[None] list (fix6 hardening).
+    if re.search(rf"tools\s*=\s*\[\s*{toolset}\s*,?\s*\]", t, re.S):
         print(f"already patched: {p}")
     else:
-        t = sub_required(p, t, r"tools\s*=\s*\[\s*None\s*\]", f"tools=[{toolset}]", f"tools None -> {toolset}")
+        t = sub_required(p, t, r"tools\s*=\s*\[\s*None\s*,?\s*\]", f"tools=[{toolset}]", f"tools None -> {toolset}", flags=re.S)
         p.write_text(t)
 
 elif mode == "judge":
@@ -605,7 +620,7 @@ elif mode == "judge":
         if not re.search(rf"^\s*{field}\s*[:=]", body, re.M):
             fail(f"JudgeFeedback is missing the '{field}' field", p, t)
     print("verified: JudgeFeedback(BaseModel) declares status and feedback")
-    if "output_schema=JudgeFeedback" in t.replace(" ", ""):
+    if re.search(r"output_schema\s*=\s*JudgeFeedback", t):
         print(f"already patched: {p} (output_schema)")
     else:
         t = sub_required(p, t, r"output_schema\s*=\s*None", "output_schema=JudgeFeedback", "output_schema None -> JudgeFeedback")
@@ -622,6 +637,30 @@ elif mode == "check-format":
     m = re.search(r"def\s+(\w+)\s*\(([^)]*)\)\s*(?:->\s*[^:]+)?:", t)
     if not m:
         fail("no function definition found in check_format.py", p, t)
+    # Behavior test first: a file whose checker already returns the right
+    # dict for passing and failing samples is done, whatever its source
+    # shape (keeps reruns byte-identical instead of rewriting the file).
+    try:
+        import importlib.util, inspect
+        spec = importlib.util.spec_from_file_location("check_format_probe", p)
+        mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
+        fn = getattr(mod, m.group(1))
+        def call(sample):
+            r = fn(sample)
+            if inspect.iscoroutine(r):
+                import asyncio; r = asyncio.run(r)
+            return r
+        good = call("# Course Title\n\n## Module One\n\nBody text.\n")
+        bad = call("Plain text with no headings at all.\n")
+        if (isinstance(good, dict) and good.get("success") is True and isinstance(good.get("message"), str)
+                and isinstance(bad, dict) and bad.get("success") is False and isinstance(bad.get("message"), str)):
+            print(f"already patched: {p} (behavior test: pass sample True, fail sample False)")
+            sys.exit(0)
+        print(f"check_format behavior test not satisfied yet (good={good!r}, bad={bad!r}); patching")
+    except SystemExit:
+        raise
+    except Exception as e:
+        print(f"check_format behavior probe raised {type(e).__name__}: {e}; patching")
     # Starter already computes has_h1/has_h2 and ends in pass: keep its own
     # heading logic, only replace the TODO/pass tail with the return dict.
     if "has_h1" in t and "has_h2" in t and '"success"' not in t:
@@ -685,7 +724,9 @@ elif mode == "content-builder-skill":
     line = ("Before finalizing your output, run the `check_format` validation "
             "script tool to verify the formatting of the generated course module, "
             "and fix any issues it reports before presenting the final module.")
-    if "check_format" in t:
+    # The starter TODO may already mention check_format by name; only the
+    # appended instruction itself counts as patched.
+    if "Before finalizing your output, run the" in t:
         print(f"already patched: {p}")
     else:
         p.write_text(t.rstrip() + "\n\n" + line + "\n")
@@ -693,31 +734,57 @@ elif mode == "content-builder-skill":
 
 elif mode == "orchestrator":
     p, t = read("agents/orchestrator/agent.py")
+
+    def sub_after(text, anchor_pattern, pattern, repl, label):
+        # Replace the first `pattern` at or after the anchor match; fall
+        # back to a lone occurrence anywhere; fail with a snippet else.
+        am = re.search(anchor_pattern, text, re.S)
+        if am:
+            m2 = re.search(pattern, text[am.start():], re.S)
+            if m2:
+                s, e = am.start() + m2.start(), am.start() + m2.end()
+                print(f"patched {p}: {label} (anchored)")
+                return text[:s] + repl + text[e:]
+        hits = list(re.finditer(pattern, text, re.S))
+        if len(hits) == 1:
+            m2 = hits[0]
+            print(f"patched {p}: {label} (single occurrence)")
+            return text[:m2.start()] + repl + text[m2.end():]
+        fail(f"{label}: anchor/pattern not uniquely found in {p} ({len(hits)} pattern hits)", p, text)
+
     if 'create_save_output_callback("judge_feedback")' in t:
         print(f"already patched: {p} (judge callback)")
     else:
-        t = sub_required(p, t, r"after_agent_callback\s*=\s*None",
-                         'after_agent_callback=create_save_output_callback("judge_feedback")',
-                         "judge after_agent_callback")
-    if "EventActions(escalate=True)" in t.replace(" ", ""):
+        # Anchor to the judge RemoteA2aAgent assignment so a researcher or
+        # content-builder remote with its own None callback is untouched.
+        t = sub_after(t, r"(?m)^\s*\w*judge\w*\s*=\s*RemoteA2aAgent\s*\(",
+                      r"after_agent_callback\s*=\s*None",
+                      'after_agent_callback=create_save_output_callback("judge_feedback")',
+                      "judge after_agent_callback")
+    if re.search(r"EventActions\s*\(\s*escalate\s*=\s*True\s*\)", t):
         print(f"already patched: {p} (escalation)")
     else:
-        t = sub_required(p, t, r"actions\s*=\s*None", "actions=EventActions(escalate=True)",
-                         "EscalationChecker Event actions")
-    # Anchor each [None] replacement to its variable name so file order
-    # cannot swap the two lists.
-    if re.search(r"\[\s*researcher\s*,\s*judge\s*,\s*escalation_checker\s*\]", t):
+        t = sub_after(t, r"class\s+EscalationChecker\b",
+                      r"actions\s*=\s*None",
+                      "actions=EventActions(escalate=True)",
+                      "EscalationChecker Event actions")
+    # Anchor each sub_agents [None] to its workflow-agent constructor so
+    # variable naming (research_loop vs research_loop_agent) and list
+    # formatting (multiline, trailing comma) cannot break the patch.
+    if re.search(r"\[\s*researcher\s*,\s*judge\s*,\s*escalation_checker\s*,?\s*\]", t, re.S):
         print(f"already patched: {p} (research_loop)")
     else:
-        t = sub_required(p, t, r"(research_loop\b[^\]]*?)\[\s*None\s*\]",
-                         r"\g<1>[researcher, judge, escalation_checker]",
-                         "research_loop sub-agents", count=1, flags=re.S)
-    if re.search(r"\[\s*research_loop\s*,\s*content_builder\s*\]", t):
+        t = sub_after(t, r"LoopAgent\s*\(",
+                      r"sub_agents\s*=\s*\[\s*None\s*,?\s*\]",
+                      "sub_agents=[researcher, judge, escalation_checker]",
+                      "research_loop sub-agents")
+    if re.search(r"\[\s*research_loop\s*,\s*content_builder\s*,?\s*\]", t, re.S):
         print(f"already patched: {p} (root_agent)")
     else:
-        t = sub_required(p, t, r"(root_agent\b[^\]]*?)\[\s*None\s*\]",
-                         r"\g<1>[research_loop, content_builder]",
-                         "root_agent sub-agents", count=1, flags=re.S)
+        t = sub_after(t, r"SequentialAgent\s*\(",
+                      r"sub_agents\s*=\s*\[\s*None\s*,?\s*\]",
+                      "sub_agents=[research_loop, content_builder]",
+                      "root_agent sub-agents")
     p.write_text(t)
 
 elif mode == "run-local":
