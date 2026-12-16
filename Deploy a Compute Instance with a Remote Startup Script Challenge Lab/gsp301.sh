@@ -1,7 +1,7 @@
 #!/bin/bash
 # GSP301 - Deploy a Compute Instance with a Remote Startup Script: Challenge Lab
 # Cloud Architecture: Design, Implement, and Manage (course 640), challenge lab 1 of 6.
-# Marker: fix3-2026-12-15
+# Marker: fix4-2026-12-16
 # Tasks (skills.google/focuses/1735, Manual Last Updated November 30, 2026):
 #   1. Create a storage bucket and copy the startup script
 #   2. Create a VM instance with a remote startup script
@@ -23,7 +23,7 @@
 
 set -uo pipefail
 
-SCRIPT_MARKER="fix3-2026-12-15"
+SCRIPT_MARKER="fix4-2026-12-16"
 LAB_CODE="GSP301"
 VM_NAME="web-server-vm"
 MACHINE_TYPE="e2-small"
@@ -90,7 +90,9 @@ cli_help_has() {
   # longer flag such as --instances.
   local needle="${!#}"
   local cmd=("${@:1:$#-1}")
-  "${cmd[@]}" --help 2>/dev/null | grep -qE -- "${needle}([= ,\\]]|$)"
+  # SIGPIPE-safe (sweep 2026-12-16): capture help first; '--help | grep -q' under pipefail false-negatives.
+  local help; help="$("${cmd[@]}" --help 2>/dev/null)" || true
+  grep -qE -- "${needle}([= ,\\]]|$)" <<<"$help"
 }
 
 run_create_or_exists() {
@@ -377,7 +379,7 @@ http_code() {
 }
 
 wait_for_http() {
-  local url="$1" timeout_s="$2" interval_s="$3" waited=0 code="" diag_done=0 body=""
+  local url="$1" timeout_s="$2" interval_s="$3" waited=0 code="" diag_done=0 body="" bad_strikes=0
   while (( waited < timeout_s )); do
     code="$(http_code "${url}")"
     log "HTTP poll ${url} -> ${code} (waited ${waited}s/${timeout_s}s)"
@@ -385,6 +387,23 @@ wait_for_http() {
       body="$(curl -s --max-time 10 "${url}" 2>/dev/null | head -c 200 || true)"
       log "HTTP 200 body starts: $(printf '%s' "${body}" | head -n1)"
       return 0
+    fi
+    # Readiness classification (sweep 2026-12-16, GSP541 class): persistent
+    # 401/403 = auth/permissions block; persistent 404 = server answering but
+    # wrong docroot/route. Neither heals by polling - diagnose and stop early
+    # instead of burning the full timeout.
+    case "${code}" in
+      401|403|404) bad_strikes=$((bad_strikes + 1)) ;;
+      *) bad_strikes=0 ;;
+    esac
+    if (( bad_strikes >= 3 && waited >= 120 )); then
+      warn "HTTP ${code} persisted ${bad_strikes} polls past ${waited}s - the server is answering but not serving the expected page (401/403=auth/permissions, 404=wrong docroot/route). Stopping early; diagnostics:"
+      curl -s --max-time 10 "${url}" 2>/dev/null | head -c 300 || true; echo
+      gcloud compute instances describe "${VM_NAME}" --zone="${ZONE}" --project="${PROJECT_ID}" \
+        --format='value(status)' 2>&1 | sed 's/^/[GSP301] status: /' || true
+      gcloud compute instances get-serial-port-output "${VM_NAME}" --zone="${ZONE}" \
+        --project="${PROJECT_ID}" 2>&1 | tail -n 20 || true
+      return 1
     fi
     if (( diag_done == 0 && waited >= 180 )); then
       diag_done=1

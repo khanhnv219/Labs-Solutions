@@ -1,6 +1,6 @@
 #!/bin/bash
 # GSP323 Prepare Data for ML APIs on Google Cloud: Challenge Lab
-# VERSION: fix3-2026-12-15
+# VERSION: fix4-2026-12-16
 # Aligned with focuses/11044 (Manual Last Updated August 17, 2026): Dataflow
 # GCS_Text_to_BigQuery from gs://spls/gsp323, Managed Apache Spark SparkPageRank,
 # Speech-to-Text on task3.flac, Natural Language entities on the Odin sentence.
@@ -8,7 +8,7 @@
 # with validation; Project ID and region are auto-detected and printed.
 set -uo pipefail
 
-VERSION_MARKER="fix3-2026-12-15"
+VERSION_MARKER="fix4-2026-12-16"
 log()  { echo "[gsp323] $*"; }
 warn() { echo "[gsp323][WARN] $*" >&2; }
 die()  { echo "[gsp323][ERROR] $*" >&2; exit 1; }
@@ -158,14 +158,24 @@ sys.exit(1)
 
 ensure_api() {
   local api="$1"
-  if gcloud services list --enabled --filter="config.name:$api" --format='value(config.name)' 2>/dev/null | grep -qx "$api"; then
+  # SIGPIPE-safe (sweep 2026-12-16): capture the list first; 'list | grep -qx' under pipefail false-negatives.
+  local enabled; enabled="$(gcloud services list --enabled --filter="config.name:$api" --format='value(config.name)' 2>/dev/null)" || true
+  if grep -qx "$api" <<<"$enabled"; then
     log "API already enabled: $api"; return 0
   fi
   log "Enabling API: $api"
   gcloud services enable "$api" 2>/dev/null || warn "Could not enable $api (may already work or permission limited). Continuing."
 }
 
-cli_has() { local cmd="$1" pat="${2:-}"; if [ -n "$pat" ]; then $cmd --help 2>/dev/null | grep -Eq "(^|[[:space:],])--${pat#--}([=[:space:],]|$)"; else $cmd --help >/dev/null 2>&1; fi; }
+cli_has() { # SIGPIPE-safe (sweep 2026-12-16): capture help first; '--help | grep -Eq' under pipefail false-negatives.
+  local cmd="$1" pat="${2:-}"
+  if [ -n "$pat" ]; then
+    local help; help="$($cmd --help 2>/dev/null)" || true
+    grep -Eq "(^|[[:space:],])--${pat#--}([=[:space:],]|$)" <<<"$help"
+  else
+    $cmd --help >/dev/null 2>&1
+  fi
+}
 
 # IAM grant with --condition=None first (required in non-interactive mode
 # when the project policy already contains conditional bindings); if the

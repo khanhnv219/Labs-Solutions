@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # GSP345 Build Infrastructure with Terraform on Google Cloud: Challenge Lab
-# marker: fix2-2026-12-15
+# marker: fix3-2026-12-16
 # Course 636. Manual last updated 2026-11-02 (skills.google/focuses/42740).
 #
 # Panel values randomised per lab instance (prompted, copy from YOUR task text):
@@ -14,7 +14,7 @@
 # terraform/state, e2-standard-2 (Task 4), firewall tf-firewall tcp/80.
 set -uo pipefail
 
-MARKER="fix2-2026-12-15"
+MARKER="fix3-2026-12-16"
 echo "=== GSP345 script marker: $MARKER ==="
 echo "ALIGN-ON-LAB-OPEN: provider ~> 6.0 + network module 10.0.0, bucket location US, backend prefix terraform/state, subnet-01 10.10.10.0/24, subnet-02 10.10.20.0/24, e2-standard-2, tf-firewall tcp/80 from 0.0.0.0/0 come from the lab text; if your panel differs, stop and align."
 echo "ALIGN-ON-LAB-OPEN: network module 10.0.0 declares google provider >= 3.83, < 7 (registry, checked 2026-12-15), so ~> 6.0 resolves; the script prints the resolved provider + module versions after every init and warns on drift."
@@ -100,8 +100,10 @@ describe_field() {
 
 # ------------------------------------------------- APIs: check-first, warn
 for api in compute.googleapis.com storage.googleapis.com; do
-  if gcloud services list --enabled --project "$PROJECT_ID" \
-       --filter="config.name=$api" --format="value(config.name)" 2>/dev/null | grep -q "$api"; then
+  # SIGPIPE-safe (sweep 2026-12-16): capture the list first; 'list | grep -q' under pipefail false-negatives.
+  enabled_list="$(gcloud services list --enabled --project "$PROJECT_ID" \
+       --filter="config.name=$api" --format="value(config.name)" 2>/dev/null)" || true
+  if grep -q "$api" <<<"$enabled_list"; then
     info "API already enabled: $api"
   else
     info "API not listed as enabled, attempting enable: $api"
@@ -230,7 +232,9 @@ infer_stage_from_state() {
   # e2-standard-2 in state + third instance absent from state. Without this,
   # a lost stage file after Task 5 would recreate the destroyed instance.
   if [ "$s" -ge 3 ] && ! echo "$st" | grep -q "google_compute_instance.$INSTANCE3_NAME"; then
-    if terraform state show 'module.instances.google_compute_instance.tf-instance-1' 2>/dev/null | grep -Eq 'machine_type[[:space:]]*=[[:space:]]*"e2-standard-2"'; then
+    # SIGPIPE-safe (sweep 2026-12-16): capture state show first (large output).
+    tf_show="$(terraform state show 'module.instances.google_compute_instance.tf-instance-1' 2>/dev/null)" || true
+    if grep -Eq 'machine_type[[:space:]]*=[[:space:]]*"e2-standard-2"' <<<"$tf_show"; then
       s=5
     fi
   fi
@@ -684,12 +688,15 @@ if [ "$STAGE" -lt 3 ]; then
   info "Migrating state to gs://$BUCKET_NAME/terraform/state ..."
   terraform init -migrate-state -force-copy -input=false \
     || die "State migration failed. If prompted interactively in your session, rerun: terraform init -migrate-state and answer yes."
-  if gcloud storage ls "gs://$BUCKET_NAME/terraform/state/" --project "$PROJECT_ID" 2>/dev/null | grep -q tfstate; then
+  # SIGPIPE-safe (sweep 2026-12-16): capture listings first; 'ls | grep -q' under pipefail false-negatives.
+  state_ls="$(gcloud storage ls "gs://$BUCKET_NAME/terraform/state/" --project "$PROJECT_ID" 2>/dev/null)" || true
+  if grep -q tfstate <<<"$state_ls"; then
     info "Remote state object confirmed in gs://$BUCKET_NAME/terraform/state/."
   else
     die "State object not found in gs://$BUCKET_NAME/terraform/state/ after migration. Verify with: gcloud storage ls gs://$BUCKET_NAME/terraform/state/ - do not continue on local state."
   fi
-  terraform state list 2>/dev/null | grep -q 'module.instances.google_compute_instance.tf-instance-1' \
+  remote_state="$(terraform state list 2>/dev/null)" || true
+  grep -q 'module.instances.google_compute_instance.tf-instance-1' <<<"$remote_state" \
     || die "Remote state does not contain the imported instances after migration. Stop and inspect: terraform state list"
   info "Remote state verified: imported instances present."
   save_stage 3
@@ -710,7 +717,8 @@ fi
 
 # --- Stage 5: destroy the third instance (Task 5)
 if [ "$STAGE" -lt 5 ]; then
-  if terraform state list 2>/dev/null | grep -q "google_compute_instance.$INSTANCE3_NAME"; then
+  stage5_state="$(terraform state list 2>/dev/null)" || true
+  if grep -q "google_compute_instance.$INSTANCE3_NAME" <<<"$stage5_state"; then
     info "Removing $INSTANCE3_NAME from configuration (Task 5 destroy)..."
   else
     info "$INSTANCE3_NAME not in state; Task 5 destroy already done (resume-safe)."
@@ -721,7 +729,8 @@ if [ "$STAGE" -lt 5 ]; then
   tf_apply "Task 5 destroy $INSTANCE3_NAME"
   local gone=0 i
   for i in $(seq 1 18); do
-    if list_instances | awk '{print $1}' | grep -qx "$INSTANCE3_NAME"; then
+    inst_names="$(list_instances | awk '{print $1}')" || true
+    if grep -qx "$INSTANCE3_NAME" <<<"$inst_names"; then
       info "$INSTANCE3_NAME still listed; destroy may still be finishing (attempt $i/18)..."
       sleep 10
     else
@@ -799,7 +808,8 @@ print("MATCH" if ok else "MISMATCH")
 ' 2>/dev/null)"
 echo "--- tf-firewall verdict: $FW_VERDICT"
 [ "$FW_VERDICT" = "MATCH" ] || FAILURES="$FAILURES firewall=$FW_VERDICT"
-gcloud storage ls "gs://$BUCKET_NAME/terraform/state/" --project "$PROJECT_ID" 2>/dev/null | grep -q tfstate \
+final_state_ls="$(gcloud storage ls "gs://$BUCKET_NAME/terraform/state/" --project "$PROJECT_ID" 2>/dev/null)" || true
+grep -q tfstate <<<"$final_state_ls" \
   || FAILURES="$FAILURES remote-state-missing"
 IP1="$(describe_field tf-instance-1 "$ZONE" 'networkInterfaces[0].networkIP')"
 IP2="$(describe_field tf-instance-2 "$ZONE" 'networkInterfaces[0].networkIP')"

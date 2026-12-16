@@ -3,7 +3,7 @@
 # Course: Build a Secure Google Cloud Network (course_templates/654)
 # Lab page: https://www.skills.google/focuses/12068
 #           (Manual Last Updated November 7, 2026; Lab Last Tested November 7, 2026)
-# Version marker: fix2-2026-12-15
+# Version marker: fix3-2026-12-16
 #
 # Task 1: remove the overly permissive firewall rules on acme-vpc
 # Task 2: start the bastion host instance (it must have no public IP)
@@ -24,7 +24,7 @@
 # Reruns are resume-safe: existing correct rules/tags are verified and
 # skipped, mismatched rules are updated in place, nothing healthy is deleted.
 
-MARKER="fix2-2026-12-15"
+MARKER="fix3-2026-12-16"
 set -uo pipefail
 echo "=== GSP322 script marker: $MARKER ==="
 echo "ALIGN-ON-LAB-OPEN: rule names ssh-ingress/http-ingress/internal-ssh-ingress and priority 1000 come from the lab text this solution was built against; if your panel names different rules, stop and align before running."
@@ -410,7 +410,7 @@ poll_instance_running() { # poll_instance_running <name> <zone>
 }
 
 poll_http_juice() { # poll_http_juice <ip>
-  local ip="$1" start now
+  local ip="$1" start now auth_strikes=0 nf_strikes=0
   start="$(date +%s)"
   while :; do
     http_probe "$ip"
@@ -419,6 +419,23 @@ poll_http_juice() { # poll_http_juice <ip>
     if [[ "$LAST_HTTP_CODE" == "200" ]]; then
       log "juice-shop is serving HTTP 200. Body starts: $(printf '%s' "$LAST_HTTP_BODY" | head -c 120)"
       return 0
+    fi
+    # Readiness classification (sweep 2026-12-16, GSP541 class): persistent
+    # 401/403 = auth layer blocks before the app; persistent 404 = a server
+    # answered but juice-shop is not serving / (wrong service/port/app).
+    # Neither heals by polling - diagnose and stop early.
+    case "$LAST_HTTP_CODE" in
+      401|403) auth_strikes=$((auth_strikes+1)) ;;
+      *) auth_strikes=0 ;;
+    esac
+    if [[ "$LAST_HTTP_CODE" == "404" ]]; then nf_strikes=$((nf_strikes+1)); else nf_strikes=0; fi
+    if [[ "$auth_strikes" -ge 3 || "$nf_strikes" -ge 3 ]]; then
+      warn "Stopping early: HTTP $LAST_HTTP_CODE persisted (auth strikes=$auth_strikes, 404 strikes=$nf_strikes). Diagnostics:"
+      warn "  body snippet: $(printf '%s' "$LAST_HTTP_BODY" | head -c 200)"
+      gcloud compute instances describe "$JUICE_NAME" --zone="$JUICE_ZONE" --project="$PROJECT_ID" \
+        --format='yaml(status,tags.items,networkInterfaces[0].accessConfigs[0].natIP)' 2>/dev/null | sed 's/^/  /' || true
+      gcloud compute instances get-serial-port-output "$JUICE_NAME" --zone="$JUICE_ZONE" --project="$PROJECT_ID" 2>/dev/null | tail -n 20 | sed 's/^/  serial: /' || true
+      return 1
     fi
     if [[ $((now-start)) -ge "$HTTP_TIMEOUT" ]]; then
       warn "Timeout waiting for juice-shop HTTP 200. Diagnostics:"

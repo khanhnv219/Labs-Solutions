@@ -1,7 +1,7 @@
 #!/bin/bash
 # GSP303 - Configure Secure RDP using a Windows Bastion Host: Challenge Lab
 # Cloud Architecture: Design, Implement, and Manage (course 640), challenge lab 2 of 6.
-# Marker: fix2-2026-12-15
+# Marker: fix3-2026-12-16
 # Tasks (skills.google/focuses/1737, Manual Last Updated November 7, 2026):
 #   1. Create VPC `securenetwork`, a subnet in the lab region, and an inbound
 #      RDP (tcp:3389) firewall rule from the internet to the bastion host,
@@ -33,7 +33,7 @@
 
 set -uo pipefail
 
-SCRIPT_MARKER="fix2-2026-12-15"
+SCRIPT_MARKER="fix3-2026-12-16"
 LAB_CODE="GSP303"
 VPC="securenetwork"
 SUBNET="securenetwork-subnet"
@@ -98,7 +98,9 @@ api_check() {
 cli_help_has() {
   local needle="${!#}"
   local cmd=("${@:1:$#-1}")
-  "${cmd[@]}" --help 2>/dev/null | grep -qE -- "${needle}([= ,\\]]|$)"
+  # SIGPIPE-safe (sweep 2026-12-16): capture help first; '--help | grep -q' under pipefail false-negatives.
+  local help; help="$("${cmd[@]}" --help 2>/dev/null)" || true
+  grep -qE -- "${needle}([= ,\\]]|$)" <<<"$help"
 }
 
 run_create_or_exists() {

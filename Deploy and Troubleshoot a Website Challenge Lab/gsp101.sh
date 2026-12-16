@@ -1,6 +1,6 @@
 #!/bin/bash
 # GSP101 Deploy and Troubleshoot a Website: Challenge Lab
-# Marker: fix2-2026-12-15
+# Marker: fix3-2026-12-16
 # Matched to lab manual last updated November 7, 2026 (focuses/1734).
 # Tasks: 1 create Linux VM (panel name/zone), 2 enable public HTTP
 # access (tag + firewall), 3 run Apache2, 4 test server serves the
@@ -9,7 +9,7 @@
 # Task 1 text, so the script prompts for them (validated, no defaults).
 set -uo pipefail
 
-MARKER="fix2-2026-12-15"
+MARKER="fix3-2026-12-16"
 FW_RULE="allow-http"
 MACHINE_TYPE="e2-medium"
 HTTP_TAG="http-server"
@@ -630,8 +630,10 @@ poll_http() {
     if [[ "$elapsed" -ge 150 && "$serial_checked" -eq 0 ]]; then
       serial_checked=1
       log "Corrective check at ${elapsed}s: startup-script serial output (last lines):"
-      gcloud compute instances get-serial-port-output "$INSTANCE" --project="$PROJECT" --zone="$ZONE" 2>/dev/null | grep -iE 'startup|apache|cloud-init|error|failed' | tail -n 15 || true
-      if gcloud compute instances get-serial-port-output "$INSTANCE" --project="$PROJECT" --zone="$ZONE" 2>/dev/null | grep -qiE 'startup-script.*(fail|error)|Failed to start.*startup'; then
+      # SIGPIPE-safe (sweep 2026-12-16): serial output is large; capture once, grep the variable.
+      serial_out="$(gcloud compute instances get-serial-port-output "$INSTANCE" --project="$PROJECT" --zone="$ZONE" 2>/dev/null || true)"
+      grep -iE 'startup|apache|cloud-init|error|failed' <<<"$serial_out" | tail -n 15 || true
+      if grep -qiE 'startup-script.*(fail|error)|Failed to start.*startup' <<<"$serial_out"; then
         warn "Serial output suggests the startup script failed; moving to SSH repair early."
         rm -f "$body"; return 1
       fi

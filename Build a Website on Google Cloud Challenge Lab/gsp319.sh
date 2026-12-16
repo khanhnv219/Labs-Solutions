@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # GSP319 Build a Website on Google Cloud: Challenge Lab
-# marker: fix2-2026-12-15
+# marker: fix3-2026-12-16
 # Course 638. Manual last updated 2026-08-04 (skills.google/focuses/11765).
 #
 # Panel values randomised per lab instance (prompted, copy from YOUR task text):
@@ -13,7 +13,7 @@
 # Cluster right-sized per current lab: zonal, 3 nodes, e2-medium.
 set -uo pipefail
 
-MARKER="fix2-2026-12-15"
+MARKER="fix3-2026-12-16"
 echo "=== GSP319 script marker: $MARKER ==="
 
 die()  { echo "ERROR: $*" >&2; exit 1; }
@@ -48,8 +48,10 @@ check_cmd "kubectl" kubectl version --client || die "kubectl unavailable in this
 
 # ------------------------------------------------- APIs: check-first, warn
 for api in cloudbuild.googleapis.com container.googleapis.com artifactregistry.googleapis.com; do
-  if gcloud services list --enabled --project "$PROJECT_ID" \
-       --filter="config.name=$api" --format="value(config.name)" 2>/dev/null | grep -qx "$api"; then
+  # SIGPIPE-safe (sweep 2026-12-16): capture the list first; 'list | grep -qx' under pipefail false-negatives.
+  enabled_list="$(gcloud services list --enabled --project "$PROJECT_ID" \
+       --filter="config.name=$api" --format="value(config.name)" 2>/dev/null)" || true
+  if grep -qx "$api" <<<"$enabled_list"; then
     info "API already enabled: $api"
   else
     info "API not listed as enabled, attempting enable: $api"
@@ -150,8 +152,10 @@ ar_repo_exists() {
       --project "$PROJECT_ID" >/dev/null 2>&1
   else
     local tok; tok="$(gcloud auth print-access-token 2>/dev/null)" || return 1
-    curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $tok" \
-      "https://artifactregistry.googleapis.com/v1/projects/$PROJECT_ID/locations/$REGION/repositories/$AR_REPO" | grep -q '^200$'
+    # SIGPIPE-safe form (sweep 2026-12-16): capture the code, compare directly.
+    local ar_code; ar_code="$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $tok" \
+      "https://artifactregistry.googleapis.com/v1/projects/$PROJECT_ID/locations/$REGION/repositories/$AR_REPO" 2>/dev/null)" || true
+    [ "$ar_code" = "200" ]
   fi
 }
 ar_repo_create() {
@@ -409,7 +413,7 @@ svc_ip() { # name
 }
 
 wait_http() { # name url marker-regex timeout-seconds
-  local name="$1" url="$2" marker="$3" timeout="${4:-600}" start=$SECONDS code="" body="" restarted=0
+  local name="$1" url="$2" marker="$3" timeout="${4:-600}" start=$SECONDS code="" body="" restarted=0 auth_strikes=0 nf_strikes=0
   info "Polling $url (expect HTTP 200 + content marker /$marker/)..."
   while [ $((SECONDS-start)) -lt "$timeout" ]; do
     body="$(curl -s -m 10 -w $'\n%{http_code}' "$url" 2>/dev/null || true)"
@@ -419,6 +423,21 @@ wait_http() { # name url marker-regex timeout-seconds
       return 0
     fi
     info "$name poll (elapsed $((SECONDS-start))s/${timeout}s): HTTP ${code:-none}"
+    # Readiness classification (sweep 2026-12-16, GSP541 class): persistent
+    # 401/403 = auth layer blocks before the app; persistent 404 = app reached,
+    # route wrong. Neither heals by polling - diagnose and stop early.
+    case "$code" in
+      401|403) auth_strikes=$((auth_strikes+1)) ;;
+      *) auth_strikes=0 ;;
+    esac
+    if [ "$code" = "404" ]; then nf_strikes=$((nf_strikes+1)); else nf_strikes=0; fi
+    if [ "$auth_strikes" -ge 3 ] || [ "$nf_strikes" -ge 4 ]; then
+      warn "$name: HTTP $code persisted (auth strikes=$auth_strikes, 404 strikes=$nf_strikes) - the app/auth layer is answering wrongly, not still starting. Stopping early; diagnostics:"
+      kubectl get pods,services -o wide || true
+      kubectl logs "deployment/$name" --tail=20 2>/dev/null || true
+      echo "Last response body snippet:"; echo "$body" | head -20
+      return 1
+    fi
     if [ "$restarted" = "0" ] && [ $((SECONDS-start)) -ge 180 ]; then
       warn "No healthy response after 180s; corrective action: rollout restart $name."
       kubectl rollout restart "deployment/$name" >/dev/null 2>&1 || true

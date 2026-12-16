@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # GSP304 - Build and Deploy a Docker Image to a Kubernetes Cluster: Challenge Lab
 # Cloud Architecture: Design, Implement, and Manage (course 640), lab 3 of 6
-# Marker: fix2-2026-12-15
+# Marker: fix3-2026-12-16
 # Official lab page: https://www.skills.google/focuses/1738 (Manual Last Updated September 09, 2026)
 #
 # Tasks (all required for 100%):
@@ -33,7 +33,7 @@
 
 set -uo pipefail
 
-SCRIPT_MARKER="fix2-2026-12-15"
+SCRIPT_MARKER="fix3-2026-12-16"
 CLUSTER_NAME="echo-cluster"
 DEPLOYMENT_NAME="echo-web"
 IMAGE_NAME="echo-app"
@@ -71,7 +71,9 @@ prompt_required() {
 cli_help_has() {
   local needle="${!#}"
   local cmd=("${@:1:$#-1}")
-  "${cmd[@]}" --help 2>/dev/null | grep -qE -- "${needle}([= ,\\]]|$)"
+  # SIGPIPE-safe (sweep 2026-12-16): capture help first; '--help | grep -q' under pipefail false-negatives.
+  local help; help="$("${cmd[@]}" --help 2>/dev/null)" || true
+  grep -qE -- "${needle}([= ,\\]]|$)" <<<"$help"
 }
 
 run_create_or_exists() {
@@ -162,7 +164,7 @@ print_service_diagnostics() {
 }
 
 poll_service() {
-  local timeout_secs="${1:-300}" elapsed=0 ip="" code="" body_file result body_ok diag_done=0
+  local timeout_secs="${1:-300}" elapsed=0 ip="" code="" body_file result body_ok diag_done=0 nf_strikes=0 auth_strikes=0
   body_file="$(mktemp)"
   log "Polling service ${DEPLOYMENT_NAME} for an external IP and HTTP 200 (timeout ${timeout_secs}s)..."
   while (( elapsed < timeout_secs )); do
@@ -181,9 +183,33 @@ poll_service() {
         SERVICE_IP="${ip}"
         return 0
       fi
+      # Readiness classification (sweep 2026-12-16, GSP541 class): Ready+404
+      # means the request reached the app and the route/image is wrong - that
+      # never heals by polling. 401/403 = auth layer blocks before the app.
       if [[ "${code}" == "404" ]]; then
         warn "  HTTP 404: a server answered but not the echo page at /. Deployment ready: $(deployment_ready && echo true || echo false). Continuing to poll; if this persists the image/path is wrong."
+        if deployment_ready; then nf_strikes=$((nf_strikes + 1)); else nf_strikes=0; fi
+        if (( nf_strikes >= 3 )); then
+          warn "Deployment is Ready but / returns 404 ${nf_strikes} polls in a row - the app was reached and the route/image is wrong, not a startup delay. Stopping early; diagnostics:"
+          head -c 300 "${body_file}" || true; echo
+          print_service_diagnostics
+          rm -f "${body_file}"
+          return 1
+        fi
+      else
+        nf_strikes=0
       fi
+      case "${code}" in
+        401|403)
+          auth_strikes=$((auth_strikes + 1))
+          if (( auth_strikes >= 3 )); then
+            warn "HTTP ${code} persisted ${auth_strikes} polls - an auth/IAM layer blocks the request before the app. Stopping early; diagnostics:"
+            print_service_diagnostics
+            rm -f "${body_file}"
+            return 1
+          fi ;;
+        *) auth_strikes=0 ;;
+      esac
     else
       log "  external IP not assigned yet... (waited ${elapsed}s/${timeout_secs}s)"
     fi
@@ -206,7 +232,9 @@ poll_service() {
 # ---------------------------------------------------------------------------
 ensure_api() {
   local api="$1"
-  if gcloud services list --enabled --format='value(config.name)' 2>/dev/null | grep -qx "${api}"; then
+  # SIGPIPE-safe (sweep 2026-12-16): capture the list first; 'list | grep -qx' under pipefail false-negatives.
+  local enabled; enabled="$(gcloud services list --enabled --format='value(config.name)' 2>/dev/null)" || true
+  if grep -qx "${api}" <<<"${enabled}"; then
     log "API already enabled: ${api}"
     return 0
   fi

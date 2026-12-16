@@ -1,6 +1,6 @@
 #!/bin/bash
 # GSP511 - Build Google Cloud Infrastructure for AWS Professionals: Challenge Lab
-# Version marker: fix2-2026-12-15
+# Version marker: fix3-2026-12-16
 # Lab: https://www.skills.google/focuses/60389?parent=catalog (course 687)
 # Manual last updated 2026-11-18, lab last tested 2026-09-07 (checked 2026-12-14).
 #
@@ -20,7 +20,7 @@
 
 set -uo pipefail
 
-MARKER="fix2-2026-12-15"
+MARKER="fix3-2026-12-16"
 POLL_INTERVAL="${POLL_INTERVAL:-15}"
 DEV_VPC="griffin-dev-vpc";  DEV_WP="griffin-dev-wp";    DEV_WP_RANGE="192.168.16.0/20"
 DEV_MGMT="griffin-dev-mgmt"; DEV_MGMT_RANGE="192.168.32.0/20"
@@ -187,8 +187,10 @@ grant_project_role() { # role member
 
 ensure_api() {
   local api="$1"
-  if gcloud services list --enabled --project="$PROJECT_ID" \
-       --filter="config.name=${api}" --format="value(config.name)" 2>/dev/null | grep -qx "$api"; then
+  # SIGPIPE-safe (sweep 2026-12-16): capture the list first; 'list | grep -qx' under pipefail false-negatives.
+  local enabled; enabled="$(gcloud services list --enabled --project="$PROJECT_ID" \
+       --filter="config.name=${api}" --format="value(config.name)" 2>/dev/null)" || true
+  if grep -qx "$api" <<<"$enabled"; then
     log "API already enabled: ${api}"; return 0
   fi
   log "Enabling API: ${api}"
@@ -201,7 +203,13 @@ ensure_api() {
 
 cli_has() {
   local cmd="$1" needle="${2:-}"
-  if [ -n "$needle" ]; then $cmd --help 2>/dev/null | grep -Eq "(^|[[:space:],])${needle}([=[:space:],]|$)"; else $cmd --help >/dev/null 2>&1; fi
+  # SIGPIPE-safe (sweep 2026-12-16): capture help first; '--help | grep -Eq' under pipefail false-negatives.
+  if [ -n "$needle" ]; then
+    local help; help="$($cmd --help 2>/dev/null)" || true
+    grep -Eq "(^|[[:space:],])${needle}([=[:space:],]|$)" <<<"$help"
+  else
+    $cmd --help >/dev/null 2>&1
+  fi
 }
 
 # ---------- project / region / zone ----------
@@ -381,7 +389,7 @@ BASTION_IP="$(gcloud compute instances describe "$BASTION" --zone="$ZONE" --form
 log "Bastion external IP: ${BASTION_IP:-none}"
 log "Testing SSH (bounded, non-interactive)..."
 if timeout 120 gcloud compute ssh "$BASTION" --zone="$ZONE" --command="echo bastion-ssh-ok; hostname" \
-     --ssh-flag="-o StrictHostKeyChecking=no" --ssh-flag="-o BatchMode=yes" 2>/tmp/gsp511-ssh.err | tee /tmp/gsp511-ssh.out | grep -q "bastion-ssh-ok"; then
+     --ssh-flag="-o StrictHostKeyChecking=no" --ssh-flag="-o BatchMode=yes" >/tmp/gsp511-ssh.out 2>/tmp/gsp511-ssh.err && grep -q "bastion-ssh-ok" /tmp/gsp511-ssh.out; then
   log "SSH test passed."
 else
   warn "SSH test did not confirm yet (instance may still be booting SSH): $(tail -n 3 /tmp/gsp511-ssh.err 2>/dev/null). The NIC/firewall setup above is what the checker needs; retry SSH in a minute."
@@ -427,12 +435,15 @@ log "Instance connection name: ${SQL_CONNECTION}"
 
 # Equivalent of the lab SQL (CREATE DATABASE / CREATE USER ...@% / GRANT) via
 # the Cloud SQL Admin API; read back after each change.
-if gcloud sql databases list --instance="$SQL_INSTANCE" --format="value(name)" 2>/dev/null | grep -qx "$WP_DB"; then
+# SIGPIPE-safe (sweep 2026-12-16): capture lists first; 'list | grep -qx' under pipefail false-negatives.
+db_list="$(gcloud sql databases list --instance="$SQL_INSTANCE" --format="value(name)" 2>/dev/null)" || true
+if grep -qx "$WP_DB" <<<"$db_list"; then
   log "Resume: database '${WP_DB}' already exists."
 else
   run_create_or_exists "Database ${WP_DB}" gcloud sql databases create "$WP_DB" --instance="$SQL_INSTANCE" || die "Database creation failed."
 fi
-if gcloud sql users list --instance="$SQL_INSTANCE" --format="value(name)" 2>/dev/null | grep -qx "$WP_USER"; then
+user_list="$(gcloud sql users list --instance="$SQL_INSTANCE" --format="value(name)" 2>/dev/null)" || true
+if grep -qx "$WP_USER" <<<"$user_list"; then
   log "Resume: user '${WP_USER}' already exists; enforcing the lab password + host."
   # A pre-existing user with a drifted password silently breaks WordPress;
   # passwords cannot be read back, so set the lab value unconditionally.
@@ -620,7 +631,8 @@ else
   rm -rf "$KEYDIR"; trap - EXIT
   log "Secret cloudsql-instance-credentials created (local key removed)."
 fi
-kubectl get secret cloudsql-instance-credentials -o jsonpath='{.data}' 2>/dev/null | grep -q 'key.json' \
+secret_data="$(kubectl get secret cloudsql-instance-credentials -o jsonpath='{.data}' 2>/dev/null)" || true
+grep -q 'key.json' <<<"$secret_data" \
   || die "Secret cloudsql-instance-credentials exists but has no key.json entry."
 echo ">>> Task 6 ready: click 'Check my progress' for 'Prepare the Kubernetes cluster'."
 
@@ -675,7 +687,12 @@ get_lb_ip() {
   kubectl get svc "$WP_SVC" -o jsonpath='{.status.loadBalancer.ingress[0].ip}' 2>/dev/null | tr -d '[:space:]'
 }
 get_http_code() {
-  curl -s -o /dev/null -w "%{http_code}" --max-time 15 "http://$1/" 2>/dev/null || echo "000"
+  # Normalised (sweep 2026-12-16): curl -w already prints 000 on transport
+  # failure AND exits nonzero, so '|| echo 000' produced '000000'. Capture,
+  # then validate to exactly one 3-digit code.
+  local code; code="$(curl -s -o /dev/null -w "%{http_code}" --max-time 15 "http://$1/" 2>/dev/null)" || true
+  [[ "$code" =~ ^[0-9]{3}$ ]] || code="000"
+  printf '%s' "$code"
 }
 # WordPress installer answers 200 (or a redirect to install.php). A 403/404
 # from the app still proves the LB reaches WordPress, but the checker wants
@@ -683,13 +700,30 @@ get_http_code() {
 # prints, one corrective rollout restart at 180s, 600s budget (LB
 # provisioning is legitimately slow).
 poll_wordpress() {
-  local budget="${1:-600}" start=$SECONDS ip="" code="" restarted=0
+  local budget="${1:-600}" start=$SECONDS ip="" code="" restarted=0 auth_strikes=0 nf_strikes=0
   while [ $((SECONDS - start)) -lt "$budget" ]; do
     ip="$(get_lb_ip)"
     if [ -n "$ip" ]; then
       code="$(get_http_code "$ip")"
       log "WordPress poll (elapsed $((SECONDS-start))s/${budget}s): LB=${ip} HTTP=${code}"
       case "$code" in 200|301|302) LB_IP="$ip"; return 0;; esac
+      # Readiness classification (sweep 2026-12-16, GSP541 class): rollout
+      # already confirmed before this poll, so persistent 404 = app reached,
+      # installer route wrong; persistent 401/403 = auth layer blocks.
+      # Neither heals by polling - diagnose and stop early.
+      case "$code" in
+        401|403) auth_strikes=$((auth_strikes+1)) ;;
+        *) auth_strikes=0 ;;
+      esac
+      if [ "$code" = "404" ]; then nf_strikes=$((nf_strikes+1)); else nf_strikes=0; fi
+      if [ "$auth_strikes" -ge 3 ] || [ "$nf_strikes" -ge 3 ]; then
+        warn "WordPress poll stopping early: HTTP $code persisted (auth strikes=$auth_strikes, 404 strikes=$nf_strikes) after a confirmed rollout. Diagnostics:"
+        kubectl get pods,svc -o wide 2>&1 | head -n 30
+        local pod2; pod2="$(kubectl get pods -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)"
+        [ -n "$pod2" ] && kubectl logs "$pod2" --tail=20 2>&1 | tail -n 25
+        curl -s --max-time 15 "http://${ip}/" | head -c 800; echo
+        return 1
+      fi
     else
       log "WordPress poll (elapsed $((SECONDS-start))s/${budget}s): LB IP not assigned yet"
     fi

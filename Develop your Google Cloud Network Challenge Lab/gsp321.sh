@@ -3,7 +3,7 @@
 # Course: Develop Your Google Cloud Network (course_templates/625)
 # Lab page: https://www.skills.google/focuses/10603
 #           (Manual Last Updated November 18, 2026; Lab Last Tested September 08, 2026)
-# Version marker: fix2-2026-12-15
+# Version marker: fix3-2026-12-16
 #
 # Task 1: griffin-dev-vpc + griffin-dev-wp 192.168.16.0/20 + griffin-dev-mgmt 192.168.32.0/20
 # Task 2: griffin-prod-vpc + griffin-prod-wp 192.168.48.0/20 + griffin-prod-mgmt 192.168.64.0/20
@@ -25,7 +25,7 @@
 # with read -p only when detection fails. Project ID is auto-detected and
 # printed. Reruns are resume-safe: finished tasks are verified and skipped.
 
-MARKER="fix2-2026-12-15"
+MARKER="fix3-2026-12-16"
 set -uo pipefail
 echo "=== GSP321 script marker: $MARKER ==="
 echo "ALIGN-ON-LAB-OPEN: SQL tier db-n1-standard-1 + MYSQL_8_0, bastion e2-medium, cluster 2 x e2-standard-4, uptime display name 'Wordpress Uptime' come from the lab text this solution was built against; if your panel differs, stop and align before running."
@@ -98,7 +98,9 @@ have_subcommand() { # have_subcommand <gcloud words...>
 # when only the plural exists (and vice versa).
 help_contains() { # help_contains <flag> <gcloud words...>
   local flag="$1"; shift
-  gcloud "$@" --help 2>/dev/null | grep -Eq "(^|[^a-zA-Z0-9-])${flag}([^a-zA-Z0-9-]|\$)"
+  # SIGPIPE-safe (sweep 2026-12-16): capture help first; '--help | grep -Eq' under pipefail false-negatives.
+  local help; help="$(gcloud "$@" --help 2>/dev/null)" || true
+  grep -Eq "(^|[^a-zA-Z0-9-])${flag}([^a-zA-Z0-9-]|\$)" <<<"$help"
 }
 
 # Plain-call REST helper: sets REST_CODE/REST_BODY globals in the CURRENT
@@ -416,7 +418,7 @@ poll_bastion_ssh() {
 }
 
 poll_wordpress_http() { # poll_wordpress_http <ip>
-  local ip="$1" start now
+  local ip="$1" start now auth_strikes=0 wrong_strikes=0
   start="$(date +%s)"
   while :; do
     http_probe "$ip"
@@ -428,6 +430,25 @@ poll_wordpress_http() { # poll_wordpress_http <ip>
     fi
     if [[ "$LAST_HTTP_CODE" == "200" ]]; then
       warn "HTTP 200 but the final body does not mention WordPress yet - the app may still be starting."
+      wrong_strikes=$((wrong_strikes+1))
+    else
+      wrong_strikes=0
+    fi
+    # Readiness classification (sweep 2026-12-16, GSP541 class): persistent
+    # 401/403 = auth layer blocks before the app; persistent 200-without-
+    # WordPress = something else is serving (wrong image/docroot). Neither
+    # heals by polling - diagnose and stop early.
+    case "$LAST_HTTP_CODE" in
+      401|403) auth_strikes=$((auth_strikes+1)) ;;
+      *) auth_strikes=0 ;;
+    esac
+    if [[ "$auth_strikes" -ge 3 || "$wrong_strikes" -ge 6 ]]; then
+      warn "Stopping early: auth strikes=$auth_strikes, 200-without-WordPress strikes=$wrong_strikes. The service is answering but not serving WordPress. Diagnostics:"
+      warn "  last HTTP code: $LAST_HTTP_CODE; final URL: $LAST_HTTP_EFFECTIVE; body snippet: $(printf '%s' "$LAST_HTTP_BODY" | head -c 200)"
+      kubectl get pods -o wide 2>/dev/null | sed 's/^/  /' || true
+      kubectl logs -l "$APP_LABEL" -c wordpress --tail=20 2>/dev/null | sed 's/^/  wordpress log: /' || true
+      kubectl logs -l "$APP_LABEL" -c cloudsql-proxy --tail=20 2>/dev/null | sed 's/^/  cloudsql-proxy log: /' || true
+      return 1
     fi
     if [[ $((now-start)) -ge "$HTTP_TIMEOUT" ]]; then
       warn "Timeout waiting for the WordPress site. Diagnostics:"
@@ -950,7 +971,9 @@ task6_prepare() {
   # base64 service-account key into the terminal log.
   kubectl describe secret cloudsql-instance-credentials 2>/dev/null | sed 's/^/  read-back secret: /' \
     || die "Read-back: secret cloudsql-instance-credentials not found after creation."
-  kubectl get secret cloudsql-instance-credentials -o jsonpath='{.data.key\.json}' 2>/dev/null | grep -q . \
+  # SIGPIPE-safe (sweep 2026-12-16): capture first; 'kubectl | grep -q .' under pipefail can false-negative.
+  local key_present; key_present="$(kubectl get secret cloudsql-instance-credentials -o jsonpath='{.data.key\.json}' 2>/dev/null)" || true
+  [ -n "$key_present" ] \
     || die "Read-back: secret cloudsql-instance-credentials has no key.json entry."
   log "Read-back verified: secret cloudsql-instance-credentials holds key.json (content not printed)."
 }
