@@ -1,14 +1,14 @@
 # Build a Website on Google Cloud: Challenge Lab (GSP319)
 
-Course 638 · 5 credits · Manual last updated 2026-08-04 · Script marker: `fix2-2026-12-15`
+Course 638 · 5 credits · Manual last updated 2026-08-04 · Script marker: `fix3-2026-12-16`
 
 ## Run
 
 In Cloud Shell (after starting the lab):
 
 ```bash
-curl -LO "https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/83229c4d933af8026964c7c6d8c211715d0aedc8/Build%20a%20Website%20on%20Google%20Cloud%20Challenge%20Lab/gsp319.sh"
-grep "fix2-2026-12-15" gsp319.sh
+curl -LO "https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/a23876e0ae38fb88761b26af7f0e42aa01ce7761/Build%20a%20Website%20on%20Google%20Cloud%20Challenge%20Lab/gsp319.sh"
+grep "fix3-2026-12-16" gsp319.sh
 bash gsp319.sh
 ```
 

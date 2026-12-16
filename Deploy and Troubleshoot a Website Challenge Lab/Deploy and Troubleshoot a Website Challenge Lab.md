@@ -1,6 +1,6 @@
 # Deploy and Troubleshoot a Website: Challenge Lab || [GSP101](https://www.skills.google/focuses/1734?parent=catalog) ||
 
-Marker: `fix1-2026-12-14` — matched to lab manual last updated **November 7, 2026**.
+Marker: `fix3-2026-12-16` — matched to lab manual last updated **November 7, 2026**.
 Script: `gsp101.sh` in this folder. Runs straight through Tasks 1–4, resume-safe, no pauses (no deletes/manual steps).
 
 ## Panel values to copy
@@ -14,8 +14,8 @@ Script: `gsp101.sh` in this folder. Runs straight through Tasks 1–4, resume-sa
 ## Run in Cloud Shell
 
 ```bash
-curl -fsSL "https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/main/Deploy%20and%20Troubleshoot%20a%20Website%20Challenge%20Lab/gsp101.sh?v=fix1-2026-12-14" -o gsp101.sh
-grep -n "fix1-2026-12-14" gsp101.sh || { echo "STALE COPY - do not run; re-download or use the commit-pinned URL from the chat report"; }
+curl -fsSL "https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/main/Deploy%20and%20Troubleshoot%20a%20Website%20Challenge%20Lab/gsp101.sh?v=fix3-2026-12-16" -o gsp101.sh
+grep -n "fix3-2026-12-16" gsp101.sh || { echo "STALE COPY - do not run; re-download or use the commit-pinned URL from the chat report"; }
 chmod +x gsp101.sh
 ./gsp101.sh
 ```

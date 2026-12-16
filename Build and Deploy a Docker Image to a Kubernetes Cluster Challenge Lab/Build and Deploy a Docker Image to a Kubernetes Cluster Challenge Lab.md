@@ -3,7 +3,7 @@
 Cloud Architecture: Design, Implement, and Manage (course 640), lab 3 of 6. All 6 labs required at 100%.
 Official page: https://www.skills.google/focuses/1738 (Manual Last Updated September 09, 2026; read 2026-12-14)
 
-Marker: `fix1-2026-12-14` (first fix in this staging pass; verify against the existing repo folder before pushing — GitHub MCP returned HTTP 429 during preparation, so the pre-existing repo script/guide and its marker could not be diffed.)
+Marker: `fix3-2026-12-16` (first fix in this staging pass; verify against the existing repo folder before pushing — GitHub MCP returned HTTP 429 during preparation, so the pre-existing repo script/guide and its marker could not be diffed.)
 
 ## Tasks (from the official lab page)
 
@@ -17,8 +17,8 @@ Troubleshooting note on the official page: not receiving score for the last obje
 ## Run commands (fill in the commit SHA after push)
 
 ```bash
-curl -fsSL "https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/18f81bf0d419aa652956e79314a2866a28e179b5/Build%20and%20Deploy%20a%20Docker%20Image%20to%20a%20Kubernetes%20Cluster%20Challenge%20Lab/gsp304.sh" -o gsp304.sh
-grep -q "fix1-2026-12-14" gsp304.sh && echo "marker OK" || { echo "STALE COPY - refetch"; exit 1; }
+curl -fsSL "https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/a23876e0ae38fb88761b26af7f0e42aa01ce7761/Build%20and%20Deploy%20a%20Docker%20Image%20to%20a%20Kubernetes%20Cluster%20Challenge%20Lab/gsp304.sh" -o gsp304.sh
+grep -q "fix3-2026-12-16" gsp304.sh && echo "marker OK" || { echo "STALE COPY - refetch"; exit 1; }
 bash gsp304.sh
 ```
 

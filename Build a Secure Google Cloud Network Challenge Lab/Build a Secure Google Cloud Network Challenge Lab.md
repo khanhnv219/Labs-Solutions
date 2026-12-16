@@ -2,20 +2,20 @@
 
 - Course: Build a Secure Google Cloud Network — https://www.skills.google/course_templates/654 (course ID 654)
 - Challenge lab: https://www.skills.google/focuses/12068 — Manual Last Updated November 7, 2026; Lab Last Tested November 7, 2026
-- Script version marker: `fix2-2026-12-15`
+- Script version marker: `fix3-2026-12-16`
 
 This solution scripts **only the challenge lab** (GSP322) from course 654, not the guided labs in the course.
 
 ## Run commands (Cloud Shell, after Start Lab)
 
 ```bash
-curl -LO "https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/83229c4d933af8026964c7c6d8c211715d0aedc8/Build%20a%20Secure%20Google%20Cloud%20Network%20Challenge%20Lab/gsp322.sh"
-grep -n "fix2-2026-12-15" gsp322.sh
+curl -LO "https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/a23876e0ae38fb88761b26af7f0e42aa01ce7761/Build%20a%20Secure%20Google%20Cloud%20Network%20Challenge%20Lab/gsp322.sh"
+grep -n "fix3-2026-12-16" gsp322.sh
 chmod +x gsp322.sh
 ./gsp322.sh
 ```
 
-Do not run the script if the `grep` does not print the `fix2-2026-12-15` marker — that means you downloaded a stale or wrong copy. The commit-pinned URL plus the marker grep make sure a cached copy never runs.
+Do not run the script if the `grep` does not print the `fix3-2026-12-16` marker — that means you downloaded a stale or wrong copy. The commit-pinned URL plus the marker grep make sure a cached copy never runs.
 
 Optional: pre-set the three per-instance network tags to skip the prompts (copy them from your lab panel first):
 
@@ -98,7 +98,7 @@ Copy each tag character for character. The script validates the tag shape (lower
 - Whether the Task 6 checker accepts the key-based fallback SSH login as equivalent to the on-bastion `gcloud compute ssh` route; the script tries the `gcloud` route first.
 - Firewall rule names (`ssh-ingress`, `http-ingress`, `internal-ssh-ingress`) are carried over from the previous solution; the checker is expected to match on ports/sources/tags.
 
-## fix2-2026-12-15 audit notes
+## fix3-2026-12-16 audit notes
 
 - REST fallback now checks HTTP status + error body and builds JSON with an encoder (no phantom success); firewall rules are verified by JSON verdict (network/direction/disabled/denied/exact sources) with update-or-recreate repair and a hard read-back gate.
 - Task 1 re-scans after deletes and dies if a permissive rule survives; a failed rule list can no longer read as "already satisfied". Bastion public-IP removal scans every NIC and re-verifies.

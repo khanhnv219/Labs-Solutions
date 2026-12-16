@@ -2,20 +2,20 @@
 
 - Course: Develop Your Google Cloud Network — https://www.skills.google/course_templates/625 (course ID 625)
 - Challenge lab: https://www.skills.google/focuses/10603 — Manual Last Updated November 18, 2026; Lab Last Tested September 08, 2026
-- Script version marker: `fix2-2026-12-15`
+- Script version marker: `fix3-2026-12-16`
 
 This solution scripts **only the challenge lab** (GSP321) from course 625, not the guided labs in the course.
 
 ## Run commands (Cloud Shell, after Start Lab)
 
 ```bash
-curl -LO "https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/83229c4d933af8026964c7c6d8c211715d0aedc8/Develop%20your%20Google%20Cloud%20Network%20Challenge%20Lab/gsp321.sh"
-grep -n "fix2-2026-12-15" gsp321.sh
+curl -LO "https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/a23876e0ae38fb88761b26af7f0e42aa01ce7761/Develop%20your%20Google%20Cloud%20Network%20Challenge%20Lab/gsp321.sh"
+grep -n "fix3-2026-12-16" gsp321.sh
 chmod +x gsp321.sh
 ./gsp321.sh
 ```
 
-Do not run the script if the `grep` does not print the `fix2-2026-12-15` marker — that means you downloaded a stale or wrong copy. The commit-pinned URL plus the marker grep make sure a cached copy never runs.
+Do not run the script if the `grep` does not print the `fix3-2026-12-16` marker — that means you downloaded a stale or wrong copy. The commit-pinned URL plus the marker grep make sure a cached copy never runs.
 
 Optional: pre-set the per-instance region/zone to skip the prompt (copy them from your lab panel first):
 
@@ -116,7 +116,7 @@ The script prints the region/zone it will use and pauses briefly in the log — 
 - The `gcloud monitoring uptime create` CLI syntax in the lab's CLI version — the script falls back to REST automatically and prints the route used.
 - GKE secondary-range behaviour on `griffin-dev-wp` with `--enable-ip-alias` (GKE is expected to allocate ranges automatically).
 
-## fix2-2026-12-15 audit notes
+## fix3-2026-12-16 audit notes
 
 - Task 8 CLI route fixed to the reference syntax (`create <display-name> --resource-type=uptime-url --resource-labels=...`); WordPress probe follows redirects to the installer page.
 - Networks/firewall/cluster/bastion/SQL-user/IAM are verified by attribute verdicts with repairs (AUTO→CUSTOM conversion, cluster resize, unconditional IAM binding read-back), not existence. The SA key secret is no longer printed in read-back output.

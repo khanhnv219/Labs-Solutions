@@ -1,7 +1,7 @@
 # Build Google Cloud Infrastructure for AWS Professionals: Challenge Lab || [GSP511](https://www.skills.google/focuses/60389?parent=catalog) ||
 
 Course 687. Manual last updated 2026-11-18, lab last tested 2026-09-07 (verified 2026-12-14).
-Solution version marker: `fix2-2026-12-15`
+Solution version marker: `fix3-2026-12-16`
 
 ## What the script does
 
@@ -22,8 +22,8 @@ Runs Tasks 1–9 straight through and is resume-safe (existing resources are val
 ## Run in Cloud Shell
 
 ```bash
-curl -LO "https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/83229c4d933af8026964c7c6d8c211715d0aedc8/Build%20Google%20Cloud%20Infrastructure%20for%20AWS%20Professionals%20Challenge%20Lab/gsp511.sh"
-grep -m1 "fix2-2026-12-15" gsp511.sh   # must print the marker; if not, you have a stale copy
+curl -LO "https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/a23876e0ae38fb88761b26af7f0e42aa01ce7761/Build%20Google%20Cloud%20Infrastructure%20for%20AWS%20Professionals%20Challenge%20Lab/gsp511.sh"
+grep -m1 "fix3-2026-12-16" gsp511.sh   # must print the marker; if not, you have a stale copy
 chmod +x gsp511.sh
 ./gsp511.sh
 ```

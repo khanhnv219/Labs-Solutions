@@ -2,7 +2,7 @@
 
 Cloud Architecture: Design, Implement, and Manage (course 640) — challenge lab 2 of 6. All 6 challenge labs must score 100% for the skill badge.
 
-Script marker: `fix1-2026-12-14` (Manual Last Updated November 7, 2026)
+Script marker: `fix3-2026-12-16` (Manual Last Updated November 7, 2026)
 
 ## Tasks
 
@@ -15,13 +15,13 @@ Script marker: `fix1-2026-12-14` (Manual Last Updated November 7, 2026)
 The lab region/zone are randomised per instance. The script auto-detects the Project ID, reuses an existing lab VM's zone or your `gcloud config` zone when available, and otherwise prompts you to copy the zone from your lab text (validated before use; the region is derived from the zone).
 
 ```bash
-curl -LO "https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/main/Configure%20Secure%20RDP%20using%20a%20Windows%20Bastion%20Host%20Challenge%20Lab/gsp303.sh?v=fix1-2026-12-14"
-grep -n "fix1-2026-12-14" gsp303.sh
+curl -LO "https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/main/Configure%20Secure%20RDP%20using%20a%20Windows%20Bastion%20Host%20Challenge%20Lab/gsp303.sh?v=fix3-2026-12-16"
+grep -n "fix3-2026-12-16" gsp303.sh
 chmod +x gsp303.sh
 ./gsp303.sh
 ```
 
-Only run the script if the `grep` shows the marker `fix1-2026-12-14` — that guards against a stale cached copy.
+Only run the script if the `grep` shows the marker `fix3-2026-12-16` — that guards against a stale cached copy.
 
 ## What the script does
 

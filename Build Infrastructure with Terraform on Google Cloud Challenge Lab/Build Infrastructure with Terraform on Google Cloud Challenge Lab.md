@@ -1,14 +1,14 @@
 # Build Infrastructure with Terraform on Google Cloud: Challenge Lab (GSP345)
 
-Course 636 · 5 credits · Manual last updated 2026-11-02 · Script marker: `fix2-2026-12-15`
+Course 636 · 5 credits · Manual last updated 2026-11-02 · Script marker: `fix3-2026-12-16`
 
 ## Run
 
 In Cloud Shell (after starting the lab):
 
 ```bash
-curl -LO "https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/83229c4d933af8026964c7c6d8c211715d0aedc8/Build%20Infrastructure%20with%20Terraform%20on%20Google%20Cloud%20Challenge%20Lab/gsp345.sh"
-grep "fix2-2026-12-15" gsp345.sh
+curl -LO "https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/a23876e0ae38fb88761b26af7f0e42aa01ce7761/Build%20Infrastructure%20with%20Terraform%20on%20Google%20Cloud%20Challenge%20Lab/gsp345.sh"
+grep "fix3-2026-12-16" gsp345.sh
 bash gsp345.sh
 ```
 
@@ -60,7 +60,7 @@ Progress is tracked in `~/gsp345-tf/.gsp345-stage` and inferred from Terraform s
 - Whether the checker accepts the module-variable wiring (`var.network`, subnet ternaries) — cloud state matches the lab text either way.
 - Terraform install path in the current Cloud Shell image.
 
-## fix2-2026-12-15 audit notes
+## fix3-2026-12-16 audit notes
 
 - Task 6 wiring now uses module outputs (`module.network.network_self_link`, `module.network.subnets["<region>/subnet-01"].self_link`) so Terraform orders subnet creation before the instance move; the firewall uses the module self-link too.
 - Import alignment uses each instance's exact boot-image self-link, and applies run from a saved plan with a destroy guard: a plan that would replace tf-instance-1/2 outside Task 6 stops the run with the diff shown.

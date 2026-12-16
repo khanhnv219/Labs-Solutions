@@ -2,7 +2,7 @@
 
 Cloud Architecture: Design, Implement, and Manage (course 640) — challenge lab 1 of 6. All 6 challenge labs must score 100% for the skill badge.
 
-Script marker: `fix2-2026-12-14` (Manual Last Updated November 30, 2026)
+Script marker: `fix4-2026-12-16` (Manual Last Updated November 30, 2026)
 
 ## Tasks
 
@@ -16,13 +16,13 @@ Script marker: `fix2-2026-12-14` (Manual Last Updated November 30, 2026)
 The lab zone is randomised per instance. The script auto-detects the Project ID, uses an existing VM's zone or your `gcloud config` zone when available, and otherwise prompts you to copy the zone from your lab text (validated before use).
 
 ```bash
-curl -LO "https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/15c846ecf51dcbc5f2ee469a595c45fef0431d07/Deploy%20a%20Compute%20Instance%20with%20a%20Remote%20Startup%20Script%20Challenge%20Lab/gsp301.sh?v=fix2-2026-12-14"
-grep -n "fix2-2026-12-14" gsp301.sh
+curl -LO "https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/a23876e0ae38fb88761b26af7f0e42aa01ce7761/Deploy%20a%20Compute%20Instance%20with%20a%20Remote%20Startup%20Script%20Challenge%20Lab/gsp301.sh?v=fix4-2026-12-16"
+grep -n "fix4-2026-12-16" gsp301.sh
 chmod +x gsp301.sh
 ./gsp301.sh
 ```
 
-Only run the script if the `grep` shows the marker `fix2-2026-12-14` — that guards against a stale cached copy.
+Only run the script if the `grep` shows the marker `fix4-2026-12-16` — that guards against a stale cached copy.
 
 ## What the script does
 
