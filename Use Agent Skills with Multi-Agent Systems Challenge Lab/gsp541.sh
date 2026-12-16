@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # GSP541 - Use Agent Skills with Multi-Agent Systems: Challenge Lab
-# fix4-2026-12-16
+# fix5-2026-12-16
 #
 # Current lab version (manual last updated 2026-12-08, lab last tested
 # 2026-12-04; focuses/164314, course 1842). Single GEAR challenge lab,
@@ -23,7 +23,7 @@
 set -Eeuo pipefail
 trap 'echo "ERROR at line $LINENO: $BASH_COMMAND (exit $?)" >&2' ERR
 
-MARKER="fix4-2026-12-16"
+MARKER="fix5-2026-12-16"
 echo "GSP541 $MARKER"
 echo "Use Agent Skills with Multi-Agent Systems: Challenge Lab"
 
@@ -619,9 +619,27 @@ elif mode == "judge":
 elif mode == "check-format":
     p, t = read("agents/content_builder/skills/scripts/check_format.py")
     # Discover the checker function name/signature from the starter file.
-    m = re.search(r"def\s+(\w+)\s*\(([^)]*)\)\s*:", t)
+    m = re.search(r"def\s+(\w+)\s*\(([^)]*)\)\s*(?:->\s*[^:]+)?:", t)
     if not m:
         fail("no function definition found in check_format.py", p, t)
+    # Starter already computes has_h1/has_h2 and ends in pass: keep its own
+    # heading logic, only replace the TODO/pass tail with the return dict.
+    if "has_h1" in t and "has_h2" in t and '"success"' not in t:
+        tail = (
+            "    if has_h1 and has_h2:\n"
+            '        return {"success": True, "message": "Format check passed: both required headings are present."}\n'
+            "    missing = []\n"
+            "    if not has_h1:\n"
+            '        missing.append("H1 heading (# )")\n'
+            "    if not has_h2:\n"
+            '        missing.append("H2 heading (## )")\n'
+            '    return {"success": False, "message": "Format check failed: missing " + ", ".join(missing)}\n'
+        )
+        t2, n = re.subn(r"(?m)^[ \t]*pass[ \t]*$", tail.rstrip("\n"), t, count=1)
+        if n == 1:
+            p.write_text(t2)
+            print(f"patched {p}: kept starter has_h1/has_h2 logic, return dict added")
+            sys.exit(0)
     fname, params = m.group(1), m.group(2)
     def_prefix = "async def" if re.search(rf"async\s+def\s+{fname}\s*\(", t) else "def"
     first_param = params.split(",")[0].split("=")[0].split(":")[0].strip() or "text"
