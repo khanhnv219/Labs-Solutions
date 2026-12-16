@@ -1,5 +1,5 @@
 #!/bin/bash
-# gsp327 fix4-2026-12-16
+# gsp327 fix5-2026-12-16
 # GSP327 Engineer Data for Predictive Modeling with BigQuery ML: Challenge Lab (course 627)
 #
 # Run in Cloud Shell inside the lab session:  bash gsp327.sh
@@ -25,7 +25,7 @@
 
 set -uo pipefail
 
-MARKER="gsp327 fix4-2026-12-16"
+MARKER="gsp327 fix5-2026-12-16"
 DATASET="taxirides"
 RAW_TABLE="historical_taxi_rides_raw"
 PRED_INPUT_TABLE="report_prediction_data"
@@ -250,7 +250,7 @@ list_model_ids() { # prints model ids in $DATASET, one per line; rc 2 on error
   # whose dataset-level view fails when the dataset is outside the query location.
   local out err_file rc
   err_file="$(mktemp)"
-  out="$(bq ls --models --format=csv "$DATASET" 2>"$err_file")"; rc=$?
+  out="$(bq ls --models "$DATASET" 2>"$err_file")"; rc=$?
   if [ "$rc" -ne 0 ]; then
     warn "bq ls --models $DATASET failed (rc=$rc):"
     cat "$err_file" >&2
@@ -258,7 +258,9 @@ list_model_ids() { # prints model ids in $DATASET, one per line; rc 2 on error
     return 2
   fi
   rm -f "$err_file"
-  printf '%s\n' "$out" | tail -n +2 | cut -d, -f2 | tr -d '\r' | sed 's/^[[:space:]"]*//; s/[[:space:]"]*$//' | grep -v '^$' || true
+  # Pretty table: line 1 header, line 2 dashes, data rows from line 3, id is field 1.
+  # (--format=csv prints nothing for models in this bq build - verified live 16/12.)
+  printf '%s\n' "$out" | awk 'NR>2 {print $1}' | grep -v '^$' || true
 }
 
 model_exists() { # 0 exists, 1 absent, 2 CLI error. Case-insensitive match.

@@ -1,5 +1,5 @@
 #!/bin/bash
-# gsp374 fix4-2026-12-16
+# gsp374 fix5-2026-12-16
 # GSP374 Perform Predictive Data Analysis in BigQuery: Challenge Lab (course 656)
 #
 # Run in Cloud Shell inside the lab session:  bash gsp374.sh
@@ -30,7 +30,7 @@
 
 set -uo pipefail
 
-MARKER="gsp374 fix4-2026-12-16"
+MARKER="gsp374 fix5-2026-12-16"
 DATASET="soccer"
 BUCKET="gs://spls/bq-soccer-analytics"
 
@@ -378,7 +378,7 @@ detect_routine() { # detect_routine <LIKE pattern> -> routine name or empty
 }
 
 detect_model() { # detect_model <LIKE pattern> -> model name or empty
-  bq ls --models --format=csv "$DATASET" 2>/dev/null | tail -n +2 | cut -d, -f2 | tr -d '\r' | grep -i "^$1$" | head -n 1 || true
+  bq ls --models "$DATASET" 2>/dev/null | awk 'NR>2 {print $1}' | grep -i "^$1$" | head -n 1 || true
 }
 
 routine_exists_exact() { # routine_exists_exact <name> -> exact match (LIKE would treat _ as a wildcard)
@@ -386,7 +386,7 @@ routine_exists_exact() { # routine_exists_exact <name> -> exact match (LIKE woul
 }
 
 model_exists() { # model_exists (uses $MODEL) -> exact match (LIKE would treat _ as a wildcard)
-  bq ls --models --format=csv "$DATASET" 2>/dev/null | tail -n +2 | cut -d, -f2 | tr -d '\r' | grep -qx "$MODEL"
+  bq ls --models "$DATASET" 2>/dev/null | awk 'NR>2 {print $1}' | grep -qx "$MODEL"
 }
 
 print_model_diagnostics() {
