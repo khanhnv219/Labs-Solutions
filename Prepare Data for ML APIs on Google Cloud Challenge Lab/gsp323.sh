@@ -1,6 +1,6 @@
 #!/bin/bash
 # GSP323 Prepare Data for ML APIs on Google Cloud: Challenge Lab
-# VERSION: fix7-2026-12-17
+# VERSION: fix8-2026-12-17
 # fix5 (live lab text 2026-12-17): Task 3/4 destinations end in .result;
 # the old normalisation appended /speech-result.json to any non-.json URI,
 # uploading to the wrong object. Now only a trailing-slash URI gains a
@@ -22,10 +22,17 @@
 # with validation; Project ID and region are auto-detected and printed.
 set -uo pipefail
 
-VERSION_MARKER="fix7-2026-12-17"
+VERSION_MARKER="fix8-2026-12-17"
 log()  { echo "[gsp323] $*"; }
 warn() { echo "[gsp323][WARN] $*" >&2; }
 die()  { echo "[gsp323][ERROR] $*" >&2; exit 1; }
+# err_tail <file> [n]: last n lines of an error capture with known
+# warning noise removed. A bare `tail -n 2` hid the real BigQuery error
+# behind urllib3 warnings in fix5's live run; never truncate blind.
+err_tail() {
+  local f="$1" n="${2:-20}"
+  { grep -v -iE 'urllib3|RequestsDependencyWarning|warnings\.warn' "$f" 2>/dev/null || true; } | tail -n "$n"
+}
 
 detect_project() {
   PROJECT_ID="${PROJECT_ID:-$(gcloud config get-value project 2>/dev/null || true)}"
@@ -246,7 +253,7 @@ grant_with_condition_fallback() { # label command...
 
 storage_cp() { # src dst [content-type]
   local src="$1" dst="$2" ct="${3:-}"
-  if cli_has "gcloud storage cp"; then
+  if cli_has "gcloud storage cp" && { [ -z "$ct" ] || cli_has "gcloud storage cp" "content-type"; }; then
     if [ -n "$ct" ]; then
       gcloud storage cp --content-type="$ct" "$src" "$dst"
     else
@@ -298,7 +305,7 @@ describe_state() { # errfile command...
   if grep -qiE 'not found|NOT_FOUND|404|does not exist' "$err_file"; then
     POLL_STATE="NOT_FOUND"; return 0
   fi
-  warn "Describe failed: $(tail -n 2 "$err_file")"
+  warn "Describe failed: $(err_tail "$err_file" 5 | tr '\n' ' ')"
   POLL_STATE="UNKNOWN"; return 1
 }
 poll_state() { # label getter want terminal-regex budget_s [diag-getter]
@@ -344,7 +351,7 @@ poll_dataflow() { # job_id timeout_s
   if poll_state "Dataflow job $1" get_dataflow_state DONE "FAILED|CANCELLED|DRAINED|STOPPED" "${2:-1800}" diag_dataflow; then
     return 0
   fi
-  gcloud dataflow jobs describe "$1" --region="$REGION" 2>&1 | head -n 80 || true
+  gcloud dataflow jobs describe "$1" --region="$REGION" 2>&1 | grep -v -iE 'urllib3|RequestsDependencyWarning|warnings\.warn' | tail -n 120 || true
   log "Console: https://console.cloud.google.com/dataflow/jobs/$REGION/$1?project=$PROJECT_ID"
   return 1
 }
@@ -354,10 +361,10 @@ get_dataproc_cluster_state() { describe_state /tmp/gsp323-dpc.err gcloud datapro
 diag_dataproc_cluster() { gcloud dataproc clusters describe "$DP_CLUSTER" --region="$REGION" --format='value(status.state,status.details)' 2>/dev/null | sed 's/^/[gsp323]   /' || true; }
 poll_dataproc_cluster() { # cluster timeout_s
   DP_CLUSTER="$1"
-  if poll_state "Dataproc cluster $1" get_dataproc_cluster_state RUNNING "ERROR" "${2:-1200}" diag_dataproc_cluster; then
+  if poll_state "Dataproc cluster $1" get_dataproc_cluster_state RUNNING "ERROR|DELETING|STOPPED" "${2:-1200}" diag_dataproc_cluster; then
     return 0
   fi
-  gcloud dataproc clusters describe "$1" --region="$REGION" 2>&1 | head -n 80 || true
+  gcloud dataproc clusters describe "$1" --region="$REGION" 2>&1 | grep -v -iE 'urllib3|RequestsDependencyWarning|warnings\.warn' | tail -n 120 || true
   return 1
 }
 
@@ -369,7 +376,7 @@ poll_dataproc_job() { # job_id timeout_s
   if poll_state "Dataproc job $1" get_dataproc_job_state DONE "ERROR|CANCELLED" "${2:-1800}" diag_dataproc_job; then
     return 0
   fi
-  gcloud dataproc jobs describe "$1" --region="$REGION" 2>&1 | head -n 80 || true
+  gcloud dataproc jobs describe "$1" --region="$REGION" 2>&1 | grep -v -iE 'urllib3|RequestsDependencyWarning|warnings\.warn' | tail -n 120 || true
   return 1
 }
 
@@ -472,7 +479,7 @@ for _ in range(30):
     if op.get("error"):
         print("Operation error:", json.dumps(op["error"])[:500], file=sys.stderr); sys.exit(1)
     if op.get("done"): break
-    time.sleep(2); op = call("https://apikeys.googleapis.com/v2/" + op["name"])
+    time.sleep(2); op = call("https://apikeys.googleapis.com/v2/" + op["name"].lstrip("/").removeprefix("v2/"))
 else:
     print("API key operation did not finish in 60s", file=sys.stderr); sys.exit(1)
 name = op.get("response", {}).get("name", "")
@@ -682,7 +689,7 @@ PYEOF
           --format='value(job.id)' 2>/tmp/gsp323-submit.err)"; then
           job_id="$(printf '%s' "$out" | tr -d '[:space:]')"
         else
-          warn "Dataflow submit failed: $(tail -n 3 /tmp/gsp323-submit.err)"
+          warn "Dataflow submit failed:"; err_tail /tmp/gsp323-submit.err 20 >&2
           job_id=""
         fi
       else
@@ -694,7 +701,7 @@ p, r, b = os.environ["PROJECT_ID"], os.environ["REGION"], os.environ["BUCKET"]
 ds, tb = os.environ["DATASET"], os.environ["TABLE"]
 body = {"jobName": os.environ["DF_JOB_NAME"],
   "gcsPath": f"gs://dataflow-templates-{r}/latest/GCS_Text_to_BigQuery",
-  "environment": {"tempLocation": f"gs://{b}/temp", "serviceAccountEmail": os.environ["COMPUTE_SA"]},
+  "environment": {"tempLocation": f"gs://{b}/temp", "serviceAccountEmail": os.environ["COMPUTE_SA"], "workerMachineType": "e2-standard-2"},
   "parameters": {"inputFilePattern": "gs://spls/gsp323/lab.csv",
     "JSONPath": "gs://spls/gsp323/lab.schema",
     "outputTable": f"{p}:{ds}.{tb}",
@@ -714,20 +721,58 @@ PYEOF
       fi
       if [ -z "$job_id" ]; then
         # A submitter can exit nonzero after creating the job: ask the API.
+        # The jobs list lags a fresh submit by seconds, so retry discovery
+        # a few times instead of dying on the first empty list.
         warn "No job id from the submitter; discovering by name via the API."
-        if find_dataflow_job "$job_name" "$1"; then
-          job_id="$DF_FOUND_ID"
-          log "Discovered job via API: $job_id (state $DF_FOUND_STATE)"
-        fi
+        local disc_try
+        for disc_try in 1 2 3 4; do
+          if find_dataflow_job "$job_name" "$1"; then
+            job_id="$DF_FOUND_ID"
+            log "Discovered job via API: $job_id (state $DF_FOUND_STATE)"
+            break
+          fi
+          log "Discovery attempt $disc_try found nothing yet (list lag?); waiting 10s"
+          sleep 10
+        done
       fi
       [ -n "$job_id" ] || die "Dataflow job submit produced no discoverable job id (see stderr above)."
+    }
+    # df_job_errors <job-id>: print the job's ERROR messages (the worker
+    # failure reason lives here, not in `jobs describe`). Empty output =
+    # messages unreadable; caller falls back to the propagation resubmit.
+    df_job_errors() {
+      local tok; tok="$(gcloud auth print-access-token 2>/dev/null || true)"
+      [ -n "$tok" ] || return 0
+      curl -s -H "Authorization: Bearer $tok" \
+        "https://dataflow.googleapis.com/v1b3/projects/$PROJECT_ID/locations/$REGION/jobs/$1/messages" 2>/dev/null \
+        | python3 -c '
+import json, sys
+try:
+    d = json.load(sys.stdin)
+except Exception:
+    sys.exit(0)
+for m in d.get("jobMessages", []):
+    if m.get("messageImportance") in ("JOB_MESSAGE_ERROR", "JOB_MESSAGE_BASIC"):
+        print(m.get("messageImportance", ""), (m.get("messageText") or "")[:400])
+' 2>/dev/null | tail -n 10 || true
     }
     COMPUTE_SA="$compute_sa" submit_dataflow ""
     log "Dataflow job id: $job_id"
     if ! poll_dataflow "$job_id" 1800; then
       # First FAILED seconds after identity creation is usually the
-      # service-agent propagation race: wait, re-ensure, resubmit ONCE.
-      warn "First Dataflow job failed; treating as a possible propagation race: waiting 75s, re-ensuring identity, resubmitting once."
+      # service-agent propagation race — but a deterministic failure
+      # (UDF/schema) would just burn another cycle. Read the job's
+      # ERROR messages and resubmit only when they name an access /
+      # propagation cause, or when messages are unreadable.
+      local df_errs=""
+      df_errs="$(df_job_errors "$job_id")"
+      if [ -n "$df_errs" ]; then
+        warn "Dataflow job ERROR messages:"; printf '%s\n' "$df_errs" >&2
+      fi
+      if [ -n "$df_errs" ] && ! grep -qiE 'service account|permission|propagat|403|access' <<<"$df_errs"; then
+        die "Dataflow job failed for a non-propagation reason (see ERROR messages above); not resubmitting blindly."
+      fi
+      warn "Treating as a possible propagation race: waiting 75s, re-ensuring identity, resubmitting once."
       sleep 75
       ensure_service_identity dataflow.googleapis.com || true
       wait_service_agent dataflow.googleapis.com roles/dataflow.serviceAgent || true
@@ -744,21 +789,26 @@ PYEOF
   # ----- Task 2: Managed Apache Spark SparkPageRank -----
   log "=== Task 2: Managed Apache Spark job ==="
   gcloud dataproc clusters list --region="$REGION" --format='table(clusterName,status.state)' 2>/dev/null || true
-  if gcloud dataproc clusters describe "$CLUSTER_NAME" --region="$REGION" >/dev/null 2>&1; then
-    log "Resume: cluster $CLUSTER_NAME exists"
-  else
+  # Idle-delete flag spelling: current gcloud renamed --max-idle to
+  # --delete-max-idle; the lab hint still shows the old spelling. Gate
+  # on the installed CLI instead of assuming either (fix8).
+  local idle_flag="--max-idle=15m"
+  if cli_has "gcloud dataproc clusters create" "delete-max-idle"; then
+    idle_flag="--delete-max-idle=15m"
+  fi
+  log "Dataproc idle-delete flag route: $idle_flag"
+  create_dataproc_cluster() {
     log "Creating cluster $CLUSTER_NAME (N2D n2d-standard-2, 2 workers, 100GB disks, external IPs allowed)"
     run_create_or_exists "Dataproc cluster $CLUSTER_NAME" gcloud dataproc clusters create "$CLUSTER_NAME" --region="$REGION" \
       --master-machine-type=n2d-standard-2 --worker-machine-type=n2d-standard-2 \
       --master-boot-disk-type=pd-standard --worker-boot-disk-type=pd-standard \
       --num-masters=1 --num-workers=2 --master-boot-disk-size=100GB --worker-boot-disk-size=100GB \
-      --max-idle=15m --image-version=2.2-debian12 \
-      || die "Dataproc cluster create failed"
-  fi
-  poll_dataproc_cluster "$CLUSTER_NAME" 1200 || die "Dataproc cluster not RUNNING"
-  gcloud dataproc clusters describe "$CLUSTER_NAME" --region="$REGION" --format=json >/tmp/gsp323-dpcluster.json \
-    || die "Dataproc cluster not readable."
-  python3 - <<'PYEOF' || die "Dataproc cluster shape mismatch (see above)."
+      "$idle_flag" --image-version=2.2-debian12
+  }
+  cluster_shape_ok() {
+    gcloud dataproc clusters describe "$CLUSTER_NAME" --region="$REGION" --format=json >/tmp/gsp323-dpcluster.json 2>/tmp/gsp323-dpdesc.err \
+      || { warn "Dataproc cluster not readable:"; err_tail /tmp/gsp323-dpdesc.err 10 >&2; return 1; }
+    python3 - <<'PYEOF'
 import json
 d = json.load(open("/tmp/gsp323-dpcluster.json"))
 cfg = d.get("config", {})
@@ -779,6 +829,41 @@ if problems:
     print("MISMATCH:", "; ".join(problems)); raise SystemExit(1)
 print("Dataproc cluster shape verified: n2d-standard-2 master + 2 workers.")
 PYEOF
+  }
+  # Ensure loop: a cluster found DELETING (15m idle-delete), STOPPED or
+  # ERROR, or with the wrong shape, is disposable in this lab — delete
+  # and recreate instead of polling a corpse or dying on shape (fix8).
+  local cluster_ready=0 cyc
+  for cyc in 1 2 3; do
+    DP_CLUSTER="$CLUSTER_NAME"; get_dataproc_cluster_state || true
+    log "Cluster ensure cycle $cyc: state=$POLL_STATE"
+    case "$POLL_STATE" in
+      RUNNING) ;;
+      STOPPED)
+        log "Cluster STOPPED; starting it"
+        gcloud dataproc clusters start "$CLUSTER_NAME" --region="$REGION" || die "Dataproc cluster start failed" ;;
+      DELETING|ERROR)
+        log "Cluster $POLL_STATE; deleting so it can be recreated clean"
+        gcloud dataproc clusters delete "$CLUSTER_NAME" --region="$REGION" --quiet || true
+        poll_state "Dataproc cluster $CLUSTER_NAME deletion" get_dataproc_cluster_state NOT_FOUND "ERROR" 600 diag_dataproc_cluster || true
+        create_dataproc_cluster || die "Dataproc cluster create failed" ;;
+      NOT_FOUND)
+        create_dataproc_cluster || die "Dataproc cluster create failed" ;;
+      *) log "Cluster state $POLL_STATE; polling for RUNNING" ;;
+    esac
+    if ! poll_dataproc_cluster "$CLUSTER_NAME" 1200; then
+      DP_CLUSTER="$CLUSTER_NAME"; get_dataproc_cluster_state || true
+      case "$POLL_STATE" in
+        DELETING|STOPPED|ERROR|NOT_FOUND) warn "Cluster went $POLL_STATE during poll; re-entering ensure loop"; continue ;;
+        *) break ;;
+      esac
+    fi
+    if cluster_shape_ok; then cluster_ready=1; break; fi
+    warn "Cluster shape mismatch (see above); the cluster is disposable here — deleting and recreating once with lab shape"
+    gcloud dataproc clusters delete "$CLUSTER_NAME" --region="$REGION" --quiet || true
+    poll_state "Dataproc cluster $CLUSTER_NAME deletion" get_dataproc_cluster_state NOT_FOUND "ERROR" 600 diag_dataproc_cluster || true
+  done
+  [ "$cluster_ready" = "1" ] || die "Dataproc cluster not RUNNING with lab shape after ensure cycles"
 
   local master master_zone
   master="$(gcloud dataproc clusters describe "$CLUSTER_NAME" --region="$REGION" --format='value(config.masterConfig.instanceNames[0])' 2>/dev/null || true)"
@@ -789,20 +874,24 @@ PYEOF
   [ -n "$master_zone" ] || die "Master zone not found for $master"
   log "Master: $master ($master_zone)"
 
-  local hdfs_ok=0 attempt
+  local hdfs_ok=0 attempt ssh_out=""
   for attempt in 1 2 3 4 5; do
-    log "HDFS copy attempt $attempt (idempotent: skip when /data.txt already exists)"
-    if gcloud compute ssh "$master" --zone="$master_zone" --command="hdfs dfs -test -e /data.txt || hdfs dfs -cp -f gs://spls/gsp323/data.txt /data.txt; hdfs dfs -ls /data.txt" 2>&1 | tail -n 10; then
+    log "HDFS copy attempt $attempt (cp -f every time: a truncated /data.txt from a killed copy must not be reused)"
+    if ssh_out="$(gcloud compute ssh "$master" --zone="$master_zone" --command="hdfs dfs -cp -f gs://spls/gsp323/data.txt /data.txt; hdfs dfs -ls /data.txt" 2>&1)"; then
+      printf '%s\n' "$ssh_out" | tail -n 10
       hdfs_ok=1; break
     fi
-    warn "SSH/HDFS attempt $attempt failed; retrying"
+    warn "SSH/HDFS attempt $attempt failed; full output (warning noise filtered):"
+    printf '%s\n' "$ssh_out" | grep -v -iE 'urllib3|RequestsDependencyWarning|warnings\.warn' | tail -n 60 >&2 || true
+    warn "Retrying in 20s"
     sleep 20
   done
   [ "$hdfs_ok" = "1" ] || die "HDFS copy failed after retries. SSH to $master manually, run 'hdfs dfs -cp gs://spls/gsp323/data.txt /data.txt', then rerun this script."
 
-  local spark_done
+  local spark_done spark_active
   # A DONE job only counts when it is THIS lab's SparkPageRank job on this
-  # cluster (any other DONE job would be a false resume skip).
+  # cluster (any other DONE job would be a false resume skip). A still
+  # PENDING/RUNNING PageRank job is polled instead of duplicated (fix8).
   spark_done="$(gcloud dataproc jobs list --region="$REGION" --format=json 2>/dev/null | python3 -c '
 import json,sys
 cluster = sys.argv[1]
@@ -818,8 +907,26 @@ for j in jobs:
         print(j.get("reference", {}).get("jobId", ""))
         break
 ' "$CLUSTER_NAME" | head -n 1)"
+  spark_active="$(gcloud dataproc jobs list --region="$REGION" --format=json 2>/dev/null | python3 -c '
+import json,sys
+cluster = sys.argv[1]
+try:
+    jobs = json.load(sys.stdin)
+except Exception:
+    sys.exit(0)
+for j in jobs:
+    state = j.get("status", {}).get("state", "")
+    place = j.get("placement", {}).get("clusterName", "")
+    main_class = j.get("sparkJob", {}).get("mainClass", "")
+    if state in ("PENDING", "RUNNING") and place == cluster and "SparkPageRank" in main_class:
+        print(j.get("reference", {}).get("jobId", ""))
+        break
+' "$CLUSTER_NAME" | head -n 1)"
   if [ -n "$spark_done" ]; then
     log "Resume: Spark job $spark_done already DONE on $CLUSTER_NAME; skipping submit"
+  elif [ -n "$spark_active" ]; then
+    log "Resume: Spark job $spark_active already active on $CLUSTER_NAME; polling it instead of submitting a duplicate"
+    poll_dataproc_job "$spark_active" 1800 || die "Spark job failed"
   else
     local spark_args=(gcloud dataproc jobs submit spark --cluster="$CLUSTER_NAME" --region="$REGION"
       --class=org.apache.spark.examples.SparkPageRank
@@ -833,7 +940,7 @@ for j in jobs:
     local spark_id
     spark_id="$("${spark_args[@]}" --async --format='value(reference.jobId)' -- /data.txt 2>/tmp/gsp323-spark.err || true)"
     if [ -z "$spark_id" ]; then
-      warn "Spark submit returned no job id: $(tail -n 3 /tmp/gsp323-spark.err)"
+      warn "Spark submit returned no job id:"; err_tail /tmp/gsp323-spark.err 20 >&2
       spark_id="$(gcloud dataproc jobs list --region="$REGION" --format=json 2>/dev/null | python3 -c '
 import json,sys
 cluster = sys.argv[1]
@@ -867,9 +974,24 @@ if active:
 }
 EOF
   python3 -m json.tool speech-request.json >/dev/null || die "speech-request.json did not parse (internal error)."
-  SPEECH_CODE="$(curl -s -o speech-result.json -w '%{http_code}' -X POST -H "Content-Type: application/json" --data-binary @speech-request.json \
-    "https://speech.googleapis.com/v1/speech:recognize?key=${API_KEY}")" || die "Speech API request failed (curl error)"
-  log "Speech API HTTP $SPEECH_CODE"
+  # A just-created API key can 400 "API key not valid" for a short
+  # propagation window; retry 400/403 a few times before dying (fix8).
+  local speech_try
+  SPEECH_CODE=""
+  for speech_try in 1 2 3 4; do
+    SPEECH_CODE="$(curl -s -o speech-result.json -w '%{http_code}' -X POST -H "Content-Type: application/json" --data-binary @speech-request.json \
+      "https://speech.googleapis.com/v1/speech:recognize?key=${API_KEY}")" || die "Speech API request failed (curl error)"
+    log "Speech API HTTP $SPEECH_CODE (attempt $speech_try)"
+    case "$SPEECH_CODE" in
+      2*) break ;;
+      400|403)
+        if [ "$speech_try" -lt 4 ]; then
+          warn "Speech HTTP $SPEECH_CODE may be API-key propagation; waiting 20s and retrying"
+          sleep 20
+        fi ;;
+      *) break ;;
+    esac
+  done
   case "$SPEECH_CODE" in 2*) ;; *) cat speech-result.json; die "Speech API returned HTTP $SPEECH_CODE";; esac
   json_check speech-result.json || { cat speech-result.json; die "Speech result invalid"; }
   python3 - <<'PYEOF' || die "Speech transcript not verified"
@@ -896,7 +1018,7 @@ PYEOF
   if cli_has "gcloud ml language" "analyze-entities"; then
     log "NL route: CLI 'gcloud ml language analyze-entities'"
     gcloud ml language analyze-entities --content="$odin" --format=json > nl-result.json 2>/tmp/gsp323-nl.err \
-      || warn "gcloud ml language failed: $(tail -n 2 /tmp/gsp323-nl.err); falling back to REST"
+      || { warn "gcloud ml language failed:"; err_tail /tmp/gsp323-nl.err 10 >&2; warn "falling back to REST"; }
   fi
   if [ ! -s nl-result.json ] || ! json_check nl-result.json >/dev/null 2>&1; then
     log "NL route: REST https://language.googleapis.com/v1/documents:analyzeEntities"
@@ -904,13 +1026,16 @@ PYEOF
     token="$(gcloud auth print-access-token 2>/dev/null || true)"
     [ -n "$token" ] || die "No access token for NL REST call"
     python3 - "$odin" "$token" <<'PYEOF' || die "NL REST call failed"
-import json, sys, urllib.request
+import json, sys, urllib.error, urllib.request
 text, token = sys.argv[1], sys.argv[2]
 body = {"document": {"type": "PLAIN_TEXT", "content": text}, "encodingType": "UTF8"}
 req = urllib.request.Request("https://language.googleapis.com/v1/documents:analyzeEntities",
   data=json.dumps(body).encode(), method="POST",
   headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
-open("nl-result.json", "w").write(urllib.request.urlopen(req).read().decode())
+try:
+    open("nl-result.json", "w").write(urllib.request.urlopen(req).read().decode())
+except urllib.error.HTTPError as e:
+    print(f"HTTP {e.code}: {e.read().decode()[:500]}", file=sys.stderr); sys.exit(1)
 print("NL REST ok")
 PYEOF
   fi
