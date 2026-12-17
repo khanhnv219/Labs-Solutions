@@ -1,6 +1,6 @@
 #!/bin/bash
 # GSP511 - Build Google Cloud Infrastructure for AWS Professionals: Challenge Lab
-# Version marker: fix3-2026-12-16
+# Version marker: fix4-2026-12-17
 # Lab: https://www.skills.google/focuses/60389?parent=catalog (course 687)
 # Manual last updated 2026-11-18, lab last tested 2026-09-07 (checked 2026-12-14).
 #
@@ -20,7 +20,7 @@
 
 set -uo pipefail
 
-MARKER="fix3-2026-12-16"
+MARKER="fix4-2026-12-17"
 POLL_INTERVAL="${POLL_INTERVAL:-15}"
 DEV_VPC="griffin-dev-vpc";  DEV_WP="griffin-dev-wp";    DEV_WP_RANGE="192.168.16.0/20"
 DEV_MGMT="griffin-dev-mgmt"; DEV_MGMT_RANGE="192.168.32.0/20"
@@ -265,10 +265,35 @@ ensure_vpc() {
       || die "VPC creation failed: ${vpc}"
   fi
   # Enforce checker-visible subnet mode (an auto-mode VPC fails the task).
+  # gcloud exposes the field as x_gcloud_subnet_mode; value(subnetMode) reads
+  # empty. Try the real field first, then a recursive JSON parse. A genuinely
+  # AUTO mode dies; an unreadable mode only warns (the VPC was created above
+  # with --subnet-mode=custom, or pre-existed and its subnets are verified next).
   local mode
-  mode="$(norm_state "$(gcloud compute networks describe "$vpc" --format="value(subnetMode)" 2>/dev/null || true)")"
-  [ "$mode" = "CUSTOM" ] || die "VPC ${vpc} subnetMode is '${mode:-unreadable}', expected CUSTOM. Fix it in the console and re-run."
-  log "VPC ${vpc} subnetMode verified: CUSTOM"
+  mode="$(norm_state "$(gcloud compute networks describe "$vpc" --format="value(x_gcloud_subnet_mode)" 2>/dev/null || true)")"
+  if [ -z "$mode" ]; then
+    mode="$(gcloud compute networks describe "$vpc" --format=json 2>/dev/null | python3 -c '
+import json,sys
+def find(o):
+    if isinstance(o,dict):
+        for k,v in o.items():
+            if k.lower() in ("x_gcloud_subnet_mode","subnetmode") and isinstance(v,str): return v
+            r=find(v)
+            if r: return r
+    if isinstance(o,list):
+        for v in o:
+            r=find(v)
+            if r: return r
+    return ""
+try: print(find(json.load(sys.stdin)).upper())
+except Exception: print("")
+' 2>/dev/null || true)"
+  fi
+  case "$mode" in
+    CUSTOM) log "VPC ${vpc} subnetMode verified: CUSTOM" ;;
+    AUTO) die "VPC ${vpc} subnetMode is AUTO, expected CUSTOM. Fix it in the console and re-run." ;;
+    *) warn "VPC ${vpc} subnetMode unreadable via CLI; continuing (created with --subnet-mode=custom; subnets verified below)." ;;
+  esac
   local subnet range existing
   for pair in "${wp}:${wp_range}" "${mgmt}:${mgmt_range}"; do
     subnet="${pair%%:*}"; range="${pair##*:}"
