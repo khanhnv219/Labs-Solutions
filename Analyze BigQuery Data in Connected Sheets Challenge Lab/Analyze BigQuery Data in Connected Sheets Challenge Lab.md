@@ -66,20 +66,20 @@ Extract **10,000 rows** with columns `pickup_datetime`, `dropoff_datetime`, `tri
 
 ## Task 5. Calculate new columns to transform existing column data (~5–10 min)
 
-Create a calculated column: percentage of each fare amount used to pay toll fees, based on `toll_amount`.
+Create a calculated column: percentage of each fare amount used to pay toll fees, based on `tolls_amount`.
 
 1. Go back to the **connected sheet** tab `tlc_yellow_trips_2022` (calculated columns live on the connected sheet, not the extract).
 2. Click **Add calculated column** (in the Connected Sheets toolbar / column menu).
 3. Name it clearly, e.g. `toll_percentage` (any clear name; if the lab panel specifies a name, copy YOUR instance's name).
 4. Formula:
    ```
-   =IF(fare_amount>0,toll_amount/fare_amount*100,0)
+   =IF(fare_amount>0,tolls_amount/fare_amount*100,0)
    ```
    The `IF` guard avoids divide-by-zero rows. If your instance's task text asks for a fraction instead of a percentage, drop the `*100` — follow the panel wording.
 5. Click **Apply / Preview** then **Apply**. Wait for the new column to populate.
 6. Click **Check my progress** — "Calculate columns in Connected Sheets".
 
-**Pitfalls:** Use the raw column names (`toll_amount`, `fare_amount`) inside the calculated-column formula — no sheet prefix, no cell references like `C2`. Adding the column to the extract sheet instead of the connected sheet fails the check. If the preview errors, check the header spellings in your instance and copy them exactly.
+**Pitfalls:** Use the raw column names (`tolls_amount`, `fare_amount`) inside the calculated-column formula — no sheet prefix, no cell references like `C2`. Adding the column to the extract sheet instead of the connected sheet fails the check. If the preview errors, check the header spellings in your instance and copy them exactly.
 
 ## Finish
 
