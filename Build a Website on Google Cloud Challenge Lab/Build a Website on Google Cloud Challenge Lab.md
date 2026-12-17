@@ -1,18 +1,18 @@
 # Build a Website on Google Cloud: Challenge Lab (GSP319)
 
-Course 638 · 5 credits · Manual last updated 2026-08-04 · Script marker: `fix3-2026-12-16`
+Course 638 · 5 credits · Manual last updated 2026-08-04 · Script marker: `fix3-2026-12-17`
 
 ## Run
 
 In Cloud Shell (after starting the lab):
 
 ```bash
-curl -LO "https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/a23876e0ae38fb88761b26af7f0e42aa01ce7761/Build%20a%20Website%20on%20Google%20Cloud%20Challenge%20Lab/gsp319.sh"
-grep "fix3-2026-12-16" gsp319.sh
+curl -LO "https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/2b2551fdd0eea7854ffae6be29cf48a738b1f4a8/Build%20a%20Website%20on%20Google%20Cloud%20Challenge%20Lab/gsp319.sh"
+grep "fix3-2026-12-17" gsp319.sh
 bash gsp319.sh
 ```
 
-The URL above is pinned to commit `6bcb54ebb6fb189a61ba83d35a0924fdab19d114` (commit-pinned URL avoids stale cache; the grep must print the marker line before you run).
+The URL above is pinned to commit `2b2551fdd0eea7854ffae6be29cf48a738b1f4a8` (commit-pinned URL avoids stale cache; the grep must print the marker line before you run).
 
 ## What the script asks you
 

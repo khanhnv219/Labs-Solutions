@@ -1,14 +1,14 @@
 # Design and Implement Network Security in Google Cloud: Challenge Lab || GSP399 (course 1736)
 
-Marker: `fix2-2026-12-15` · Script commit: `83229c4d933af8026964c7c6d8c211715d0aedc8`
+Marker: `fix3-2026-12-17` · Script commit: `2b2551fdd0eea7854ffae6be29cf48a738b1f4a8`
 
 New solution (no previous repo solution for GSP399).
 
 ## Run (Cloud Shell)
 
 ```bash
-curl -LO https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/83229c4d933af8026964c7c6d8c211715d0aedc8/Design%20and%20Implement%20Network%20Security%20in%20Google%20Cloud%20Challenge%20Lab/gsp399.sh
-grep -q 'SCRIPT_MARKER=fix2-2026-12-15' gsp399.sh && echo MARKER_OK || { echo STALE_STOP; exit 1; }
+curl -LO https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/2b2551fdd0eea7854ffae6be29cf48a738b1f4a8/Design%20and%20Implement%20Network%20Security%20in%20Google%20Cloud%20Challenge%20Lab/gsp399.sh
+grep -q 'SCRIPT_MARKER=fix3-2026-12-17' gsp399.sh && echo MARKER_OK || { echo STALE_STOP; exit 1; }
 chmod +x gsp399.sh
 ./gsp399.sh
 ```
@@ -41,7 +41,7 @@ GSP399 lab text (focuses/158288, manual updated 2026-05-19) names `unified-vpc`,
 - Whether the extra `allow-iap-ssh` classic rule (created only if SSH test fails) affects the Task 1 cleanup check.
 - GSP399 credit cost (~5) unverified; lab rating/timing from the focuses page only.
 
-## fix2-2026-12-15 audit notes
+## fix3-2026-12-17 audit notes
 
 - Task 1 is gated end to end: tag bindings read back per VM, unresolved tag mappings stop the run, and enforcement switches to BEFORE_CLASSIC_FIREWALL only after the policy rule count reaches the legacy count. A completed Task 1 is detected and skipped (including its pause) on reruns; EOF at the pause no longer deletes legacy rules.
 - NAT mapping is verified by JSON verdict (exact subnet tokens); allow-forensics-ssh now includes the bastion internal /32 alongside the external one; containment is proven only by a connection that never completes (HTTP 403 from the compromised server counts as reachable).
