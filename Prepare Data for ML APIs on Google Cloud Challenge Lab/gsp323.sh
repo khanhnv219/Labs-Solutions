@@ -1,6 +1,14 @@
 #!/bin/bash
 # GSP323 Prepare Data for ML APIs on Google Cloud: Challenge Lab
-# VERSION: fix4-2026-12-17
+# VERSION: fix5-2026-12-17
+# fix5 (live lab text 2026-12-17): Task 3/4 destinations end in .result;
+# the old normalisation appended /speech-result.json to any non-.json URI,
+# uploading to the wrong object. Now only a trailing-slash URI gains a
+# filename, and a previously mis-normalised saved value is repaired.
+# Cluster create flags aligned to the lab hint (image 2.2-debian12,
+# pd-standard disks, num-masters=1, max-idle=15m); shape check verifies
+# disk types. Lab text names NO cluster (hint uses $DATAPROC_CLUSTER
+# placeholder) - gsp323-cluster default stands.
 # fix4 (audit 2026-12-17): cli_has captures help + strips ANSI + matches
 # subcommands (no grep -q SIGPIPE under pipefail); all grep -q pipelines
 # converted to herestrings/[[ =~ ]]; poll_state fails fast on NOT_FOUND
@@ -14,7 +22,7 @@
 # with validation; Project ID and region are auto-detected and printed.
 set -uo pipefail
 
-VERSION_MARKER="fix4-2026-12-17"
+VERSION_MARKER="fix5-2026-12-17"
 log()  { echo "[gsp323] $*"; }
 warn() { echo "[gsp323][WARN] $*" >&2; }
 die()  { echo "[gsp323][ERROR] $*" >&2; exit 1; }
@@ -491,8 +499,18 @@ main() {
   prompt_validated CLUSTER_NAME "Task 2 cluster name (copy it if your lab text names one; otherwise type gsp323-cluster): " '^[a-z][a-z0-9-]*$' "Cluster names are lowercase letters, numbers and dashes."
   prompt_validated SPEECH_OUTPUT "Copy the Task 3 upload destination (full gs:// URI, e.g. gs://bucket/result.json): " '^gs://[^ ]+$' "Must start with gs:// and contain no spaces."
   prompt_validated NL_OUTPUT "Copy the Task 4 upload destination (full gs:// URI, e.g. gs://bucket/result.json): " '^gs://[^ ]+$' "Must start with gs:// and contain no spaces."
-  case "$SPEECH_OUTPUT" in */) SPEECH_OUTPUT="${SPEECH_OUTPUT}speech-result.json" ;; *.json) : ;; *) SPEECH_OUTPUT="${SPEECH_OUTPUT}/speech-result.json" ;; esac
-  case "$NL_OUTPUT" in */) NL_OUTPUT="${NL_OUTPUT}nl-result.json" ;; *.json) : ;; *) NL_OUTPUT="${NL_OUTPUT}/nl-result.json" ;; esac
+  # Destination normalisation (fix5): the lab names exact objects ending in
+  # .result (e.g. gs://bucket/task3-gcs-419.result). Use the URI exactly as
+  # given; only a directory-style URI (trailing slash) gains a filename.
+  # Repair a value mis-normalised by fix4 and persisted in the state file.
+  case "$SPEECH_OUTPUT" in
+    *.result/speech-result.json) SPEECH_OUTPUT="${SPEECH_OUTPUT%/speech-result.json}" ;;
+    */) SPEECH_OUTPUT="${SPEECH_OUTPUT}speech-result.json" ;;
+  esac
+  case "$NL_OUTPUT" in
+    *.result/nl-result.json) NL_OUTPUT="${NL_OUTPUT%/nl-result.json}" ;;
+    */) NL_OUTPUT="${NL_OUTPUT}nl-result.json" ;;
+  esac
   save_state
   log "Speech upload -> $SPEECH_OUTPUT"
   log "Natural Language upload -> $NL_OUTPUT"
@@ -704,7 +722,9 @@ PYEOF
     log "Creating cluster $CLUSTER_NAME (N2D n2d-standard-2, 2 workers, 100GB disks, external IPs allowed)"
     run_create_or_exists "Dataproc cluster $CLUSTER_NAME" gcloud dataproc clusters create "$CLUSTER_NAME" --region="$REGION" \
       --master-machine-type=n2d-standard-2 --worker-machine-type=n2d-standard-2 \
-      --num-workers=2 --master-boot-disk-size=100GB --worker-boot-disk-size=100GB \
+      --master-boot-disk-type=pd-standard --worker-boot-disk-type=pd-standard \
+      --num-masters=1 --num-workers=2 --master-boot-disk-size=100GB --worker-boot-disk-size=100GB \
+      --max-idle=15m --image-version=2.2-debian12 \
       || die "Dataproc cluster create failed"
   fi
   poll_dataproc_cluster "$CLUSTER_NAME" 1200 || die "Dataproc cluster not RUNNING"
@@ -721,6 +741,12 @@ nw = cfg.get("workerConfig", {}).get("numInstances", 0)
 if mt != "n2d-standard-2": problems.append("master=" + mt)
 if wt != "n2d-standard-2": problems.append("worker=" + wt)
 if nw != 2: problems.append("workers=" + str(nw))
+# Lab table: Standard Persistent Disk on both node types. The API omits
+# bootDiskType when it is the pd-standard default, so absent = pd-standard.
+mdt = cfg.get("masterConfig", {}).get("diskConfig", {}).get("bootDiskType", "pd-standard")
+wdt = cfg.get("workerConfig", {}).get("diskConfig", {}).get("bootDiskType", "pd-standard")
+if mdt != "pd-standard": problems.append("masterDisk=" + str(mdt))
+if wdt != "pd-standard": problems.append("workerDisk=" + str(wdt))
 if problems:
     print("MISMATCH:", "; ".join(problems)); raise SystemExit(1)
 print("Dataproc cluster shape verified: n2d-standard-2 master + 2 workers.")
