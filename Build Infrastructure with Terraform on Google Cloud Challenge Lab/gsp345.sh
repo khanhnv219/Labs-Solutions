@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
 # GSP345 Build Infrastructure with Terraform on Google Cloud: Challenge Lab
-# marker: fix3-2026-12-16
+# marker: fix4-2026-12-17
+# fix4 (audit 2026-12-17): top-level `local` removed (set -u landmine at
+# stage 5), stage-5 destroy confirmation requires a successful instance
+# list, stage-3 resume-after-migration guard, workdir project guard
+# (fresh lab = fresh state), remaining echo|grep -q pipelines converted
+# to herestrings, subnet/network kept as full selfLinks, google-beta
+# provider declared for network module 10.0.0, FETCH_ERROR fail-fast.
 # Course 636. Manual last updated 2026-11-02 (skills.google/focuses/42740).
 #
 # Panel values randomised per lab instance (prompted, copy from YOUR task text):
@@ -14,7 +20,7 @@
 # terraform/state, e2-standard-2 (Task 4), firewall tf-firewall tcp/80.
 set -uo pipefail
 
-MARKER="fix3-2026-12-16"
+MARKER="fix4-2026-12-17"
 echo "=== GSP345 script marker: $MARKER ==="
 echo "ALIGN-ON-LAB-OPEN: provider ~> 6.0 + network module 10.0.0, bucket location US, backend prefix terraform/state, subnet-01 10.10.10.0/24, subnet-02 10.10.20.0/24, e2-standard-2, tf-firewall tcp/80 from 0.0.0.0/0 come from the lab text; if your panel differs, stop and align."
 echo "ALIGN-ON-LAB-OPEN: network module 10.0.0 declares google provider >= 3.83, < 7 (registry, checked 2026-12-15), so ~> 6.0 resolves; the script prints the resolved provider + module versions after every init and warns on drift."
@@ -129,8 +135,9 @@ info "Terraform version: $(terraform version | head -1)"
 info "Listing live instances (guide names are examples until this list confirms them)..."
 INSTANCES="$(list_instances)" || die "Could not list instances via CLI or REST."
 echo "$INSTANCES"
+INST_NAMES="$(printf '%s\n' "$INSTANCES" | awk '{print $1}')"
 for n in tf-instance-1 tf-instance-2; do
-  echo "$INSTANCES" | awk '{print $1}' | grep -qx "$n" \
+  grep -qx "$n" <<<"$INST_NAMES" \
     || die "Pre-provisioned instance $n not found in the live list above. Check the lab panel / console, then rerun."
 done
 ZONE="$(echo "$INSTANCES" | awk '$1=="tf-instance-1"{print $2}')"
@@ -155,12 +162,15 @@ case "$SRC_IMG" in
 esac
 BOOT_IMAGE2="${SRC_IMG2:-$BOOT_IMAGE}"
 [ "$BOOT_IMAGE2" = "$BOOT_IMAGE" ] || warn "tf-instance-2 boot image differs ($BOOT_IMAGE2); each instance keeps its own image in config."
+# Keep network/subnetwork as full selfLinks (fix4): state after import holds
+# selfLinks; bare names rely on provider diff-suppression, selfLinks match
+# exactly and can never force a replacement diff.
 NET0="$(describe_field tf-instance-1 "$ZONE" 'networkInterfaces[0].network')" || die "Could not read tf-instance-1 network."
-NET0="$(basename "${NET0:-default}")"
+[ -n "$NET0" ] || NET0="default"
+NET2="$(describe_field tf-instance-2 "$ZONE" 'networkInterfaces[0].network')" || NET2=""
+[ -n "$NET2" ] && [ "$NET2" != "$NET0" ] && warn "tf-instance-2 network ($NET2) differs from tf-instance-1 ($NET0); config wires both to $NET0 - the stage-2 destroy guard will stop the run if that would replace instance-2."
 SUB1="$(describe_field tf-instance-1 "$ZONE" 'networkInterfaces[0].subnetwork')" || SUB1=""
-SUB1="$(basename "${SUB1:-}")"
 SUB2="$(describe_field tf-instance-2 "$ZONE" 'networkInterfaces[0].subnetwork')" || SUB2=""
-SUB2="$(basename "${SUB2:-}")"
 NATIP1="$(describe_field tf-instance-1 "$ZONE" 'networkInterfaces[0].accessConfigs[0].natIP')" || NATIP1=""
 NATIP2="$(describe_field tf-instance-2 "$ZONE" 'networkInterfaces[0].accessConfigs[0].natIP')" || NATIP2=""
 info "Detected boot image: $BOOT_IMAGE ; network: $NET0 ; subnets: ${SUB1:-<none>}/${SUB2:-<none>} ; external IPs: ${NATIP1:-<none>}/${NATIP2:-<none>}"
@@ -170,6 +180,22 @@ WORKDIR="${GSP345_WORKDIR:-$HOME/gsp345-tf}"
 mkdir -p "$WORKDIR/modules/instances" "$WORKDIR/modules/storage"
 cd "$WORKDIR" || die "Cannot cd to $WORKDIR"
 info "Working directory: $WORKDIR"
+# Project guard (fix4): the workdir carries Terraform state + panel values.
+# A fresh lab instance runs in a NEW project; reusing the old workdir would
+# point Terraform at the previous project's resources. Archive and restart.
+PROJECT_FILE="$WORKDIR/.gsp345-project"
+if [ -f "$PROJECT_FILE" ]; then
+  _saved_project="$(tr -d '[:space:]' < "$PROJECT_FILE")"
+  if [ -n "$_saved_project" ] && [ "$_saved_project" != "$PROJECT_ID" ]; then
+    _bak="${WORKDIR}.bak-$(date +%Y%m%d%H%M%S)"
+    warn "Workdir belongs to project $_saved_project, current project is $PROJECT_ID (fresh lab?). Archiving old workdir to $_bak and starting clean."
+    cd "$HOME" || die "Cannot cd home for workdir archive."
+    mv "$WORKDIR" "$_bak" || die "Could not archive stale workdir."
+    mkdir -p "$WORKDIR/modules/instances" "$WORKDIR/modules/storage"
+    cd "$WORKDIR" || die "Cannot cd to fresh $WORKDIR"
+  fi
+fi
+printf '%s\n' "$PROJECT_ID" > "$PROJECT_FILE"
 
 # ------------------------------------------- prompted panel values (only)
 # Panel values persist across reruns (printf %q state file): re-prompting
@@ -226,20 +252,20 @@ infer_stage_from_state() {
   st="$(terraform state list 2>/dev/null || true)"
   [ -n "$st" ] || return 0
   local s=0
-  echo "$st" | grep -q 'module.instances.google_compute_instance.tf-instance-1' && s=2
-  echo "$st" | grep -q 'module.storage.google_storage_bucket' && s=3
+  grep -q 'module.instances.google_compute_instance.tf-instance-1' <<<"$st" && s=2
+  grep -q 'module.storage.google_storage_bucket' <<<"$st" && s=3
   # Stage 5 (third destroyed) inference: bucket in state + instance-1 already
   # e2-standard-2 in state + third instance absent from state. Without this,
   # a lost stage file after Task 5 would recreate the destroyed instance.
-  if [ "$s" -ge 3 ] && ! echo "$st" | grep -q "google_compute_instance.$INSTANCE3_NAME"; then
+  if [ "$s" -ge 3 ] && ! grep -q "google_compute_instance.$INSTANCE3_NAME" <<<"$st"; then
     # SIGPIPE-safe (sweep 2026-12-16): capture state show first (large output).
     tf_show="$(terraform state show 'module.instances.google_compute_instance.tf-instance-1' 2>/dev/null)" || true
     if grep -Eq 'machine_type[[:space:]]*=[[:space:]]*"e2-standard-2"' <<<"$tf_show"; then
       s=5
     fi
   fi
-  echo "$st" | grep -q 'module.network.google_compute_network' && s=6
-  echo "$st" | grep -q 'google_compute_firewall.tf_firewall' && s=7
+  grep -q 'module.network.google_compute_network' <<<"$st" && s=6
+  grep -q 'google_compute_firewall.tf_firewall' <<<"$st" && s=7
   if [ "$s" -gt "$STAGE" ]; then
     info "Stage file missing/stale; inferred completed stage $s from Terraform state."
     STAGE="$s"; echo "$STAGE" > "$STAGE_FILE"
@@ -450,10 +476,23 @@ EOF
       source  = "hashicorp/google"
       version = "~> 6.0"
     }
+    # Network module 10.0.0 also requires google-beta >= 4.64, < 7
+    # (registry-verified 2026-12-17); declare it explicitly so resolution
+    # is pinned and the provider carries project/region like google.
+    google-beta = {
+      source  = "hashicorp/google-beta"
+      version = "~> 6.0"
+    }
   }
 }
 
 provider "google" {
+  project = var.project_id
+  region  = var.region
+  zone    = var.zone
+}
+
+provider "google-beta" {
   project = var.project_id
   region  = var.region
   zone    = var.zone
@@ -587,11 +626,21 @@ tf_apply() {
 }
 
 wait_instance_running() { # name
-  local name="$1" i status started=0
+  local name="$1" i status started=0 fetch_strikes=0
   for i in $(seq 1 30); do
     status="$(describe_field "$name" "$ZONE" 'status')" || status="FETCH_ERROR"
     status="$(printf '%s' "$status" | tr -d '[:space:]' | tr '[:lower:]' '[:upper:]')"
     [ "$status" = "RUNNING" ] && { info "$name is RUNNING."; return 0; }
+    if [ "$status" = "FETCH_ERROR" ]; then
+      fetch_strikes=$((fetch_strikes+1))
+      if [ "$fetch_strikes" -ge 3 ]; then
+        warn "$name status unreadable 3 times in a row; stopping early instead of polling blind."
+        gcloud compute instances describe "$name" --zone "$ZONE" --project "$PROJECT_ID" 2>&1 | head -40 || true
+        return 1
+      fi
+    else
+      fetch_strikes=0
+    fi
     if [ "$status" = "TERMINATED" ] && [ "$started" = "0" ]; then
       warn "$name is TERMINATED after apply - starting it (corrective pass)..."
       gcloud compute instances start "$name" --zone "$ZONE" --project "$PROJECT_ID" --quiet || warn "Start of $name failed; continuing to poll."
@@ -652,15 +701,16 @@ if [ "$STAGE" -lt 2 ]; then
   tf_init
   STATE_LIST="$(terraform state list 2>/dev/null || true)"
   import_one() { # resourcename instancename numericid
-    if echo "$STATE_LIST" | grep -q "module.instances.google_compute_instance.$1"; then
+    if grep -q "module.instances.google_compute_instance.$1" <<<"$STATE_LIST"; then
       info "$2 already in Terraform state; skipping import (resume-safe)."
       return 0
     fi
     info "Importing $2..."
     if ! terraform import "module.instances.google_compute_instance.$1" \
            "projects/$PROJECT_ID/zones/$ZONE/instances/$2"; then
-      warn "Canonical import ID failed; retrying with numeric instance ID $3."
-      terraform import "module.instances.google_compute_instance.$1" "$3" \
+      warn "Canonical import ID failed; retrying with the selfLink ID form."
+      terraform import "module.instances.google_compute_instance.$1" \
+           "https://www.googleapis.com/compute/v1/projects/$PROJECT_ID/zones/$ZONE/instances/$2" \
         || die "Import of $2 failed with both ID forms."
     fi
   }
@@ -674,12 +724,30 @@ fi
 
 # --- Stage 3: storage bucket + remote backend (Task 3)
 if [ "$STAGE" -lt 3 ]; then
+  # Resume-after-migration guard (fix4): if a previous run migrated state
+  # but died before save_stage 3, rewriting main.tf WITHOUT the backend and
+  # running plain init would fail on the backend change. Detect the remote
+  # state object first and take the verify-only path.
+  _pre_ls="$(gcloud storage ls "gs://$BUCKET_NAME/terraform/state/" --project "$PROJECT_ID" 2>/dev/null)" || true
+  if grep -q tfstate <<<"$_pre_ls"; then
+    info "Remote state already exists in gs://$BUCKET_NAME/terraform/state/ (previous run migrated). Verifying instead of re-migrating."
+    write_storage_tf 1
+    write_main_tf 1 0 0 "$MT1" "\"$NET0\"" "\"$SUB1\"" "\"$SUB2\"" "$MT2"
+    tf_init
+    _pre_state="$(terraform state list 2>/dev/null)" || true
+    grep -q 'module.instances.google_compute_instance.tf-instance-1' <<<"$_pre_state" \
+      || die "Remote state exists but does not contain the imported instances. Inspect: terraform state list"
+    grep -q 'module.storage.google_storage_bucket' <<<"$_pre_state" \
+      || die "Remote state exists but has no storage bucket. Inspect: terraform state list"
+    info "Remote state verified (resume path): instances + bucket present."
+    save_stage 3
+  else
   write_storage_tf 1
   write_main_tf 0 0 0 "$MT1" "\"$NET0\"" "\"$SUB1\"" "\"$SUB2\"" "$MT2"
   tf_init
   tf_apply "Task 3 create backend bucket"
   info "Bucket check:"
-  local bucket_loc
+  bucket_loc=""
   bucket_loc="$(gcloud storage buckets describe "gs://$BUCKET_NAME" --project "$PROJECT_ID" --format='value(location)' 2>/dev/null || true)"
   [ -n "$bucket_loc" ] || die "Bucket gs://$BUCKET_NAME not readable after apply. Check Cloud Storage in the Console, then rerun."
   info "Bucket gs://$BUCKET_NAME location: $bucket_loc (lab text: US)"
@@ -700,6 +768,7 @@ if [ "$STAGE" -lt 3 ]; then
     || die "Remote state does not contain the imported instances after migration. Stop and inspect: terraform state list"
   info "Remote state verified: imported instances present."
   save_stage 3
+  fi
 fi
 
 # --- Stage 4: e2-standard-2 everywhere + third instance (Task 4)
@@ -727,14 +796,23 @@ if [ "$STAGE" -lt 5 ]; then
   write_main_tf 1 0 0 "e2-standard-2" "\"$NET0\"" "\"$SUB1\"" "\"$SUB2\""
   tf_init
   tf_apply "Task 5 destroy $INSTANCE3_NAME"
-  local gone=0 i
+  gone=0; i=0; list_strikes=0
   for i in $(seq 1 18); do
-    inst_names="$(list_instances | awk '{print $1}')" || true
-    if grep -qx "$INSTANCE3_NAME" <<<"$inst_names"; then
-      info "$INSTANCE3_NAME still listed; destroy may still be finishing (attempt $i/18)..."
-      sleep 10
+    if inst_list_raw="$(list_instances)"; then
+      list_strikes=0
+      inst_names="$(printf '%s\n' "$inst_list_raw" | awk '{print $1}')"
+      if grep -qx "$INSTANCE3_NAME" <<<"$inst_names"; then
+        info "$INSTANCE3_NAME still listed; destroy may still be finishing (attempt $i/18)..."
+        sleep 10
+      else
+        gone=1; break
+      fi
     else
-      gone=1; break
+      # A failed list must never read as "instance gone" (fix4).
+      list_strikes=$((list_strikes+1))
+      warn "Instance list failed (strike $list_strikes/3); not counting this as destroyed."
+      [ "$list_strikes" -ge 3 ] && break
+      sleep 10
     fi
   done
   [ "$gone" = "1" ] || die "$INSTANCE3_NAME still exists after the Task 5 destroy. The Task 5 checker would fail - delete it in Compute Engine and rerun."
@@ -774,9 +852,9 @@ FAILURES=""
 STATE_LIST="$(terraform state list 2>/dev/null || true)"
 echo "$STATE_LIST"
 for want in 'module.instances.google_compute_instance.tf-instance-1' 'module.instances.google_compute_instance.tf-instance-2' 'module.storage.google_storage_bucket' 'module.network.google_compute_network' 'google_compute_firewall.tf_firewall'; do
-  echo "$STATE_LIST" | grep -q "$want" || FAILURES="$FAILURES state-missing:$want"
+  grep -q "$want" <<<"$STATE_LIST" || FAILURES="$FAILURES state-missing:$want"
 done
-echo "$STATE_LIST" | grep -q "google_compute_instance.$INSTANCE3_NAME" && FAILURES="$FAILURES third-instance-still-in-state"
+grep -q "google_compute_instance.$INSTANCE3_NAME" <<<"$STATE_LIST" && FAILURES="$FAILURES third-instance-still-in-state"
 check_instance() { # name subnet
   local row status mt subnet
   row="$(gcloud compute instances describe "$1" --zone "$ZONE" --project "$PROJECT_ID" \
