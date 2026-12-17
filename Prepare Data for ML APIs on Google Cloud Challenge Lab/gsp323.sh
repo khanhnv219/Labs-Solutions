@@ -1,6 +1,6 @@
 #!/bin/bash
 # GSP323 Prepare Data for ML APIs on Google Cloud: Challenge Lab
-# VERSION: fix8-2026-12-17
+# VERSION: fix9-2026-12-17
 # fix5 (live lab text 2026-12-17): Task 3/4 destinations end in .result;
 # the old normalisation appended /speech-result.json to any non-.json URI,
 # uploading to the wrong object. Now only a trailing-slash URI gains a
@@ -22,7 +22,7 @@
 # with validation; Project ID and region are auto-detected and printed.
 set -uo pipefail
 
-VERSION_MARKER="fix8-2026-12-17"
+VERSION_MARKER="fix9-2026-12-17"
 log()  { echo "[gsp323] $*"; }
 warn() { echo "[gsp323][WARN] $*" >&2; }
 die()  { echo "[gsp323][ERROR] $*" >&2; exit 1; }
@@ -877,7 +877,11 @@ PYEOF
   local hdfs_ok=0 attempt ssh_out=""
   for attempt in 1 2 3 4 5; do
     log "HDFS copy attempt $attempt (cp -f every time: a truncated /data.txt from a killed copy must not be reused)"
-    if ssh_out="$(gcloud compute ssh "$master" --zone="$master_zone" --command="hdfs dfs -cp -f gs://spls/gsp323/data.txt /data.txt; hdfs dfs -ls /data.txt" 2>&1)"; then
+    # --quiet + BatchMode: first SSH from a fresh Cloud Shell otherwise
+    # blocks on gcloud's interactive key/host prompts (live hang 2026-12-17).
+    # timeout bounds each attempt so a stalled connection retries instead
+    # of hanging the run.
+    if ssh_out="$(timeout 240 gcloud --quiet compute ssh "$master" --zone="$master_zone" --ssh-flag="-o BatchMode=yes" --ssh-flag="-o ConnectTimeout=30" --ssh-flag="-o StrictHostKeyChecking=no" --command="hdfs dfs -cp -f gs://spls/gsp323/data.txt /data.txt; hdfs dfs -ls /data.txt" 2>&1)"; then
       printf '%s\n' "$ssh_out" | tail -n 10
       hdfs_ok=1; break
     fi
