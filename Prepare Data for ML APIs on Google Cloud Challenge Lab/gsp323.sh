@@ -1,6 +1,6 @@
 #!/bin/bash
 # GSP323 Prepare Data for ML APIs on Google Cloud: Challenge Lab
-# VERSION: fix5-2026-12-17
+# VERSION: fix6-2026-12-17
 # fix5 (live lab text 2026-12-17): Task 3/4 destinations end in .result;
 # the old normalisation appended /speech-result.json to any non-.json URI,
 # uploading to the wrong object. Now only a trailing-slash URI gains a
@@ -22,7 +22,7 @@
 # with validation; Project ID and region are auto-detected and printed.
 set -uo pipefail
 
-VERSION_MARKER="fix5-2026-12-17"
+VERSION_MARKER="fix6-2026-12-17"
 log()  { echo "[gsp323] $*"; }
 warn() { echo "[gsp323][WARN] $*" >&2; }
 die()  { echo "[gsp323][ERROR] $*" >&2; exit 1; }
@@ -584,19 +584,31 @@ main() {
   mkdir -p "$workdir" && cd "$workdir" || die "Cannot create workdir"
   log "Working directory: $(pwd)"
   storage_cp "gs://spls/gsp323/lab.schema" "./lab.schema" || die "Schema download failed"
-  log "lab.schema (used exactly as downloaded; checker parses this format):"
+  log "lab.schema (Dataflow template JSONPath format, used exactly as downloaded):"
   cat lab.schema
+  # The template schema file wraps the field list ({"BigQuery Schema": [...]});
+  # bq mk rejects that wrapper ("Table schemas must be specified as JSON
+  # lists"), so unwrap a bare list for table creation. The Dataflow job
+  # still receives the original lab.schema via JSONPath.
+  python3 - <<'PYEOF' || die "Could not unwrap lab.schema into a bq schema list"
+import json
+d = json.load(open("lab.schema"))
+fields = d if isinstance(d, list) else (d.get("BigQuery Schema") or d.get("fields") or [])
+assert fields, "no field list found in lab.schema"
+json.dump(fields, open("table-schema.json", "w"))
+print(f"table-schema.json: {len(fields)} fields unwrapped for bq mk")
+PYEOF
   if bq show "$DATASET.$TABLE" >/dev/null 2>&1; then
     log "Resume: table $DATASET.$TABLE exists"
   else
-    run_create_or_exists "Table $DATASET.$TABLE" bq mk --table "$DATASET.$TABLE" lab.schema || die "Table create failed"
+    run_create_or_exists "Table $DATASET.$TABLE" bq mk --table "$DATASET.$TABLE" table-schema.json || die "Table create failed"
   fi
   bq show --format=json "$DATASET.$TABLE" >/tmp/gsp323-table.json || die "Table $DATASET.$TABLE not readable."
   python3 - <<'PYEOF' || die "Table schema does not match lab.schema (see above)."
 import json
 want = json.load(open("lab.schema"))
 if isinstance(want, dict):
-    want = want.get("fields", [])
+    want = want.get("BigQuery Schema") or want.get("fields") or []
 got = json.load(open("/tmp/gsp323-table.json")).get("schema", {}).get("fields", [])
 def sig(fields):
     return sorted((f.get("name",""), f.get("type","")) for f in fields)
