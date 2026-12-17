@@ -1,6 +1,6 @@
 #!/bin/bash
 # GSP323 Prepare Data for ML APIs on Google Cloud: Challenge Lab
-# VERSION: fix6-2026-12-17
+# VERSION: fix7-2026-12-17
 # fix5 (live lab text 2026-12-17): Task 3/4 destinations end in .result;
 # the old normalisation appended /speech-result.json to any non-.json URI,
 # uploading to the wrong object. Now only a trailing-slash URI gains a
@@ -22,7 +22,7 @@
 # with validation; Project ID and region are auto-detected and printed.
 set -uo pipefail
 
-VERSION_MARKER="fix6-2026-12-17"
+VERSION_MARKER="fix7-2026-12-17"
 log()  { echo "[gsp323] $*"; }
 warn() { echo "[gsp323][WARN] $*" >&2; }
 die()  { echo "[gsp323][ERROR] $*" >&2; exit 1; }
@@ -604,7 +604,8 @@ PYEOF
     run_create_or_exists "Table $DATASET.$TABLE" bq mk --table "$DATASET.$TABLE" table-schema.json || die "Table create failed"
   fi
   bq show --format=json "$DATASET.$TABLE" >/tmp/gsp323-table.json || die "Table $DATASET.$TABLE not readable."
-  python3 - <<'PYEOF' || die "Table schema does not match lab.schema (see above)."
+  verify_table_schema() {
+  python3 - <<'PYEOF'
 import json
 want = json.load(open("lab.schema"))
 if isinstance(want, dict):
@@ -618,6 +619,21 @@ if w != g:
     print("want:", w); print("got: ", g); raise SystemExit(1)
 print("Schema verified.")
 PYEOF
+  }
+  if ! verify_table_schema; then
+    # A pre-existing table can carry the lab hint's 16-field Edit-as-text
+    # schema; the Dataflow template loads with lab.schema's 12 fields and
+    # would fail against it. An empty mismatched table is safe to replace.
+    get_bq_rows
+    if [ "${BQ_ROWS:-0}" -gt 0 ]; then
+      die "Table $DATASET.$TABLE schema does not match lab.schema and it already has $BQ_ROWS rows; refusing to drop it. Delete it manually if those rows are disposable, then re-run."
+    fi
+    warn "Table $DATASET.$TABLE schema mismatches lab.schema and the table is empty; dropping and recreating with lab.schema fields."
+    bq rm -f -t "$DATASET.$TABLE" || die "Could not drop mismatched empty table $DATASET.$TABLE"
+    run_create_or_exists "Table $DATASET.$TABLE" bq mk --table "$DATASET.$TABLE" table-schema.json || die "Table recreate failed"
+    bq show --format=json "$DATASET.$TABLE" >/tmp/gsp323-table.json || die "Table $DATASET.$TABLE not readable after recreate."
+    verify_table_schema || die "Table schema still does not match lab.schema after recreate (see above)."
+  fi
 
   local job_id="" rows=""
   get_bq_rows; rows="$BQ_ROWS"
