@@ -1,6 +1,6 @@
 # Prepare Data for ML APIs on Google Cloud: Challenge Lab || [GSP323](https://www.skills.google/focuses/11044?parent=catalog) ||
 
-Version: `fix8-2026-12-17` — aligned with the current lab text (Manual Last Updated August 17, 2026): inputs under `gs://spls/gsp323`, Managed Apache Spark `SparkPageRank`, Speech-to-Text `task3.flac`, Natural Language Odin sentence.
+Version: `fix9-2026-12-17` — aligned with the current lab text (Manual Last Updated August 17, 2026): inputs under `gs://spls/gsp323`, Managed Apache Spark `SparkPageRank`, Speech-to-Text `task3.flac`, Natural Language Odin sentence.
 
 ## Panel values (script prompts for the randomised ones)
 
@@ -20,8 +20,8 @@ Fixed values hardcoded from the lab text: `gs://spls/gsp323/lab.csv`, `lab.schem
 ## Run in Cloud Shell
 
 ```bash
-curl -fsSL "https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/025ef0c4fd15211cdca0f41f2b61e8c4974fa136/Prepare%20Data%20for%20ML%20APIs%20on%20Google%20Cloud%20Challenge%20Lab/gsp323.sh" -o gsp323.sh
-grep -q "fix8-2026-12-17" gsp323.sh && echo "marker OK" || { echo "stale copy - re-download"; }
+curl -fsSL "https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/1f3465c089d7ad4480a4786def614d339f69f693/Prepare%20Data%20for%20ML%20APIs%20on%20Google%20Cloud%20Challenge%20Lab/gsp323.sh" -o gsp323.sh
+grep -q "fix9-2026-12-17" gsp323.sh && echo "marker OK" || { echo "stale copy - re-download"; }
 chmod +x gsp323.sh
 ./gsp323.sh
 ```
@@ -48,7 +48,7 @@ chmod +x gsp323.sh
 - Whether the checker requires the Spark cluster name from the panel or accepts any name (script prompts so a panel name can be entered).
 - `gcloud ml language` availability (REST fallback covers its absence); SSH reachability of the Spark master (script retries, then prints the manual HDFS command).
 
-## fix8-2026-12-17 notes (live lab text)
+## fix9-2026-12-17 notes (live lab text)
 
 - The lab names NO Dataproc cluster: Task 2's hint uses the `$DATAPROC_CLUSTER`
   placeholder. Use `gsp323-cluster` (script default) or any valid name.
@@ -58,7 +58,7 @@ chmod +x gsp323.sh
 - Cluster create flags aligned to the lab hint: image 2.2-debian12,
   pd-standard boot disks, num-masters=1, max-idle=15m.
 
-## fix8-2026-12-17 notes (live error)
+## fix9-2026-12-17 notes (live error)
 
 - `lab.schema` wraps the field list as `{"BigQuery Schema": [...]}` (the
   Dataflow template's JSONPath format). `bq mk` rejects the wrapper
@@ -67,7 +67,7 @@ chmod +x gsp323.sh
   original file for the Dataflow job. The schema-verify parser reads the
   same wrapper key.
 
-## fix8-2026-12-17 notes (live)
+## fix9-2026-12-17 notes (live)
 
 - The lab hint's Edit-as-text schema (16 fields) differs from `lab.schema`
   (12 fields, firstname/surname, registered TIMESTAMP). The Dataflow
@@ -75,10 +75,18 @@ chmod +x gsp323.sh
   fix7 drops and recreates an EMPTY mismatched table; a non-empty mismatch
   still stops for a manual decision.
 
-## fix8-2026-12-17 notes
+## fix9-2026-12-17 notes
 
 - Cluster idle flag gated by CLI help (`--delete-max-idle` on current
   gcloud, `--max-idle` on older builds); cluster ensure loop handles
   DELETING/STOPPED/ERROR and wrong-shape clusters; Speech call retries
   while the API key propagates; Dataflow resubmit gate reads ERROR
   messages; diagnostics filter warning noise (err_tail).
+
+## fix9-2026-12-17 notes (live hang)
+
+- First `gcloud compute ssh` from a fresh Cloud Shell blocks on interactive
+  SSH key generation prompts (create ~/.ssh? passphrase?) and hangs a
+  script silently. The HDFS copy now runs `gcloud --quiet` with
+  BatchMode/ConnectTimeout/StrictHostKeyChecking=no and a 240s timeout
+  per attempt.
