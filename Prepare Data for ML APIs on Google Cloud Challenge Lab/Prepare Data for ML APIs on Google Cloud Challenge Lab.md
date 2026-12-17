@@ -1,6 +1,6 @@
 # Prepare Data for ML APIs on Google Cloud: Challenge Lab || [GSP323](https://www.skills.google/focuses/11044?parent=catalog) ||
 
-Version: `fix4-2026-12-17` — aligned with the current lab text (Manual Last Updated August 17, 2026): inputs under `gs://spls/gsp323`, Managed Apache Spark `SparkPageRank`, Speech-to-Text `task3.flac`, Natural Language Odin sentence.
+Version: `fix5-2026-12-17` — aligned with the current lab text (Manual Last Updated August 17, 2026): inputs under `gs://spls/gsp323`, Managed Apache Spark `SparkPageRank`, Speech-to-Text `task3.flac`, Natural Language Odin sentence.
 
 ## Panel values (script prompts for the randomised ones)
 
@@ -20,8 +20,8 @@ Fixed values hardcoded from the lab text: `gs://spls/gsp323/lab.csv`, `lab.schem
 ## Run in Cloud Shell
 
 ```bash
-curl -fsSL "https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/2b2551fdd0eea7854ffae6be29cf48a738b1f4a8/Prepare%20Data%20for%20ML%20APIs%20on%20Google%20Cloud%20Challenge%20Lab/gsp323.sh" -o gsp323.sh
-grep -q "fix4-2026-12-17" gsp323.sh && echo "marker OK" || { echo "stale copy - re-download"; }
+curl -fsSL "https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/eecdb472ad2e9070c5bf8f8001e331586f20dfe6/Prepare%20Data%20for%20ML%20APIs%20on%20Google%20Cloud%20Challenge%20Lab/gsp323.sh" -o gsp323.sh
+grep -q "fix5-2026-12-17" gsp323.sh && echo "marker OK" || { echo "stale copy - re-download"; }
 chmod +x gsp323.sh
 ./gsp323.sh
 ```
@@ -47,3 +47,13 @@ chmod +x gsp323.sh
 - Dataflow template path `gs://dataflow-templates-$REGION/latest/GCS_Text_to_BigQuery` and `--format='value(job.id)'` in the lab CLI version (job state is polled and printed either way).
 - Whether the checker requires the Spark cluster name from the panel or accepts any name (script prompts so a panel name can be entered).
 - `gcloud ml language` availability (REST fallback covers its absence); SSH reachability of the Spark master (script retries, then prints the manual HDFS command).
+
+## fix5-2026-12-17 notes (live lab text)
+
+- The lab names NO Dataproc cluster: Task 2's hint uses the `$DATAPROC_CLUSTER`
+  placeholder. Use `gsp323-cluster` (script default) or any valid name.
+- Task 3/4 upload destinations end in `.result` and must be used verbatim;
+  fix4 wrongly appended `/speech-result.json`. fix5 uses the URI as given
+  and repairs a mis-normalised saved value.
+- Cluster create flags aligned to the lab hint: image 2.2-debian12,
+  pd-standard boot disks, num-masters=1, max-idle=15m.
