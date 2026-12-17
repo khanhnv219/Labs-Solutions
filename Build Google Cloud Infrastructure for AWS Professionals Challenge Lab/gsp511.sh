@@ -1,6 +1,6 @@
 #!/bin/bash
 # GSP511 - Build Google Cloud Infrastructure for AWS Professionals: Challenge Lab
-# Version marker: fix4-2026-12-17
+# Version marker: fix5-2026-12-17
 # Lab: https://www.skills.google/focuses/60389?parent=catalog (course 687)
 # Manual last updated 2026-11-18, lab last tested 2026-09-07 (checked 2026-12-14).
 #
@@ -20,7 +20,7 @@
 
 set -uo pipefail
 
-MARKER="fix4-2026-12-17"
+MARKER="fix5-2026-12-17"
 POLL_INTERVAL="${POLL_INTERVAL:-15}"
 DEV_VPC="griffin-dev-vpc";  DEV_WP="griffin-dev-wp";    DEV_WP_RANGE="192.168.16.0/20"
 DEV_MGMT="griffin-dev-mgmt"; DEV_MGMT_RANGE="192.168.32.0/20"
@@ -623,18 +623,31 @@ if ! patch_wp_env; then
   patch_wp_env || die "wp-env.yaml still does not validate with ${WP_USER}/${WP_PASSWORD}."
 fi
 kubectl apply -f wp-env.yaml || die "kubectl apply wp-env.yaml failed."
-# Read-back: the applied objects must exist; PVC (if any) must bind.
+# Read-back: the applied objects must exist. PVC binding (fix5, live failure
+# 2026-12-17): GKE's default StorageClasses use WaitForFirstConsumer, so the
+# WordPress PVC stays Pending until the Task 7 deployment's pod is scheduled
+# against it — it can NEVER reach Bound at this point. Requiring Bound here
+# (fix4) died after 180s on a healthy setup. Correct contract: the PVC must
+# exist and not be Lost; Pending is expected and fine. The Bound requirement
+# moves to Task 7, after the deployment is applied.
 kubectl get secrets,pvc 2>/dev/null | sed 's/^/    /' || true
-PVC_PHASE="$(kubectl get pvc -o jsonpath='{.items[0].status.phase}' 2>/dev/null || true)"
-if [ -n "$PVC_PHASE" ]; then
-  pvc_start=$SECONDS
-  while [ "$PVC_PHASE" != "Bound" ] && [ $((SECONDS-pvc_start)) -lt 180 ]; do
-    log "PVC phase poll (elapsed $((SECONDS-pvc_start))s/180s): ${PVC_PHASE}"
-    sleep 15
-    PVC_PHASE="$(kubectl get pvc -o jsonpath='{.items[0].status.phase}' 2>/dev/null || true)"
-  done
-  [ "$PVC_PHASE" = "Bound" ] || { kubectl describe pvc 2>&1 | tail -n 20; die "PVC did not reach Bound (phase=${PVC_PHASE:-unknown})."; }
-  log "PVC Bound."
+PVC_NAMES="$(kubectl get pvc -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' 2>/dev/null || true)"
+if [ -n "$PVC_NAMES" ]; then
+  while IFS= read -r pvc_name; do
+    [ -n "$pvc_name" ] || continue
+    pvc_phase="$(kubectl get pvc "$pvc_name" -o jsonpath='{.status.phase}' 2>/dev/null || true)"
+    pvc_sc="$(kubectl get pvc "$pvc_name" -o jsonpath='{.spec.storageClassName}' 2>/dev/null || true)"
+    sc_mode=""
+    [ -n "$pvc_sc" ] && sc_mode="$(kubectl get storageclass "$pvc_sc" -o jsonpath='{.volumeBindingMode}' 2>/dev/null || true)"
+    case "$pvc_phase" in
+      Bound) log "PVC ${pvc_name}: Bound." ;;
+      Pending) log "PVC ${pvc_name}: Pending (storageClass=${pvc_sc:-default} bindingMode=${sc_mode:-unknown}) — expected until the Task 7 pod is scheduled; Bound is enforced after the deployment is applied." ;;
+      Lost) kubectl describe pvc "$pvc_name" 2>&1 | tail -n 20; die "PVC ${pvc_name} is Lost." ;;
+      *) warn "PVC ${pvc_name}: phase unreadable ('${pvc_phase}'); continuing — Task 7 enforces Bound." ;;
+    esac
+  done <<<"$PVC_NAMES"
+else
+  warn "No PVC found after applying wp-env.yaml; Task 7 will surface any volume problem."
 fi
 
 PROXY_SA="cloud-sql-proxy@${PROJECT_ID}.iam.gserviceaccount.com"
@@ -707,6 +720,48 @@ SVC_PORT="$(kubectl get svc "$WP_SVC" -o jsonpath='{.spec.ports[0].port}')"
 log "WordPress service: ${WP_SVC} type=${SVC_TYPE} port=${SVC_PORT}"
 [ "$SVC_TYPE" = "LoadBalancer" ] && [ "$SVC_PORT" = "80" ] \
   || die "Service ${WP_SVC} is ${SVC_TYPE}:${SVC_PORT}, expected LoadBalancer:80."
+
+# PVC Bound is enforced HERE (fix5): with WaitForFirstConsumer the claim only
+# binds once the deployment's pod is scheduled, which needs the deployment
+# applied first. Poll every PVC by name; a provisioning failure surfaces in
+# describe/events long before the budget ends, so check events at 120s and
+# stop early on a hard provisioning error instead of waiting out the clock.
+poll_pvcs_bound() {
+  local budget="${1:-300}" start=$SECONDS names="" phase="" all_bound=1 checked_events=0
+  names="$(kubectl get pvc -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' 2>/dev/null || true)"
+  [ -n "$names" ] || { log "No PVCs to bind; skipping PVC poll."; return 0; }
+  while [ $((SECONDS - start)) -lt "$budget" ]; do
+    all_bound=1
+    while IFS= read -r pvc_name; do
+      [ -n "$pvc_name" ] || continue
+      phase="$(kubectl get pvc "$pvc_name" -o jsonpath='{.status.phase}' 2>/dev/null || true)"
+      log "PVC poll (elapsed $((SECONDS-start))s/${budget}s): ${pvc_name} phase=${phase:-unreadable}"
+      [ "$phase" = "Bound" ] || all_bound=0
+      if [ "$phase" = "Lost" ]; then
+        kubectl describe pvc "$pvc_name" 2>&1 | tail -n 25
+        die "PVC ${pvc_name} is Lost."
+      fi
+    done <<<"$names"
+    [ "$all_bound" = "1" ] && { log "All PVCs Bound."; return 0; }
+    if [ "$checked_events" = "0" ] && [ $((SECONDS-start)) -ge 120 ]; then
+      checked_events=1
+      local ev; ev="$(kubectl get events --field-selector reason=ProvisioningFailed -o jsonpath='{range .items[*]}{.message}{"\n"}{end}' 2>/dev/null || true)"
+      if [ -n "$ev" ]; then
+        warn "PVC provisioning is failing (not just slow): ${ev}"
+        kubectl describe pvc 2>&1 | tail -n 30
+        die "PVC provisioning failed; see events above."
+      fi
+      log "PVC still Pending at 120s but no ProvisioningFailed events; pod scheduling/provisioning may still be in flight."
+    fi
+    sleep 10
+  done
+  warn "PVC(s) did not reach Bound in ${budget}s. Diagnostics:"
+  kubectl get pvc,pods -o wide 2>&1 | head -n 30
+  kubectl describe pvc 2>&1 | tail -n 30
+  kubectl get events --sort-by=.lastTimestamp 2>&1 | tail -n 15
+  return 1
+}
+poll_pvcs_bound 300 || die "WordPress PVC did not bind after the deployment was applied; see diagnostics above."
 
 get_lb_ip() {
   kubectl get svc "$WP_SVC" -o jsonpath='{.status.loadBalancer.ingress[0].ip}' 2>/dev/null | tr -d '[:space:]'
