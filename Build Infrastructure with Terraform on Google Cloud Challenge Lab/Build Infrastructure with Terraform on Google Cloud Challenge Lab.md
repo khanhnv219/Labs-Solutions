@@ -1,14 +1,14 @@
 # Build Infrastructure with Terraform on Google Cloud: Challenge Lab (GSP345)
 
-Course 636 · 5 credits · Manual last updated 2026-11-02 · Script marker: `fix3-2026-12-16`
+Course 636 · 5 credits · Manual last updated 2026-11-02 · Script marker: `fix4-2026-12-17`
 
 ## Run
 
 In Cloud Shell (after starting the lab):
 
 ```bash
-curl -LO "https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/a23876e0ae38fb88761b26af7f0e42aa01ce7761/Build%20Infrastructure%20with%20Terraform%20on%20Google%20Cloud%20Challenge%20Lab/gsp345.sh"
-grep "fix3-2026-12-16" gsp345.sh
+curl -LO "https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/1c450f1d2d7339119d128a446a5fe16f5373cc15/Build%20Infrastructure%20with%20Terraform%20on%20Google%20Cloud%20Challenge%20Lab/gsp345.sh"
+grep "fix4-2026-12-17" gsp345.sh
 bash gsp345.sh
 ```
 
@@ -65,3 +65,18 @@ Progress is tracked in `~/gsp345-tf/.gsp345-stage` and inferred from Terraform s
 - Task 6 wiring now uses module outputs (`module.network.network_self_link`, `module.network.subnets["<region>/subnet-01"].self_link`) so Terraform orders subnet creation before the instance move; the firewall uses the module self-link too.
 - Import alignment uses each instance's exact boot-image self-link, and applies run from a saved plan with a destroy guard: a plan that would replace tf-instance-1/2 outside Task 6 stops the run with the diff shown.
 - Provider/module resolution is printed after every init (network module 10.0.0 allows google < 7, so ~> 6.0 resolves). Panel values persist across reruns; check pauses happen before the stage is saved; final verification is a hard gate. Mock tests: 21/21 (stubbed terraform/gcloud). Not yet run live.
+
+## fix4-2026-12-17 audit notes
+
+- Top-level `local` removed (stage 5 `gone` was unset under `set -u`).
+- Stage 5 destroy confirmation now requires a successful instance list;
+  a failed list is a strike, never "destroyed".
+- Stage 3 detects an already-migrated remote state and verifies instead
+  of re-migrating (resume after a mid-stage-3 stop).
+- Workdir project guard: a fresh lab project archives the old
+  `~/gsp345-tf` instead of reusing its state/panel values.
+- Network/subnetwork wired as full selfLinks (exact state match, no
+  replacement diff); google-beta provider declared for network module
+  10.0.0 (registry requires google + google-beta >= 4.64, < 7).
+- Task 4 machine type e2-standard-2 applies to all three instances
+  (official lab text).
