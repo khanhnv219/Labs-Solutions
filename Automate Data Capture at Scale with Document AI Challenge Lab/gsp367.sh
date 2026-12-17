@@ -1,12 +1,12 @@
 #!/bin/bash
 # GSP367 - Automate Data Capture at Scale with Document AI: Challenge Lab
-# Version marker: fix2-2026-12-15
+# Version marker: fix3-2026-12-17
 # Lab: https://www.skills.google/focuses/34185?parent=catalog (course 674)
 # Manual last updated 2026-11-17, lab last tested 2026-11-21 (checked 2026-12-14).
 #
 # What this script does (Tasks 1-5, run straight through, resume-safe):
 #   1. Enables/checks APIs and copies gs://spls/gsp367/* to ~/document-ai-challenge
-#   2. Creates/reuses the Document AI Form Parser processor "form-processor" (US)
+#   2. Creates/reuses the Document AI Form Parser processor "finance-processor" (US)
 #      via the Document AI REST API and polls its state until ENABLED
 #   3. Creates the input/output/archived buckets, BigQuery dataset + table
 #   4. Grants the two IAM bindings from the lab text and deploys the Gen2
@@ -18,8 +18,8 @@
 
 set -uo pipefail
 
-MARKER="fix2-2026-12-15"
-PROCESSOR_NAME="form-processor"
+MARKER="fix3-2026-12-17"
+PROCESSOR_NAME="finance-processor"
 PROCESSOR_TYPE="FORM_PARSER_PROCESSOR"
 PARSER_LOCATION="us"
 DATASET="invoice_parser_results"
@@ -393,12 +393,44 @@ enforce_bucket() { # bucket
   json="$(gcloud storage buckets describe "gs://${bucket}" --format=json 2>/dev/null)" \
     || die "Bucket gs://${bucket} not readable after create."
   loc="$(printf '%s' "$json" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("location",""))')"
-  cls="$(printf '%s' "$json" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("storageClass",""))')"
-  ubla="$(printf '%s' "$json" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("iamConfiguration",{}).get("uniformBucketLevelAccess",{}).get("enabled",""))')"
+  cls="$(printf '%s' "$json" | python3 -c '
+import json,sys
+d=json.load(sys.stdin)
+def find(o,keys):
+    if isinstance(o,dict):
+        for k,v in o.items():
+            if k.lower().replace("_","") in keys and not isinstance(v,(dict,list)):
+                return v
+        for v in o.values():
+            r=find(v,keys)
+            if r not in (None,""): return r
+    return ""
+print(find(d,{"storageclass","defaultstorageclass"}))')"
+  ubla="$(printf '%s' "$json" | python3 -c '
+import json,sys
+d=json.load(sys.stdin)
+def find(o):
+    if isinstance(o,dict):
+        for k,v in o.items():
+            lk=k.lower().replace("_","")
+            if lk=="uniformbucketlevelaccess":
+                if isinstance(v,dict): return v.get("enabled","")
+                return v
+            if lk in ("uniformbucketlevelaccessenabled","ubla"): return v
+        for v in o.values():
+            r=find(v)
+            if r not in (None,""): return r
+    return ""
+print(find(d))')"
   loc="$(norm_state "$loc")"; cls="$(norm_state "$cls")"
   local want_loc; want_loc="$(norm_state "$REGION")"
   log "Bucket gs://${bucket}: location=${loc} class=${cls} uniformAccess=${ubla}"
-  if [ "$loc" = "$want_loc" ] && [ "$cls" = "STANDARD" ] && [ "$ubla" = "True" ]; then
+  ubla="$(printf '%s' "$ubla" | tr '[:upper:]' '[:lower:]')"
+  if [ "$loc" = "$want_loc" ] && [ "$cls" = "STANDARD" ] && [ "$ubla" = "true" ]; then
+    return 0
+  fi
+  if [ -z "$cls" ] || [ -z "$ubla" ]; then
+    warn "Bucket gs://${bucket}: storage class / uniform-access not readable from describe JSON (class='${cls}' uniformAccess='${ubla}'); bucket was created with STANDARD + uniform access flags, continuing without recreate."
     return 0
   fi
   warn "Bucket gs://${bucket} shape mismatch (want location=${want_loc} class=STANDARD uniformAccess=True)."
