@@ -1,6 +1,6 @@
 #!/bin/bash
 # GSP323 Prepare Data for ML APIs on Google Cloud: Challenge Lab
-# VERSION: fix9-2026-12-17
+# VERSION: fix10-2026-12-17
 # fix5 (live lab text 2026-12-17): Task 3/4 destinations end in .result;
 # the old normalisation appended /speech-result.json to any non-.json URI,
 # uploading to the wrong object. Now only a trailing-slash URI gains a
@@ -22,7 +22,7 @@
 # with validation; Project ID and region are auto-detected and printed.
 set -uo pipefail
 
-VERSION_MARKER="fix9-2026-12-17"
+VERSION_MARKER="fix10-2026-12-17"
 log()  { echo "[gsp323] $*"; }
 warn() { echo "[gsp323][WARN] $*" >&2; }
 die()  { echo "[gsp323][ERROR] $*" >&2; exit 1; }
@@ -453,7 +453,10 @@ get_api_key() {
     local name
     name="$(gcloud services api-keys list --filter='displayName=gsp323' --format='value(name)' 2>/dev/null | head -n 1)"
     if [ -z "$name" ]; then
+      # Current gcloud refuses unrestricted keys ("API keys must be created
+      # with API target restrictions"); target the two ML APIs this lab uses.
       run_create_or_exists "API key gsp323" gcloud services api-keys create --display-name=gsp323 \
+        --api-target=service=speech.googleapis.com --api-target=service=language.googleapis.com \
         || die "API key create failed (see stderr above)"
       name="$(gcloud services api-keys list --filter='displayName=gsp323' --format='value(name)' 2>/dev/null | head -n 1)"
     fi
@@ -474,7 +477,7 @@ def call(url, method="GET", body=None):
         return json.loads(urllib.request.urlopen(req).read().decode())
     except urllib.error.HTTPError as e:
         print(f"HTTP {e.code}: {e.read().decode()[:500]}", file=sys.stderr); sys.exit(1)
-op = call(f"https://apikeys.googleapis.com/v2/projects/{num}/locations/global/keys", "POST", {"displayName": "gsp323"})
+op = call(f"https://apikeys.googleapis.com/v2/projects/{num}/locations/global/keys", "POST", {"displayName": "gsp323", "restrictions": {"apiTargets": [{"service": "speech.googleapis.com"}, {"service": "language.googleapis.com"}]}})
 for _ in range(30):
     if op.get("error"):
         print("Operation error:", json.dumps(op["error"])[:500], file=sys.stderr); sys.exit(1)
