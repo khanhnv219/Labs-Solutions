@@ -1,6 +1,6 @@
 #!/bin/bash
 # GSP101 Deploy and Troubleshoot a Website: Challenge Lab
-# Marker: fix3-2026-12-16
+# Marker: fix4-2026-12-17
 # Matched to lab manual last updated November 7, 2026 (focuses/1734).
 # Tasks: 1 create Linux VM (panel name/zone), 2 enable public HTTP
 # access (tag + firewall), 3 run Apache2, 4 test server serves the
@@ -9,7 +9,7 @@
 # Task 1 text, so the script prompts for them (validated, no defaults).
 set -uo pipefail
 
-MARKER="fix3-2026-12-16"
+MARKER="fix4-2026-12-17"
 FW_RULE="allow-http"
 MACHINE_TYPE="e2-medium"
 HTTP_TAG="http-server"
@@ -619,7 +619,7 @@ poll_http() {
   local max="$1" i=0 code="" verdict="" body="" elapsed=0 serial_checked=0
   body="$(mktemp /tmp/gsp101_body.XXXXXX.html)"
   for ((i=1; i<=max; i++)); do
-    code="$(curl -s -o "$body" -w '%{http_code}' --max-time 15 "http://${EXTERNAL_IP}/" 2>/dev/null || echo 000)"
+    code="$(curl -s -o "$body" -w '%{http_code}' --max-time 15 "http://${EXTERNAL_IP}/" 2>/dev/null)"; code="${code:-000}"; code="${code: -3}"
     verdict="$(classify_http "$code" "$body")"
     log "HTTP poll ${i}/${max} [${elapsed}s]: http://${EXTERNAL_IP}/ -> HTTP ${code} -> ${verdict}"
     case "$verdict" in
@@ -669,12 +669,12 @@ ssh_fix_apache() {
     sudo systemctl restart apache2 || sudo service apache2 restart
     echo '--- apache status ---'; (systemctl is-active apache2 || service apache2 status) 2>&1 | head -n 5
     ok=0; n=0
-    while [ "$n" -lt 6 ]; do
+    while [ "\$n" -lt 6 ]; do
       if curl -s --max-time 10 http://127.0.0.1/ | grep -q 'Hello World!'; then ok=1; break; fi
-      n=$((n+1)); sleep 10
+      n=\$((n+1)); sleep 10
     done
     echo '--- local curl ---'; curl -s -i http://127.0.0.1/ 2>&1 | head -n 10
-    if [ "$ok" != "1" ]; then echo 'LOCAL_CHECK_FAILED'; sudo tail -n 20 /var/log/apache2/error.log 2>/dev/null || true; exit 1; fi
+    if [ "\$ok" != "1" ]; then echo 'LOCAL_CHECK_FAILED'; sudo tail -n 20 /var/log/apache2/error.log 2>/dev/null || true; exit 1; fi
     echo 'LOCAL_CHECK_OK'
   " || die "SSH Apache repair failed (local Hello World! check enforced on the VM). Read output above, fix, rerun."
 }
