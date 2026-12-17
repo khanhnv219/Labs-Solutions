@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # GSP319 Build a Website on Google Cloud: Challenge Lab
-# marker: fix3-2026-12-16
+# marker: fix3-2026-12-17
 # Course 638. Manual last updated 2026-08-04 (skills.google/focuses/11765).
 #
 # Panel values randomised per lab instance (prompted, copy from YOUR task text):
@@ -13,7 +13,7 @@
 # Cluster right-sized per current lab: zonal, 3 nodes, e2-medium.
 set -uo pipefail
 
-MARKER="fix3-2026-12-16"
+MARKER="fix3-2026-12-17"
 echo "=== GSP319 script marker: $MARKER ==="
 
 die()  { echo "ERROR: $*" >&2; exit 1; }
@@ -48,9 +48,10 @@ check_cmd "kubectl" kubectl version --client || die "kubectl unavailable in this
 
 # ------------------------------------------------- APIs: check-first, warn
 for api in cloudbuild.googleapis.com container.googleapis.com artifactregistry.googleapis.com; do
-  # SIGPIPE-safe (sweep 2026-12-16): capture the list first; 'list | grep -qx' under pipefail false-negatives.
+  # Capture first, then match: grep -q in a pipeline under pipefail can
+  # SIGPIPE the producer and flip a match into a false "not enabled".
   enabled_list="$(gcloud services list --enabled --project "$PROJECT_ID" \
-       --filter="config.name=$api" --format="value(config.name)" 2>/dev/null)" || true
+       --filter="config.name=$api" --format="value(config.name)" 2>/dev/null || true)"
   if grep -qx "$api" <<<"$enabled_list"; then
     info "API already enabled: $api"
   else
@@ -71,7 +72,7 @@ prompt_value() { # varname label regex hint
   local var="$1" label="$2" regex="$3" hint="$4" val=""
   val="${!var:-}"
   val="$(printf '%s' "$val" | tr -d '[:space:]')"
-  if printf '%s' "$val" | grep -Eq "$regex"; then
+  if [[ "$val" =~ $regex ]]; then
     info "$var=$val (from env/state; validated)"
     printf -v "$var" '%s' "$val"
     return 0
@@ -82,7 +83,7 @@ prompt_value() { # varname label regex hint
       die "Input ended (EOF) while waiting for $var. Re-run interactively and copy the value from your task text."
     fi
     val="$(printf '%s' "$val" | tr -d '[:space:]')"
-    if printf '%s' "$val" | grep -Eq "$regex"; then break; fi
+    if [[ "$val" =~ $regex ]]; then break; fi
     warn "Value '$val' does not match the expected format. Try again."
   done
   printf -v "$var" '%s' "$val"
@@ -152,10 +153,10 @@ ar_repo_exists() {
       --project "$PROJECT_ID" >/dev/null 2>&1
   else
     local tok; tok="$(gcloud auth print-access-token 2>/dev/null)" || return 1
-    # SIGPIPE-safe form (sweep 2026-12-16): capture the code, compare directly.
-    local ar_code; ar_code="$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $tok" \
-      "https://artifactregistry.googleapis.com/v1/projects/$PROJECT_ID/locations/$REGION/repositories/$AR_REPO" 2>/dev/null)" || true
-    [ "$ar_code" = "200" ]
+    local http_code=""
+    http_code="$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $tok" \
+      "https://artifactregistry.googleapis.com/v1/projects/$PROJECT_ID/locations/$REGION/repositories/$AR_REPO" || echo "000")"
+    [ "$http_code" = "200" ]
   fi
 }
 ar_repo_create() {
@@ -165,7 +166,7 @@ ar_repo_create() {
       --location "$REGION" --project "$PROJECT_ID" \
       --description="GSP319 FancyStore images" 2>&1 >/dev/null)"; then
       info "Artifact Registry repo created (CLI route)."
-    elif printf '%s' "$err" | grep -qiE 'ALREADY_EXISTS|already exists'; then
+    elif grep -qiE 'ALREADY_EXISTS|already exists' <<<"$err"; then
       info "Artifact Registry repo already exists (resume)."
     else
       printf '%s\n' "$err" >&2
@@ -189,6 +190,7 @@ ar_repo_create() {
   local start=$SECONDS
   while ! ar_repo_exists; do
     [ $((SECONDS-start)) -gt 120 ] && die "Artifact Registry repo $AR_REPO not readable 120s after create."
+    info "AR repo read-back poll (elapsed $((SECONDS-start))s/120s): not readable yet"
     sleep 10
   done
   info "Artifact Registry repo verified: $AR_HOST/$PROJECT_ID/$AR_REPO"
@@ -236,6 +238,7 @@ build_image() { # name dir
   [ -f "$dir/Dockerfile" ] || die "No Dockerfile in $dir (lab source layout changed? list the dir and check)."
   hash="$(source_hash "$dir")"
   [ -n "$hash" ] || die "Could not hash sources in $dir."
+  [ -n "${REPO_DIR:-}" ] || die "Internal error: REPO_DIR unset before build_image."
   hash_file="$REPO_DIR/.gsp319-hash-$name"
   if image_exists "$ref" && [ -f "$hash_file" ] && [ "$(cat "$hash_file")" = "$hash" ]; then
     info "Image $ref already built from the current sources (hash $hash); skipping build."
@@ -274,8 +277,11 @@ ls -1
 
 # Node: lab step 3 refreshes node via nvm; runtime-check instead of assuming.
 if [ -s "$HOME/.nvm/nvm.sh" ]; then
+  # nvm.sh may reference unset vars; source it with nounset off, then restore.
+  set +u
   # shellcheck disable=SC1091
   . "$HOME/.nvm/nvm.sh"
+  set -u
 fi
 if ! command -v node >/dev/null 2>&1; then
   warn "node not on PATH. Trying nvm install --lts..."
@@ -345,7 +351,7 @@ ensure_cluster() {
     if err="$(gcloud container clusters create "$CLUSTER_NAME" --zone "$ZONE" \
       --num-nodes 3 --machine-type e2-medium --project "$PROJECT_ID" 2>&1 >/dev/null)"; then
       info "Cluster created."
-    elif printf '%s' "$err" | grep -qiE 'ALREADY_EXISTS|already exists'; then
+    elif grep -qiE 'ALREADY_EXISTS|already exists' <<<"$err"; then
       info "Cluster already exists (resume)."
     else
       printf '%s\n' "$err" >&2
@@ -413,35 +419,28 @@ svc_ip() { # name
 }
 
 wait_http() { # name url marker-regex timeout-seconds
-  local name="$1" url="$2" marker="$3" timeout="${4:-600}" start=$SECONDS code="" body="" restarted=0 auth_strikes=0 nf_strikes=0
+  local name="$1" url="$2" marker="$3" timeout="${4:-600}" start=$SECONDS code="" body="" restarted=0 diagnosed=0
   info "Polling $url (expect HTTP 200 + content marker /$marker/)..."
   while [ $((SECONDS-start)) -lt "$timeout" ]; do
     body="$(curl -s -m 10 -w $'\n%{http_code}' "$url" 2>/dev/null || true)"
     code="$(printf '%s' "$body" | tail -1)"
-    if [ "$code" = "200" ] && printf '%s' "$body" | grep -Eqi "$marker"; then
+    if [ "$code" = "200" ] && grep -Eqi "$marker" <<<"$body"; then
       info "$name OK: HTTP 200 with expected content at $url"
       return 0
     fi
     info "$name poll (elapsed $((SECONDS-start))s/${timeout}s): HTTP ${code:-none}"
-    # Readiness classification (sweep 2026-12-16, GSP541 class): persistent
-    # 401/403 = auth layer blocks before the app; persistent 404 = app reached,
-    # route wrong. Neither heals by polling - diagnose and stop early.
-    case "$code" in
-      401|403) auth_strikes=$((auth_strikes+1)) ;;
-      *) auth_strikes=0 ;;
-    esac
-    if [ "$code" = "404" ]; then nf_strikes=$((nf_strikes+1)); else nf_strikes=0; fi
-    if [ "$auth_strikes" -ge 3 ] || [ "$nf_strikes" -ge 4 ]; then
-      warn "$name: HTTP $code persisted (auth strikes=$auth_strikes, 404 strikes=$nf_strikes) - the app/auth layer is answering wrongly, not still starting. Stopping early; diagnostics:"
-      kubectl get pods,services -o wide || true
-      kubectl logs "deployment/$name" --tail=20 2>/dev/null || true
-      echo "Last response body snippet:"; echo "$body" | head -20
-      return 1
-    fi
     if [ "$restarted" = "0" ] && [ $((SECONDS-start)) -ge 180 ]; then
       warn "No healthy response after 180s; corrective action: rollout restart $name."
       kubectl rollout restart "deployment/$name" >/dev/null 2>&1 || true
       restarted=1
+    fi
+    if [ "$diagnosed" = "0" ] && [ $((SECONDS-start)) -ge 360 ]; then
+      warn "Still unhealthy after 360s; mid-poll diagnostics + second restart for $name."
+      kubectl get pods,endpoints -o wide >&2 || true
+      kubectl rollout status "deployment/$name" --timeout=60s >&2 || true
+      kubectl logs "deployment/$name" --tail=20 >&2 2>/dev/null || true
+      kubectl rollout restart "deployment/$name" >/dev/null 2>&1 || true
+      diagnosed=1
     fi
     sleep 15
   done
@@ -454,11 +453,17 @@ wait_http() { # name url marker-regex timeout-seconds
 }
 
 wait_lb_ip() { # name -> echoes IP (diagnostics go to stderr, never stdout)
-  local name="$1" ip="" start=$SECONDS
+  local name="$1" ip="" start=$SECONDS diagnosed=0
   while [ $((SECONDS-start)) -lt 600 ]; do
     ip="$(svc_ip "$name")"
     [ -n "$ip" ] && { echo "$ip"; return 0; }
     info "LB IP poll for $name (elapsed $((SECONDS-start))s/600s): not assigned yet" >&2
+    if [ "$diagnosed" = "0" ] && [ $((SECONDS-start)) -ge 300 ]; then
+      warn "No LB IP after 300s for $name; mid-poll service diagnostics:"
+      kubectl describe service "$name" >&2 2>/dev/null | tail -30 || true
+      kubectl get endpoints "$name" -o wide >&2 || true
+      diagnosed=1
+    fi
     sleep 15
   done
   warn "No LoadBalancer IP for $name after timeout."

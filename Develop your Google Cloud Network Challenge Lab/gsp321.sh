@@ -3,7 +3,7 @@
 # Course: Develop Your Google Cloud Network (course_templates/625)
 # Lab page: https://www.skills.google/focuses/10603
 #           (Manual Last Updated November 18, 2026; Lab Last Tested September 08, 2026)
-# Version marker: fix3-2026-12-16
+# Version marker: fix4-2026-12-17
 #
 # Task 1: griffin-dev-vpc + griffin-dev-wp 192.168.16.0/20 + griffin-dev-mgmt 192.168.32.0/20
 # Task 2: griffin-prod-vpc + griffin-prod-wp 192.168.48.0/20 + griffin-prod-mgmt 192.168.64.0/20
@@ -25,7 +25,7 @@
 # with read -p only when detection fails. Project ID is auto-detected and
 # printed. Reruns are resume-safe: finished tasks are verified and skipped.
 
-MARKER="fix3-2026-12-16"
+MARKER="fix4-2026-12-17"
 set -uo pipefail
 echo "=== GSP321 script marker: $MARKER ==="
 echo "ALIGN-ON-LAB-OPEN: SQL tier db-n1-standard-1 + MYSQL_8_0, bastion e2-medium, cluster 2 x e2-standard-4, uptime display name 'Wordpress Uptime' come from the lab text this solution was built against; if your panel differs, stop and align before running."
@@ -466,13 +466,39 @@ poll_wordpress_http() { # poll_wordpress_http <ip>
 
 # ---------- Tasks 1-2: VPCs and subnets ----------
 network_subnet_mode() { # network_subnet_mode <name> -> CUSTOM|AUTO|ABSENT|PARSE_ERROR
+  # gcloud exposes the mode as x_gcloud_subnet_mode; value(subnetMode) reads
+  # empty on current CLI builds (verified live in GSP511, 2026-12-17), so try
+  # the real field first, then a JSON describe parsed case-insensitively.
+  # An empty parse is a parser failure, never a mode mismatch.
   local out rc
-  out="$(gcloud compute networks describe "$1" --project="$PROJECT_ID" --format='value(subnetMode)' 2>/tmp/gsp321-net.err)"; rc=$?
+  out="$(gcloud compute networks describe "$1" --project="$PROJECT_ID" --format='value(x_gcloud_subnet_mode)' 2>/tmp/gsp321-net.err)"; rc=$?
   if [[ "$rc" != "0" ]]; then
     if grep -qi 'not found\|404' /tmp/gsp321-net.err 2>/dev/null; then echo "ABSENT"; else echo "PARSE_ERROR"; fi
     return 0
   fi
   out="$(normalize_state "$out")"
+  if [[ -z "$out" ]]; then
+    out="$(gcloud compute networks describe "$1" --project="$PROJECT_ID" --format=json 2>/tmp/gsp321-net.err | python3 -c '
+import json,sys
+def find(o):
+    if isinstance(o,dict):
+        for k,v in o.items():
+            if k.lower() in ("x_gcloud_subnet_mode","subnetmode") and isinstance(v,str): return v
+        for v in o.values():
+            r=find(v)
+            if r: return r
+    if isinstance(o,list):
+        for v in o:
+            r=find(v)
+            if r: return r
+    return ""
+try:
+    print(find(json.load(sys.stdin)))
+except Exception:
+    print("")
+' 2>/dev/null || true)"
+    out="$(normalize_state "$out")"
+  fi
   [[ -n "$out" ]] || { echo "PARSE_ERROR"; return 0; }
   echo "$out"
 }
@@ -503,8 +529,20 @@ ensure_network() { # ensure_network <name>
       ;;
   esac
   mode="$(network_subnet_mode "$name")"
-  [[ "$mode" == "CUSTOM" ]] || die "Read-back: network $name subnetMode is $mode, not CUSTOM. The Task 1/2 checker would fail - fix the network mode and rerun."
-  log "Read-back verified: network $name is CUSTOM subnet mode."
+  case "$mode" in
+    CUSTOM)
+      log "Read-back verified: network $name is CUSTOM subnet mode."
+      ;;
+    AUTO)
+      die "Read-back: network $name subnet mode is AUTO, not CUSTOM. The Task 1/2 checker would fail - fix the network mode and rerun."
+      ;;
+    *)
+      # Mode unreadable via CLI after a custom-mode create/convert: warn and
+      # let subnet creation + read-back below prove the shape, instead of
+      # dying on a parser failure (GSP511 fix4 precedent, 2026-12-17).
+      warn "Read-back: network $name subnet mode unreadable (mode=$mode); continuing - subnets are created and verified next."
+      ;;
+  esac
 }
 
 ensure_subnet() { # ensure_subnet <name> <network> <cidr>

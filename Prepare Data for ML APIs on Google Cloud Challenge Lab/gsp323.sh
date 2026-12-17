@@ -1,6 +1,12 @@
 #!/bin/bash
 # GSP323 Prepare Data for ML APIs on Google Cloud: Challenge Lab
-# VERSION: fix4-2026-12-16
+# VERSION: fix4-2026-12-17
+# fix4 (audit 2026-12-17): cli_has captures help + strips ANSI + matches
+# subcommands (no grep -q SIGPIPE under pipefail); all grep -q pipelines
+# converted to herestrings/[[ =~ ]]; poll_state fails fast on NOT_FOUND
+# and prints mid-poll diagnostics every 300s; value(zone) basename,
+# case-insensitive disabled check, PROJECT_NUMBER empty guard, region
+# fallback via JSON parse, DF_FOUND_* global init.
 # Aligned with focuses/11044 (Manual Last Updated August 17, 2026): Dataflow
 # GCS_Text_to_BigQuery from gs://spls/gsp323, Managed Apache Spark SparkPageRank,
 # Speech-to-Text on task3.flac, Natural Language entities on the Odin sentence.
@@ -8,7 +14,7 @@
 # with validation; Project ID and region are auto-detected and printed.
 set -uo pipefail
 
-VERSION_MARKER="fix4-2026-12-16"
+VERSION_MARKER="fix4-2026-12-17"
 log()  { echo "[gsp323] $*"; }
 warn() { echo "[gsp323][WARN] $*" >&2; }
 die()  { echo "[gsp323][ERROR] $*" >&2; exit 1; }
@@ -23,13 +29,32 @@ detect_project() {
   [[ "$PROJECT_ID" =~ ^[a-z][a-z0-9-]*[a-z0-9]$ ]] || die "Invalid Project ID: '$PROJECT_ID'"
   export PROJECT_ID
   PROJECT_NUMBER="$(gcloud projects describe "$PROJECT_ID" --format='value(projectNumber)' 2>/dev/null || true)"
+  if [ -z "${PROJECT_NUMBER:-}" ]; then
+    PROJECT_NUMBER="$(gcloud projects describe "$PROJECT_ID" --format='value(projectNumber)' 2>/dev/null || true)"
+  fi
   export PROJECT_NUMBER
-  log "PROJECT_ID=$PROJECT_ID PROJECT_NUMBER=${PROJECT_NUMBER:-unknown}"
+  # Empty projectNumber would silently corrupt the compute-SA and
+  # service-agent names built from it; fail here with a clear message.
+  [ -n "${PROJECT_NUMBER:-}" ] || die "Project number unreadable for $PROJECT_ID (value(projectNumber) came back empty twice). Run 'gcloud projects describe $PROJECT_ID' to see the error, fix it, then re-run."
+  log "PROJECT_ID=$PROJECT_ID PROJECT_NUMBER=$PROJECT_NUMBER"
 }
 
 detect_region() {
   REGION="${REGION:-$(gcloud config get-value compute/region 2>/dev/null || true)}"
-  [ -z "${REGION:-}" ] && REGION="$(gcloud compute project-info describe --format='value(commonInstanceMetadata.items[google-compute-default-region])' 2>/dev/null || true)"
+  if [ -z "${REGION:-}" ]; then
+    # JSON parse instead of a value() projection over the items list:
+    # the projection form returns empty on some gcloud builds.
+    REGION="$(gcloud compute project-info describe --format=json 2>/dev/null | python3 -c '
+import json,sys
+try:
+    d=json.load(sys.stdin)
+except Exception:
+    sys.exit(0)
+for it in d.get("commonInstanceMetadata",{}).get("items",[]):
+    if it.get("key")=="google-compute-default-region":
+        print(it.get("value","")); break
+' || true)"
+  fi
   if [ -z "${REGION:-}" ]; then
     local z
     z="$(gcloud config get-value compute/zone 2>/dev/null || true)"
@@ -96,7 +121,7 @@ run_create_or_exists() { # label command...
     log "${label}: created."
     return 0
   fi
-  if printf '%s' "$err" | grep -qiE 'ALREADY_EXISTS|already exists|status code 409|409 Conflict'; then
+  if grep -qiE 'ALREADY_EXISTS|already exists|status code 409|409 Conflict' <<<"$err"; then
     log "${label}: already exists (resume); continuing to read-back verification."
     return 0
   fi
@@ -115,11 +140,11 @@ ensure_service_identity() { # service
       log "Service identity ensured for ${svc} (track: ${track:-GA})."
       return 0
     fi
-    if printf '%s' "$err" | grep -qiE 'ALREADY_EXISTS|already exists'; then
+    if grep -qiE 'ALREADY_EXISTS|already exists' <<<"$err"; then
       log "Service identity already exists for ${svc} (track: ${track:-GA})."
       return 0
     fi
-    if printf '%s' "$err" | grep -qiE 'Invalid choice|unrecognized|no such command'; then
+    if grep -qiE 'Invalid choice|unrecognized|no such command' <<<"$err"; then
       continue
     fi
     warn "Service identity create for ${svc} (track ${track:-GA}) failed: $(printf '%s' "$err" | tail -n 2)"
@@ -130,7 +155,8 @@ ensure_service_identity() { # service
 }
 # Read back the auto-granted serviceAgent binding with a bounded poll.
 wait_service_agent() { # service role
-  local svc="$1" role="$2" agent="service-${PROJECT_NUMBER}@dataflow-service-producer-prod.iam.gserviceaccount.com"
+  local svc="$1" role="$2" agent="service-${PROJECT_NUMBER:-}@dataflow-service-producer-prod.iam.gserviceaccount.com"
+  [ -n "${PROJECT_NUMBER:-}" ] || { warn "Project number unknown; skipping the service-agent poll."; return 1; }
   [ "$svc" = "dataflow.googleapis.com" ] || agent=""
   [ -n "$agent" ] || return 0
   local start=$SECONDS
@@ -157,9 +183,10 @@ sys.exit(1)
 }
 
 ensure_api() {
-  local api="$1"
-  # SIGPIPE-safe (sweep 2026-12-16): capture the list first; 'list | grep -qx' under pipefail false-negatives.
-  local enabled; enabled="$(gcloud services list --enabled --filter="config.name:$api" --format='value(config.name)' 2>/dev/null)" || true
+  local api="$1" enabled=""
+  # Capture first, then match: piping a long list into grep -q under
+  # pipefail can SIGPIPE gcloud and read as "not enabled".
+  enabled="$(gcloud services list --enabled --filter="config.name:$api" --format='value(config.name)' 2>/dev/null || true)"
   if grep -qx "$api" <<<"$enabled"; then
     log "API already enabled: $api"; return 0
   fi
@@ -167,14 +194,22 @@ ensure_api() {
   gcloud services enable "$api" 2>/dev/null || warn "Could not enable $api (may already work or permission limited). Continuing."
 }
 
-cli_has() { # SIGPIPE-safe (sweep 2026-12-16): capture help first; '--help | grep -Eq' under pipefail false-negatives.
-  local cmd="$1" pat="${2:-}"
-  if [ -n "$pat" ]; then
-    local help; help="$($cmd --help 2>/dev/null)" || true
-    grep -Eq "(^|[[:space:],])--${pat#--}([=[:space:],]|$)" <<<"$help"
-  else
-    $cmd --help >/dev/null 2>&1
-  fi
+cli_has() { # "gcloud a b" [flag-or-subcommand]
+  local cmd="$1" pat="${2:-}" help_out=""
+  # Capture the help text first: piping --help into grep -q under
+  # pipefail SIGPIPEs gcloud on long help and reads as "flag missing"
+  # (GSP541 lesson). Matching a captured string cannot SIGPIPE.
+  help_out="$($cmd --help 2>/dev/null || true)"
+  [ -n "$help_out" ] || return 1
+  [ -n "$pat" ] || return 0
+  # Strip ANSI colour codes before matching; gcloud help may embed
+  # them around flag names, which silently breaks the match.
+  help_out="$(printf '%s' "$help_out" | sed $'s/\033\\[[0-9;]*m//g')"
+  local bare="${pat#--}"
+  # Flag form (--gcs-location, --max-failures-per-hour) ...
+  if grep -Eq "(^|[^A-Za-z0-9_-])--${bare}([^A-Za-z0-9_-]|$)" <<<"$help_out"; then return 0; fi
+  # ... or subcommand form listed at line start (create, analyze-entities).
+  grep -Eq "^[[:space:]]+${bare}([[:space:]]|$)" <<<"$help_out"
 }
 
 # IAM grant with --condition=None first (required in non-interactive mode
@@ -258,22 +293,33 @@ describe_state() { # errfile command...
   warn "Describe failed: $(tail -n 2 "$err_file")"
   POLL_STATE="UNKNOWN"; return 1
 }
-poll_state() { # label getter want terminal-regex budget_s
-  local label="$1" getter="$2" want="$3" terminal_re="$4" budget="${5:-1800}"
-  local start=$SECONDS unknown_streak=0
+poll_state() { # label getter want terminal-regex budget_s [diag-getter]
+  local label="$1" getter="$2" want="$3" terminal_re="$4" budget="${5:-1800}" diag="${6:-}"
+  local start=$SECONDS unknown_streak=0 last_diag=0 elapsed=0
   while [ $((SECONDS - start)) -lt "$budget" ]; do
     "$getter" || true
-    log "${label} poll (elapsed $((SECONDS-start))s/${budget}s): ${POLL_STATE}"
+    elapsed=$((SECONDS-start))
+    log "${label} poll (elapsed ${elapsed}s/${budget}s): ${POLL_STATE}"
     [ "$POLL_STATE" = "$want" ] && return 0
-    if printf '%s' "$POLL_STATE" | grep -Eq "^(${terminal_re})$"; then
+    if [[ "$POLL_STATE" =~ ^(${terminal_re})$ ]]; then
       warn "${label} reached terminal state ${POLL_STATE}; stopping the poll early."
       return 1
     fi
-    if [ "$POLL_STATE" = "UNKNOWN" ]; then
+    # NOT_FOUND counts toward the strike limit too: a wrong/stale id
+    # must fail in ~45s, not wait out the whole budget passively.
+    # (3 strikes still leaves room for create-visibility lag.)
+    if [ "$POLL_STATE" = "UNKNOWN" ] || [ "$POLL_STATE" = "NOT_FOUND" ]; then
       unknown_streak=$((unknown_streak+1))
-      [ "$unknown_streak" -ge 3 ] && { warn "${label} state unreadable 3 times in a row; stopping early."; return 1; }
+      [ "$unknown_streak" -ge 3 ] && { warn "${label} state unreadable/not found 3 times in a row; stopping early instead of waiting out the budget."; return 1; }
     else
       unknown_streak=0
+    fi
+    # Mid-poll diagnostics every 300s so a long job shows more than
+    # a bare state word (status details / create time).
+    if [ -n "$diag" ] && [ $((elapsed-last_diag)) -ge 300 ]; then
+      last_diag=$elapsed
+      log "${label} mid-poll diagnostics at ${elapsed}s:"
+      "$diag" || true
     fi
     sleep 15
   done
@@ -282,10 +328,12 @@ poll_state() { # label getter want terminal-regex budget_s
 }
 
 DF_JOB_ID=""
+DF_FOUND_ID=""; DF_FOUND_STATE=""
 get_dataflow_state() { describe_state /tmp/gsp323-df.err gcloud dataflow jobs describe "$DF_JOB_ID" --region="$REGION" --format='value(currentState)'; }
+diag_dataflow() { gcloud dataflow jobs describe "$DF_JOB_ID" --region="$REGION" --format='value(currentState,createTime)' 2>/dev/null | sed 's/^/[gsp323]   /' || true; }
 poll_dataflow() { # job_id timeout_s
   DF_JOB_ID="$1"
-  if poll_state "Dataflow job $1" get_dataflow_state DONE "FAILED|CANCELLED|DRAINED|STOPPED" "${2:-1800}"; then
+  if poll_state "Dataflow job $1" get_dataflow_state DONE "FAILED|CANCELLED|DRAINED|STOPPED" "${2:-1800}" diag_dataflow; then
     return 0
   fi
   gcloud dataflow jobs describe "$1" --region="$REGION" 2>&1 | head -n 80 || true
@@ -295,9 +343,10 @@ poll_dataflow() { # job_id timeout_s
 
 DP_CLUSTER=""
 get_dataproc_cluster_state() { describe_state /tmp/gsp323-dpc.err gcloud dataproc clusters describe "$DP_CLUSTER" --region="$REGION" --format='value(status.state)'; }
+diag_dataproc_cluster() { gcloud dataproc clusters describe "$DP_CLUSTER" --region="$REGION" --format='value(status.state,status.details)' 2>/dev/null | sed 's/^/[gsp323]   /' || true; }
 poll_dataproc_cluster() { # cluster timeout_s
   DP_CLUSTER="$1"
-  if poll_state "Dataproc cluster $1" get_dataproc_cluster_state RUNNING "ERROR" "${2:-1200}"; then
+  if poll_state "Dataproc cluster $1" get_dataproc_cluster_state RUNNING "ERROR" "${2:-1200}" diag_dataproc_cluster; then
     return 0
   fi
   gcloud dataproc clusters describe "$1" --region="$REGION" 2>&1 | head -n 80 || true
@@ -306,9 +355,10 @@ poll_dataproc_cluster() { # cluster timeout_s
 
 DP_JOB_ID=""
 get_dataproc_job_state() { describe_state /tmp/gsp323-dpj.err gcloud dataproc jobs describe "$DP_JOB_ID" --region="$REGION" --format='value(status.state)'; }
+diag_dataproc_job() { gcloud dataproc jobs describe "$DP_JOB_ID" --region="$REGION" --format='value(status.state,status.details)' 2>/dev/null | sed 's/^/[gsp323]   /' || true; }
 poll_dataproc_job() { # job_id timeout_s
   DP_JOB_ID="$1"
-  if poll_state "Dataproc job $1" get_dataproc_job_state DONE "ERROR|CANCELLED" "${2:-1800}"; then
+  if poll_state "Dataproc job $1" get_dataproc_job_state DONE "ERROR|CANCELLED" "${2:-1800}" diag_dataproc_job; then
     return 0
   fi
   gcloud dataproc jobs describe "$1" --region="$REGION" 2>&1 | head -n 80 || true
@@ -459,7 +509,7 @@ main() {
   local roles
   roles="$(gcloud projects get-iam-policy "$PROJECT_ID" --flatten='bindings[].members' \
     --filter="bindings.members:$compute_sa" --format='value(bindings.role)' 2>/dev/null || true)"
-  if echo "$roles" | grep -qx "roles/storage.admin"; then
+  if grep -qx "roles/storage.admin" <<<"$roles"; then
     log "IAM ok: $compute_sa has roles/storage.admin"
   else
     warn "Compute SA lacks roles/storage.admin; attempting to add"
@@ -490,13 +540,18 @@ main() {
   fi
   # Bucket location read-back: staging/temp must sit in the job region.
   BKT_LOC="$(gcloud storage buckets describe "gs://$BUCKET" --format='value(location)' 2>/dev/null || gsutil ls -L -b "gs://$BUCKET" 2>/dev/null | awk -F': ' '/Location constraint/ {print $2}' | head -n 1)"
+  if [ -z "${BKT_LOC:-}" ]; then
+    # One retry before any recreate decision: an empty read must not
+    # be mistaken for a wrong-location bucket.
+    BKT_LOC="$(gcloud storage buckets describe "gs://$BUCKET" --format='value(location)' 2>/dev/null || true)"
+  fi
   if [ "$(norm_state "$BKT_LOC")" != "$(norm_state "$REGION")" ]; then
     if [ -n "$(gcloud storage ls "gs://$BUCKET/" 2>/dev/null | head -n 1)" ]; then
       die "Bucket gs://$BUCKET location is '${BKT_LOC:-unreadable}', expected $REGION, and it is not empty. Fix it in the console and re-run."
     fi
     warn "Bucket gs://$BUCKET location '${BKT_LOC:-unreadable}' != $REGION and bucket is empty; recreating."
     gcloud storage buckets delete "gs://$BUCKET" >/dev/null || die "Could not delete wrong-location bucket."
-    bkt_start=$SECONDS
+    local bkt_start=$SECONDS
     while bucket_exists "$BUCKET"; do
       [ $((SECONDS-bkt_start)) -gt 120 ] && die "Bucket deletion did not land within 120s."
       sleep 10
@@ -562,7 +617,9 @@ PYEOF
   if [ -z "$job_id" ] || { [ "$rows" -eq 0 ] && [ "$DF_FOUND_STATE" != "DONE" ]; }; then
     # Worker SA: verify it exists and is not disabled, pass it explicitly.
     SA_DISABLED="$(gcloud iam service-accounts describe "$compute_sa" --format='value(disabled)' 2>/dev/null || true)"
-    [ "$SA_DISABLED" = "True" ] && die "Worker service account $compute_sa is disabled."
+    # Case-insensitive: value(disabled) prints True/False on some
+    # builds and true/false on others; norm_state uppercases.
+    [ "$(norm_state "$SA_DISABLED")" = "TRUE" ] && die "Worker service account $compute_sa is disabled."
     log "Worker service account: $compute_sa (disabled=${SA_DISABLED:-False})"
     submit_dataflow() { # exclude-id -> sets job_id
       local job_name="gsp323-dataflow-$(date +%s)"
@@ -673,6 +730,8 @@ PYEOF
   master="$(gcloud dataproc clusters describe "$CLUSTER_NAME" --region="$REGION" --format='value(config.masterConfig.instanceNames[0])' 2>/dev/null || true)"
   [ -n "$master" ] || die "Master instance name not found for cluster $CLUSTER_NAME"
   master_zone="$(gcloud compute instances list --filter="name=$master" --format='value(zone)' 2>/dev/null | head -n 1)"
+  # value(zone) returns the full zone URL; --zone wants the short name.
+  master_zone="${master_zone##*/}"
   [ -n "$master_zone" ] || die "Master zone not found for $master"
   log "Master: $master ($master_zone)"
 

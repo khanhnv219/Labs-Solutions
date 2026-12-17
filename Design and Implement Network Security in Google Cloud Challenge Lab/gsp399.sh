@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # GSP399 Design and Implement Network Security in Google Cloud: Challenge Lab (course 1736)
-# SCRIPT_MARKER=fix2-2026-12-15
+# SCRIPT_MARKER=fix3-2026-12-17
 set -uo pipefail
-MARKER="fix2-2026-12-15"
+MARKER="fix3-2026-12-17"
 echo "=== GSP399 marker=$MARKER ==="
 echo "ALIGN-ON-LAB-OPEN: policy unified-fw-policy, tag key vpc-tags, baseline *egress* rules kept (per lab text), containment-deny-http + allow-forensics-ssh at priority 1000, NAT remap to the private-instance subnet. If your panel differs, stop and align."
 echo "ALIGN-ON-LAB-OPEN: allow-forensics-ssh sources = bastion external /32 AND bastion internal /32 (intra-VPC traffic arrives from the internal IP; the lab panel names the external one)."
@@ -22,6 +22,24 @@ classify_curl() { # code -> BLOCKED/RETRY/REACHABLE
     000) echo BLOCKED ;;
     502|503) echo RETRY ;;
     *) echo REACHABLE ;;
+  esac
+}
+
+# count_lines <file>: grep -c prints 0 AND exits 1 on zero matches, so
+# "$(grep -c . f || echo 0)" yields "0\n0" and breaks integer tests.
+count_lines() {
+  local n
+  n="$(grep -c . "$1" 2>/dev/null || true)"
+  n="$(printf '%s' "$n" | tr -d '[:space:]')"
+  printf '%s' "${n:-0}"
+}
+
+# has_line <text> <exact-line>: newline-wrapped case match, no pipeline,
+# so pipefail/SIGPIPE can never turn a present line into a false negative.
+has_line() {
+  case $'\n'"$1"$'\n' in
+    *$'\n'"$2"$'\n'*) return 0 ;;
+    *) return 1 ;;
   esac
 }
 
@@ -58,7 +76,7 @@ run_create_or_exists() {
     [ -n "$out" ] && printf '%s\n' "$out" | sed 's/^/  /'
     return 0
   fi
-  if printf '%s' "$out" | grep -qi 'already exists\|ALREADY_EXISTS'; then
+  if [[ "$out" =~ [Aa]lready\ exists|ALREADY_EXISTS ]]; then
     log "$label: already exists - treating as resume; read-back will verify."
     return 0
   fi
@@ -133,10 +151,11 @@ ensure_iap_rule() {
   if gcloud compute firewall-rules describe allow-iap-ssh --project="$PROJECT_ID" >/dev/null 2>&1; then
     local src
     src="$(gcloud compute firewall-rules describe allow-iap-ssh --project="$PROJECT_ID" --format='value(sourceRanges.list())' 2>/dev/null || true)"
-    if printf '%s' "$src" | grep -q '35.235.240.0/20'; then
+    case "$src" in *35.235.240.0/20*)
       echo "allow-iap-ssh exists with the IAP range"
       return 0
-    fi
+      ;;
+    esac
     warn "allow-iap-ssh exists but sourceRanges=$src - recreating with the IAP range."
     gcloud compute firewall-rules delete allow-iap-ssh --project="$PROJECT_ID" -q || die "Could not delete mismatched allow-iap-ssh."
   fi
@@ -148,7 +167,9 @@ ensure_iap_rule() {
 
 check_api() {
   local svc="$1" out rc
-  if gcloud services list --enabled --format="value(config.name)" 2>/dev/null | grep -qx "$svc"; then
+  local svcs
+  svcs="$(gcloud services list --enabled --format="value(config.name)" 2>/dev/null || true)"
+  if has_line "$svcs" "$svc"; then
     echo "API $svc enabled"
     return 0
   fi
@@ -182,8 +203,9 @@ gcloud beta compute firewall-rules migrate --help >/dev/null 2>&1 \
 # ---------- Runtime discovery (never trust guide names blindly) ----------
 echo "Networks:"; gcloud compute networks list --format="value(name)"
 NETWORK=""
-if gcloud compute networks list --format="value(name)" | grep -qx unified-vpc; then NETWORK=unified-vpc;
-elif gcloud compute networks list --format="value(name)" | grep -qx unified-network; then NETWORK=unified-network; echo "NOTE: lab text says unified-vpc but runtime network is unified-network; using runtime name"; fi
+NETS="$(gcloud compute networks list --format="value(name)" 2>/dev/null || true)"
+if has_line "$NETS" unified-vpc; then NETWORK=unified-vpc;
+elif has_line "$NETS" unified-network; then NETWORK=unified-network; echo "NOTE: lab text says unified-vpc but runtime network is unified-network; using runtime name"; fi
 if [ -z "$NETWORK" ]; then
   echo "ERROR: unified-vpc not in runtime list above."
   local_tries=0
@@ -211,7 +233,10 @@ PRIV_ZONE=$(echo "$PRIV"|awk '{print $2}' | awk -F/ '{print $NF}'); COMP_ZONE=$(
 PRIV_SUBNET=$(inst_field private-instance "$PRIV_ZONE" "networkInterfaces[0].subnetwork" | awk -F/ '{print $NF}')
 COMP_SUBNET=$(inst_field compromised-vm "$COMP_ZONE" "networkInterfaces[0].subnetwork" | awk -F/ '{print $NF}')
 PRIV_REGION=$(echo "$PRIV_ZONE" | sed 's/-[a-z]$//'); COMP_REGION=$(echo "$COMP_ZONE" | sed 's/-[a-z]$//')
+[ -n "$PRIV_SUBNET" ] || die "private-instance subnet came back empty (inst_field failed; see warning above). Refusing to remap NAT to an empty subnet."
+[ -n "$COMP_SUBNET" ] || die "compromised-vm subnet came back empty (inst_field failed; see warning above)."
 COMP_IP=$(inst_field compromised-vm "$COMP_ZONE" "networkInterfaces[0].networkIP")
+[ -n "$COMP_IP" ] || die "compromised-vm internal IP came back empty (inst_field failed; see warning above). The forensics SSH test would be meaningless."
 COMP_EXT=$(inst_field compromised-vm "$COMP_ZONE" "networkInterfaces[0].accessConfigs[0].natIP")
 echo "private-instance zone=$PRIV_ZONE region=$PRIV_REGION subnet=$PRIV_SUBNET"
 echo "compromised-vm zone=$COMP_ZONE region=$COMP_REGION subnet=$COMP_SUBNET ip=$COMP_IP ext=${COMP_EXT:-none}"
@@ -257,13 +282,18 @@ open('/tmp/gsp399-tags.txt','w').write('\n'.join(tags)+'\n')
 print('tagged:',tagged); print('untagged:',untagged); print('egress-baseline(excluded,kept):',egress); print('legacy tags:',tags)
 PY
 [ $? -eq 0 ] || die "Legacy rule JSON did not parse - refusing to migrate on a guessed classification."
-WANT=$(grep -c . /tmp/gsp399-legacy-names.txt || echo 0)
+WANT=$(count_lines /tmp/gsp399-legacy-names.txt)
 
 policy_rule_count() {
-  gcloud compute network-firewall-policies rules list --firewall-policy="$POLICY" --global-firewall-policy --format="value(priority)" 2>/tmp/gsp399-rules.err | grep -c . || echo 0
+  local n
+  n="$(gcloud compute network-firewall-policies rules list --firewall-policy="$POLICY" --global-firewall-policy --format="value(priority)" 2>/tmp/gsp399-rules.err | grep -c . || true)"
+  n="$(printf '%s' "$n" | tr -d '[:space:]')"
+  printf '%s' "${n:-0}"
 }
 policy_associated() {
-  gcloud compute network-firewall-policies associations list --firewall-policy="$POLICY" --global-firewall-policy --format="value(attachmentTarget)" 2>/dev/null | grep -q "$NETWORK"
+  local assoc
+  assoc="$(gcloud compute network-firewall-policies associations list --firewall-policy="$POLICY" --global-firewall-policy --format="value(attachmentTarget)" 2>/dev/null || true)"
+  case "$assoc" in *"$NETWORK"*) return 0 ;; *) return 1 ;; esac
 }
 enforcement_order() {
   gcloud compute networks describe "$NETWORK" --format="value(networkFirewallPolicyEnforcementOrder)" 2>/dev/null || echo ""
@@ -366,12 +396,13 @@ for vm in vms:
 PY
   while IFS='|' read -r VM ZONE_T TAG_T; do
     [ -z "$VM" ] && continue
-    if gcloud resource-manager tags bindings list --parent="//compute.googleapis.com/projects/$PROJECT_ID/zones/$ZONE_T/instances/$VM" --format="value(tagValue)" 2>/dev/null | grep -q "vpc-tags/$TAG_T\|$TAG_T"; then
+    BINDINGS="$(gcloud resource-manager tags bindings list --parent="//compute.googleapis.com/projects/$PROJECT_ID/zones/$ZONE_T/instances/$VM" --format="value(tagValue)" 2>/dev/null || true)"
+    if case "$BINDINGS" in *"vpc-tags/$TAG_T"*|*"$TAG_T"*) true ;; *) false ;; esac; then
       echo "binding verified: $TAG_T -> $VM"
     else
       # Fall back to the numeric tagValue form via describe.
       TV=$(gcloud resource-manager tags values describe "$PROJECT_ID/vpc-tags/$TAG_T" --format="value(name)" 2>/dev/null)
-      if [ -n "$TV" ] && gcloud resource-manager tags bindings list --parent="//compute.googleapis.com/projects/$PROJECT_ID/zones/$ZONE_T/instances/$VM" --format="value(tagValue)" 2>/dev/null | grep -qx "$TV"; then
+      if [ -n "$TV" ] && has_line "$BINDINGS" "$TV"; then
         echo "binding verified: $TAG_T ($TV) -> $VM"
       else
         die "Secure tag binding $TAG_T -> $VM does not read back. Bind it in IAM & Admin > Tags (or rerun after checking Tag User permissions)."
@@ -406,10 +437,15 @@ PY
     run_create_or_exists "create policy association" gcloud compute network-firewall-policies associations create --firewall-policy="$POLICY" --network="$NETWORK" --global-firewall-policy \
       || die "Policy association could not be created or verified."
   fi
-  START=$(date +%s)
+  START=$(date +%s); ASSOC_RETRIED=0
   while :; do
     if policy_associated; then echo "association confirmed"; break; fi
-    ELAPSED=$(( $(date +%s)-START ))
+    ELAPSED=$(( $(date +%s)-START )); echo " association pending elapsed=${ELAPSED}s"
+    if [ "$ELAPSED" -ge 90 ] && [ "$ASSOC_RETRIED" = "0" ]; then
+      warn "Association not reading back after 90s - one corrective create-or-exists..."
+      run_create_or_exists "create policy association (retry)" gcloud compute network-firewall-policies associations create --firewall-policy="$POLICY" --network="$NETWORK" --global-firewall-policy || true
+      ASSOC_RETRIED=1
+    fi
     [ "$ELAPSED" -ge 180 ] && { gcloud compute network-firewall-policies associations list --firewall-policy="$POLICY" --global-firewall-policy; die "Association did not read back in 180s."; }
     sleep "$POLL_INTERVAL"
   done
@@ -477,7 +513,9 @@ if [ "$NAT_VERDICT" = "MATCH" ]; then
   echo "RESUME: NAT already maps the correct subnet"
 else
   # Whole-token flag detection before relying on the spelling.
-  if gcloud compute routers nats update --help 2>/dev/null | grep -Eq '(^|[^a-zA-Z0-9-])--nat-custom-subnet-ip-ranges([^a-zA-Z0-9-]|$)'; then
+  HELP_RAW="$(gcloud compute routers nats update --help 2>/dev/null || true)"
+  HELP_CLEAN="$(printf '%s' "$HELP_RAW" | sed 's/\x1b\[[0-9;]*m//g')"
+  if [[ "$HELP_CLEAN" =~ (^|[^a-zA-Z0-9-])--nat-custom-subnet-ip-ranges([^a-zA-Z0-9-]|$) ]]; then
     echo "CLI supports --nat-custom-subnet-ip-ranges"
   else
     warn "--nat-custom-subnet-ip-ranges not found in nats update help; attempting it anyway and surfacing the real error."
@@ -490,21 +528,27 @@ else
       || die "NAT update failed in both name and self-link forms. Remap $NAT to $PRIV_SUBNET in Network Services > Cloud NAT and rerun."
   fi
 fi
-START=$(date +%s)
+START=$(date +%s); NAT_RETRIED=0
 while :; do
   NAT_VERDICT="$(nat_verdict)"
   ELAPSED=$(( $(date +%s)-START )); echo " NAT verdict=[$NAT_VERDICT] elapsed=${ELAPSED}s"
   [ "$NAT_VERDICT" = "MATCH" ] && break
+  if [ "$ELAPSED" -ge 90 ] && [ "$NAT_RETRIED" = "0" ]; then
+    warn "NAT verdict still not MATCH after 90s - one corrective re-update..."
+    gcloud compute routers nats update "$NAT" --router="$ROUTER" --region="$PRIV_REGION" --nat-custom-subnet-ip-ranges="${PRIV_SUBNET}:all" 2>/tmp/gsp399-natup2.err \
+      || warn "corrective NAT re-update failed: $(tail -n 2 /tmp/gsp399-natup2.err 2>/dev/null | tr '\n' ' ')"
+    NAT_RETRIED=1
+  fi
   [ "$ELAPSED" -ge 180 ] && { gcloud compute routers nats describe "$NAT" --router="$ROUTER" --region="$PRIV_REGION"; die "NAT does not map $PRIV_SUBNET after update (verdict: $NAT_VERDICT)."; }
   sleep "$POLL_INTERVAL"
 done
 # Test outbound DNS from private-instance (IAP ssh; create IAP rule only if needed)
 test_dns() { gcloud compute ssh private-instance --zone="$PRIV_ZONE" --tunnel-through-iap --force-key-file-overwrite --command="getent hosts example.com && curl -s -o /dev/null -w 'HTTP:%{http_code}' -m 10 https://example.com" 2>&1; }
-dns_ok() { printf '%s' "$1" | grep -Eq 'HTTP:(200|301|302)'; }
+dns_ok() { [[ "$1" =~ HTTP:(200|301|302) ]]; }
 echo "Testing outbound DNS/HTTPS from private-instance (bounded)..."
 OUT=$(test_dns); echo "$OUT" | tail -5
 if ! dns_ok "$OUT"; then
-  if printf '%s' "$OUT" | grep -qi 'permission denied\|connection closed\|timed out\|no route'; then
+  if [[ "$OUT" =~ [Pp]ermission\ denied|[Cc]onnection\ closed|[Tt]imed\ out|[Nn]o\ route ]]; then
     warn "The SSH leg itself looks broken (not just DNS) - ensuring the IAP rule, then retrying."
   fi
   echo "SSH/DNS test not clean; ensuring IAP SSH ingress (35.235.240.0/20) then retrying..."
@@ -513,7 +557,7 @@ if ! dns_ok "$OUT"; then
   while :; do OUT=$(test_dns); echo "$OUT" | tail -3; dns_ok "$OUT" && break
     ELAPSED=$(( $(date +%s)-START ))
     [ "$ELAPSED" -ge 240 ] && { echo "NAT describe:"; gcloud compute routers nats describe "$NAT" --router="$ROUTER" --region="$PRIV_REGION"; echo "Routes:"; gcloud compute routes list --filter="network:$NETWORK" | head -20; die "Outbound DNS/HTTPS from private-instance still failing after 240s (NAT verdict was MATCH). See NAT/routes above; if SSH auth is the blocker, click Authorize once and rerun."; }
-    sleep 20; done
+    sleep 15; done
 fi
 echo "Outbound DNS/HTTPS from private-instance verified."
 
@@ -526,7 +570,8 @@ for t in $(printf '%s' "$COMP_TAGS_RAW" | tr ',' ' '); do
   case "$t" in *compromis*) COMP_TAG="$t" ;; esac
 done
 if [ -z "$COMP_TAG" ]; then
-  TAG_COUNT=$(printf '%s' "$COMP_TAGS_RAW" | tr ',' '\n' | grep -c . || echo 0)
+  TAG_COUNT=$(printf '%s' "$COMP_TAGS_RAW" | tr ',' '\n' | grep -c . || true)
+  TAG_COUNT="$(printf '%s' "$TAG_COUNT" | tr -d '[:space:]')"; TAG_COUNT="${TAG_COUNT:-0}"
   if [ "$TAG_COUNT" = "1" ]; then
     COMP_TAG="$(printf '%s' "$COMP_TAGS_RAW" | tr ',' '\n' | head -1)"
   elif [ "$TAG_COUNT" -gt 1 ]; then
@@ -536,7 +581,7 @@ if [ -z "$COMP_TAG" ]; then
       if ! read -r -p "Type the network tag the Task 3 rules should target (from the list above): " COMP_TAG; then
         die "Input closed (EOF) while choosing the target tag."
       fi
-      printf '%s' "$COMP_TAGS_RAW" | tr ',' '\n' | grep -qx "$COMP_TAG" && break
+      has_line "$(printf '%s' "$COMP_TAGS_RAW" | tr ',' '\n')" "$COMP_TAG" && break
       echo "not in list, retry"; COMP_TAG=""; local_tries=$((local_tries+1))
     done
     [ -n "$COMP_TAG" ] || die "No valid target tag chosen."
@@ -619,12 +664,18 @@ else
 fi
 gcloud compute networks subnets update "$FLOW_SUBNET" --region="$FLOW_REGION" --enable-flow-logs \
   || die "Failed to enable flow logs on $FLOW_SUBNET."
-START=$(date +%s)
+START=$(date +%s); FLOW_RETRIED=0
 while :; do
   EN=$(gcloud compute networks subnets describe "$FLOW_SUBNET" --region="$FLOW_REGION" --format="value(logConfig.enable)" 2>/dev/null || echo "")
   EN_NORM="$(normalize_state "$EN")"
   ELAPSED=$(( $(date +%s)-START )); echo " flowLogs enable=$EN elapsed=${ELAPSED}s"
   [ "$EN_NORM" = "TRUE" ] && break
+  if [ "$ELAPSED" -ge 60 ] && [ "$FLOW_RETRIED" = "0" ]; then
+    warn "Flow logs not reading back enabled after 60s - one corrective re-enable..."
+    gcloud compute networks subnets update "$FLOW_SUBNET" --region="$FLOW_REGION" --enable-flow-logs \
+      || warn "corrective flow-logs re-enable failed (poll continues to its bound)"
+    FLOW_RETRIED=1
+  fi
   [ "$ELAPSED" -ge 120 ] && { gcloud compute networks subnets describe "$FLOW_SUBNET" --region="$FLOW_REGION" --format="yaml(logConfig)"; die "Flow logs did not read back enabled on $FLOW_SUBNET. The Task 3 checker inspects this - enable VPC Flow Logs on the subnet and rerun."; }
   sleep "$POLL_INTERVAL"
 done
@@ -635,7 +686,10 @@ if [ -n "$COMP_EXT" ]; then
   echo "HTTP to compromised external IP (expect BLOCKED: connection never completes):"
   START=$(date +%s); HTTP_CLASS=""
   while :; do
-    CODE=$(curl -s -o /tmp/gsp399-http.out -w "%{http_code}" -m 8 "http://$COMP_EXT/" 2>/dev/null || echo 000)
+    # curl prints 000 via -w AND exits nonzero on a blocked connection;
+    # "|| echo 000" would concatenate to 000000 and classify as REACHABLE.
+    CODE=$(curl -s -o /tmp/gsp399-http.out -w "%{http_code}" -m 8 "http://$COMP_EXT/" 2>/dev/null || true)
+    CODE="$(printf '%s' "$CODE" | tr -d '[:space:]')"; [ -n "$CODE" ] || CODE=000
     HTTP_CLASS="$(classify_curl "$CODE")"
     ELAPSED=$(( $(date +%s)-START )); echo " code=$CODE class=$HTTP_CLASS elapsed=${ELAPSED}s"
     [ "$HTTP_CLASS" = "BLOCKED" ] && break
@@ -656,12 +710,14 @@ if [ -n "$BASTION_NAME" ]; then
   echo "SSH port check bastion -> compromised internal $COMP_IP:22 (expect open):"
   SSH_OUT="$(gcloud compute ssh "$BASTION_NAME" --zone="$BASTION_ZONE" --tunnel-through-iap --force-key-file-overwrite --command="timeout 6 bash -c '</dev/tcp/$COMP_IP/22' && echo SSH_PORT_OPEN || echo SSH_PORT_CLOSED" 2>&1 || true)"
   echo "$SSH_OUT" | tail -3
-  if printf '%s' "$SSH_OUT" | grep -q SSH_PORT_OPEN; then
+  case "$SSH_OUT" in *SSH_PORT_OPEN*)
     echo "Forensics path verified live: bastion can reach compromised-vm:22."
-  else
+    ;;
+  *)
     FAILURES="$FAILURES ssh-port-closed"
     warn "Bastion -> compromised:22 did not open. allow-forensics-ssh sources: $FORENSICS_SOURCES (bastion internal IP must be among them for intra-VPC traffic)."
-  fi
+    ;;
+  esac
 else
   warn "Bastion name not detected; SSH port test skipped (rule verdicts above are the evidence)."
 fi
