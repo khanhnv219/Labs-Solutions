@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # GSP399 Design and Implement Network Security in Google Cloud: Challenge Lab (course 1736)
-# SCRIPT_MARKER=fix7-2026-12-18
+# SCRIPT_MARKER=fix8-2026-12-18
 set -uo pipefail
-MARKER="fix7-2026-12-18"
+MARKER="fix8-2026-12-18"
 echo "=== GSP399 marker=$MARKER ==="
 echo "ALIGN-ON-LAB-OPEN: policy unified-fw-policy, tag key vpc-tags, baseline *egress* rules kept (per lab text), containment-deny-http + allow-forensics-ssh at priority 1000, NAT remap to the private-instance subnet. If your panel differs, stop and align."
 echo "ALIGN-ON-LAB-OPEN: allow-forensics-ssh sources = bastion external /32 AND bastion internal /32 (intra-VPC traffic arrives from the internal IP; the lab panel names the external one)."
@@ -210,10 +210,14 @@ gcloud beta compute firewall-rules migrate --help >/dev/null 2>&1 \
 # "describe" rejects --global-firewall-policy (live 2026-12-18). Rules and
 # associations are read from the policy describe JSON instead, and the
 # --global-firewall-policy flag is gated per command family by its own help.
-nfp_flag() { # $@ = command words; prints --global-firewall-policy iff its help lists it
+nfp_flag() { # $@ = command words; prints the global-scope flag its help lists
+  # fix8: this build wants --global (live error: "Specify one of the
+  # [--global, --region] flags"), older builds want --global-firewall-policy.
   local h
   h="$(gcloud "$@" --help 2>&1 | sed 's/\x1b\[[0-9;]*m//g')"
-  case "$h" in *--global-firewall-policy*) printf '%s' "--global-firewall-policy";; *) printf '%s' "";; esac
+  if printf '%s' "$h" | grep -q -- '--global-firewall-policy'; then printf '%s' "--global-firewall-policy"; return 0; fi
+  if printf '%s' "$h" | grep -Eq '(^|[[:space:],])--global([[:space:],]|$)'; then printf '%s' "--global"; return 0; fi
+  printf '%s' ""
 }
 NFP_GLOBAL_DESCRIBE="$(nfp_flag compute network-firewall-policies describe)"
 NFP_GLOBAL_LIST="$(nfp_flag compute network-firewall-policies list)"
