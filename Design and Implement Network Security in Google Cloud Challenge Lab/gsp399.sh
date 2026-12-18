@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # GSP399 Design and Implement Network Security in Google Cloud: Challenge Lab (course 1736)
-# SCRIPT_MARKER=fix9-2026-12-18
+# SCRIPT_MARKER=fix10-2026-12-18
 set -uo pipefail
-MARKER="fix9-2026-12-18"
+MARKER="fix10-2026-12-18"
 echo "=== GSP399 marker=$MARKER ==="
 echo "ALIGN-ON-LAB-OPEN: policy unified-fw-policy, tag key vpc-tags, baseline *egress* rules kept (per lab text), containment-deny-http + allow-forensics-ssh at priority 1000, NAT remap to the private-instance subnet. If your panel differs, stop and align."
 echo "ALIGN-ON-LAB-OPEN: allow-forensics-ssh sources = bastion external /32 AND bastion internal /32 (intra-VPC traffic arrives from the internal IP; the lab panel names the external one)."
@@ -649,11 +649,11 @@ else
   else
     warn "--nat-custom-subnet-ip-ranges not found in nats update help; attempting it anyway and surfacing the real error."
   fi
-  if ! gcloud compute routers nats update "$NAT" --router="$ROUTER" --region="$PRIV_REGION" --nat-custom-subnet-ip-ranges="${PRIV_SUBNET}:all" 2>/tmp/gsp399-natup.err; then
+  if ! gcloud compute routers nats update "$NAT" --router="$ROUTER" --region="$PRIV_REGION" --nat-custom-subnet-ip-ranges="${PRIV_SUBNET}" 2>/tmp/gsp399-natup.err; then
     warn "NAT update with subnet name failed: $(err_tail /tmp/gsp399-natup.err 8 | tr '\n' ' ') - trying subnet self-link form..."
     SUB_LINK=$(gcloud compute networks subnets describe "$PRIV_SUBNET" --region="$PRIV_REGION" --format="value(selfLink)" 2>/dev/null)
     [ -n "$SUB_LINK" ] || die "Could not read the self-link of subnet $PRIV_SUBNET."
-    gcloud compute routers nats update "$NAT" --router="$ROUTER" --region="$PRIV_REGION" --nat-custom-subnet-ip-ranges="${SUB_LINK}:all" \
+    gcloud compute routers nats update "$NAT" --router="$ROUTER" --region="$PRIV_REGION" --nat-custom-subnet-ip-ranges="${SUB_LINK}" \
       || die "NAT update failed in both name and self-link forms. Remap $NAT to $PRIV_SUBNET in Network Services > Cloud NAT and rerun."
   fi
 fi
@@ -664,7 +664,7 @@ while :; do
   [ "$NAT_VERDICT" = "MATCH" ] && break
   if [ "$ELAPSED" -ge 90 ] && [ "$NAT_RETRIED" = "0" ]; then
     warn "NAT verdict still not MATCH after 90s - one corrective re-update..."
-    gcloud compute routers nats update "$NAT" --router="$ROUTER" --region="$PRIV_REGION" --nat-custom-subnet-ip-ranges="${PRIV_SUBNET}:all" 2>/tmp/gsp399-natup2.err \
+    gcloud compute routers nats update "$NAT" --router="$ROUTER" --region="$PRIV_REGION" --nat-custom-subnet-ip-ranges="${PRIV_SUBNET}" 2>/tmp/gsp399-natup2.err \
       || warn "corrective NAT re-update failed: $(err_tail /tmp/gsp399-natup2.err 8 | tr '\n' ' ')"
     NAT_RETRIED=1
   fi
