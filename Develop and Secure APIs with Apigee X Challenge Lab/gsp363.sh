@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # GSP363 Develop and Secure APIs with Apigee X: Challenge Lab (course 714)
-# SCRIPT_MARKER=fix6-2026-12-18
+# SCRIPT_MARKER=fix7-2026-12-18
 # fix5 (2026-12-18 sweep vs GSP399/GSP322 live error classes): every JSON
 # consumer normalises list-wrapped payloads ([{...}]); the prompted Project
 # ID is persisted into gcloud config (the CLI ignores GOOGLE_CLOUD_PROJECT,
@@ -8,7 +8,7 @@
 # ssh gets a gated ConnectTimeout and the remote curl a -m cap so a hung
 # connect fails into the poll counters instead of stalling the poll.
 set -u
-MARKER="fix6-2026-12-18"
+MARKER="fix7-2026-12-18"
 
 # ---------- globals (initialised before first use; set -u safe) ----------
 PROJECT_ID=""; PROJECT_NUMBER=""; INSTANCE_NAME=""; ENV_NAME="eval"; SA=""
@@ -973,7 +973,7 @@ main() {
     [ -z "$REV" ] && die "IMPORT returned no revision: $(printf %s "$API_BODY" | head -c 400)"
     echo "Imported revision=$REV"
     # read-back gate: the imported revision must be readable with its policies before deploy
-    api_call GET "/organizations/$PROJECT_ID/apis/translate-v1/revisions/$REV/policies"
+    api_call GET "/organizations/$PROJECT_ID/apis/translate-v1/revisions/$REV"
     api_expect "read back imported policies" 200 || die "imported revision $REV not readable (above)"
     local have=""; have=$(printf %s "$API_BODY" | parse_policy_names) || have=""
     local p2=""
