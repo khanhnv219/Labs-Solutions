@@ -7,12 +7,11 @@ Course 636 · 5 credits · Manual last updated 2026-11-02 · Script marker: `fix
 In Cloud Shell (after starting the lab):
 
 ```bash
-curl -LO "https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/1c450f1d2d7339119d128a446a5fe16f5373cc15/Build%20Infrastructure%20with%20Terraform%20on%20Google%20Cloud%20Challenge%20Lab/gsp345.sh"
-grep "fix5-2026-12-18" gsp345.sh
-bash gsp345.sh
+curl -LO "https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/aff7872f/Build%20Infrastructure%20with%20Terraform%20on%20Google%20Cloud%20Challenge%20Lab/gsp345.sh"
+grep -n "fix5-2026-12-18" gsp345.sh && bash gsp345.sh
 ```
 
-The URL above is pinned to commit `83229c4d933af8026964c7c6d8c211715d0aedc8` (commit-pinned URL avoids stale cache; the grep must print the marker line before you run).
+The URL above is pinned to commit `aff7872f` (commit-pinned URL avoids stale cache; the grep must print the marker line before you run).
 
 ## What the script asks you
 

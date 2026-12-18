@@ -18,7 +18,7 @@ The script auto-detects and prints these; it only prompts if detection fails (EO
 ## Run in Cloud Shell
 
 ```bash
-curl -fsSL "https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/__SCRIPT_COMMIT__/Implement%20CI%20CD%20Pipelines%20on%20Google%20Cloud%20Challenge%20Lab/gsp393.sh?v=fix5-2026-12-18" -o gsp393.sh
+curl -fsSL "https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/aff7872f/Implement%20CI%20CD%20Pipelines%20on%20Google%20Cloud%20Challenge%20Lab/gsp393.sh?v=fix5-2026-12-18" -o gsp393.sh
 grep -q "fix5-2026-12-18" gsp393.sh && echo "marker OK" || { echo "stale copy - re-download"; }
 chmod +x gsp393.sh
 ./gsp393.sh

@@ -18,7 +18,7 @@ Version: `fix5-2026-12-18` (gsp330-1.sh) + `fix4-2026-12-18` (gsp330-2.sh) — a
 ## Run in Cloud Shell — Part 1 (Tasks 1–3)
 
 ```bash
-curl -fsSL "https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/__SCRIPT_COMMIT__/Implement%20DevOps%20Workflows%20in%20Google%20Cloud%20Challenge%20Lab/gsp330-1.sh?v=fix5-2026-12-18" -o gsp330-1.sh
+curl -fsSL "https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/aff7872f/Implement%20DevOps%20Workflows%20in%20Google%20Cloud%20Challenge%20Lab/gsp330-1.sh?v=fix5-2026-12-18" -o gsp330-1.sh
 grep -q "fix5-2026-12-18" gsp330-1.sh && echo "marker OK" || { echo "stale copy - re-download"; }
 chmod +x gsp330-1.sh
 ./gsp330-1.sh
@@ -29,7 +29,7 @@ Then click *Check my progress* for Tasks 1–3.
 ## Run in Cloud Shell — Part 2 (Tasks 4–6)
 
 ```bash
-curl -fsSL "https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/__SCRIPT_COMMIT__/Implement%20DevOps%20Workflows%20in%20Google%20Cloud%20Challenge%20Lab/gsp330-2.sh?v=fix4-2026-12-18" -o gsp330-2.sh
+curl -fsSL "https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/aff7872f/Implement%20DevOps%20Workflows%20in%20Google%20Cloud%20Challenge%20Lab/gsp330-2.sh?v=fix4-2026-12-18" -o gsp330-2.sh
 grep -q "fix4-2026-12-18" gsp330-2.sh && echo "marker OK" || { echo "stale copy - re-download"; }
 chmod +x gsp330-2.sh
 ./gsp330-2.sh
