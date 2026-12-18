@@ -1,17 +1,18 @@
 # Build Infrastructure with Terraform on Google Cloud: Challenge Lab (GSP345)
 
-Course 636 · 5 credits · Manual last updated 2026-11-02 · Script marker: `fix5-2026-12-18`
+Course 636 · 5 credits · Manual last updated 2026-11-02 · Script marker: `fix6-2026-12-18`
 
 ## Run
 
 In Cloud Shell (after starting the lab):
 
 ```bash
-curl -LO "https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/aff7872f/Build%20Infrastructure%20with%20Terraform%20on%20Google%20Cloud%20Challenge%20Lab/gsp345.sh"
-grep -n "fix5-2026-12-18" gsp345.sh && bash gsp345.sh
+curl -LO "https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/1c450f1d2d7339119d128a446a5fe16f5373cc15/Build%20Infrastructure%20with%20Terraform%20on%20Google%20Cloud%20Challenge%20Lab/gsp345.sh"
+grep "fix6-2026-12-18" gsp345.sh
+bash gsp345.sh
 ```
 
-The URL above is pinned to commit `aff7872f` (commit-pinned URL avoids stale cache; the grep must print the marker line before you run).
+The URL above is pinned to commit `83229c4d933af8026964c7c6d8c211715d0aedc8` (commit-pinned URL avoids stale cache; the grep must print the marker line before you run).
 
 ## What the script asks you
 
@@ -65,7 +66,7 @@ Progress is tracked in `~/gsp345-tf/.gsp345-stage` and inferred from Terraform s
 - Import alignment uses each instance's exact boot-image self-link, and applies run from a saved plan with a destroy guard: a plan that would replace tf-instance-1/2 outside Task 6 stops the run with the diff shown.
 - Provider/module resolution is printed after every init (network module 10.0.0 allows google < 7, so ~> 6.0 resolves). Panel values persist across reruns; check pauses happen before the stage is saved; final verification is a hard gate. Mock tests: 21/21 (stubbed terraform/gcloud). Not yet run live.
 
-## fix5-2026-12-18 sweep notes
+## fix6-2026-12-18 sweep notes
 
 Sweep against the GSP399/GSP322 live error classes: subnet/firewall describe consumers normalise list-wrapped `[{...}]` JSON and always print a non-empty verdict tail; the gsutil fallback promised since fix4 now exists (`storage_ls`/`bucket_location`), with a missing listing tool reported distinctly from an empty listing; the REST instance parser tolerates rows with missing keys.
 

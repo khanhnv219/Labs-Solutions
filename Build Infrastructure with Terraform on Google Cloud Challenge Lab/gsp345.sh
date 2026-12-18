@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # GSP345 Build Infrastructure with Terraform on Google Cloud: Challenge Lab
-# marker: fix5-2026-12-18
+# marker: fix6-2026-12-18
 # fix5 (2026-12-18 sweep vs GSP399/GSP322 live error classes): describe
 # --format=json consumers (subnet, firewall) normalise list-wrapped
 # [{...}] payloads and report a non-empty verdict tail; the gsutil
@@ -26,7 +26,7 @@
 # terraform/state, e2-standard-2 (Task 4), firewall tf-firewall tcp/80.
 set -uo pipefail
 
-MARKER="fix5-2026-12-18"
+MARKER="fix6-2026-12-18"
 echo "=== GSP345 script marker: $MARKER ==="
 echo "ALIGN-ON-LAB-OPEN: provider ~> 6.0 + network module 10.0.0, bucket location US, backend prefix terraform/state, subnet-01 10.10.10.0/24, subnet-02 10.10.20.0/24, e2-standard-2, tf-firewall tcp/80 from 0.0.0.0/0 come from the lab text; if your panel differs, stop and align."
 echo "ALIGN-ON-LAB-OPEN: network module 10.0.0 declares google provider >= 3.83, < 7 (registry, checked 2026-12-15), so ~> 6.0 resolves; the script prints the resolved provider + module versions after every init and warns on drift."
@@ -152,16 +152,29 @@ for api in compute.googleapis.com storage.googleapis.com; do
 done
 
 # ---------------------------------------------------------- Terraform CLI
-if ! command -v terraform >/dev/null 2>&1; then
-  info "Terraform not found. Installing per lab prerequisites (HashiCorp apt repo, persisted via ~/.customize_environment)..."
-  cat > ~/.customize_environment <<'EOF'
+# Cloud Shell ships a `terraform` STUB that prints install instructions and
+# exits 0 - `command -v terraform` succeeds on it, and `terraform plan`
+# "succeeds" with no changes (live 2026-12-18: bucket never created, plan
+# rc=0). Gate on a REAL version banner, never on command presence.
+tf_real() { terraform version 2>/dev/null | head -1 | grep -q '^Terraform v'; }
+if ! tf_real; then
+  info "Real Terraform binary not found (Cloud Shell stub or missing). Installing Terraform 1.9.8 into ~/bin..."
+  mkdir -p "$HOME/bin"
+  if curl -fsSL "https://releases.hashicorp.com/terraform/1.9.8/terraform_1.9.8_linux_amd64.zip" -o /tmp/gsp345-tf.zip \
+     && (cd /tmp && unzip -o -q gsp345-tf.zip terraform) && mv /tmp/terraform "$HOME/bin/terraform" && chmod +x "$HOME/bin/terraform"; then
+    export PATH="$HOME/bin:$PATH"
+    info "Terraform installed to ~/bin."
+  else
+    warn "Zip install failed; falling back to the HashiCorp apt repo route."
+    cat > ~/.customize_environment <<'EOF'
 wget -O - https://apt.releases.hashicorp.com/gpg | sudo gpg --dearmor -o /usr/share/keyrings/hashicorp-archive-keyring.gpg
 echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/hashicorp-archive-keyring.gpg] https://apt.releases.hashicorp.com $(grep -oP '(?<=UBUNTU_CODENAME=).*' /etc/os-release || lsb_release -cs) main" | sudo tee /etc/apt/sources.list.d/hashicorp.list
 sudo apt update && sudo apt install -y terraform
 EOF
-  bash ~/.customize_environment || die "Terraform install failed. Run the lab prerequisite commands manually, then rerun this script."
+    bash ~/.customize_environment || die "Terraform install failed. Run the lab prerequisite commands manually, then rerun this script."
+  fi
 fi
-command -v terraform >/dev/null 2>&1 || die "terraform still not on PATH after install attempt."
+tf_real || die "terraform still not a real binary after install attempt (version banner missing). Install manually, then rerun."
 info "Terraform version: $(terraform version | head -1)"
 
 # ------------------------------------- runtime-validate pre-provisioned VMs
@@ -643,6 +656,9 @@ tf_apply() {
   local label="$1" allow_destroy="${2:-0}"
   info "terraform plan ($label)..."
   terraform plan -input=false -detailed-exitcode -out=/tmp/gsp345.tfplan >/tmp/gsp345-plan.log 2>&1
+  if grep -q 'developer.hashicorp.com/terraform/install' /tmp/gsp345-plan.log; then
+    die "terraform plan hit the Cloud Shell stub (install-instructions banner), not a real plan. Install a real Terraform binary and rerun."
+  fi
   local rc=$?
   tail -30 /tmp/gsp345-plan.log
   if [ "$rc" = "1" ]; then die "terraform plan failed at $label. Full log: /tmp/gsp345-plan.log"; fi
