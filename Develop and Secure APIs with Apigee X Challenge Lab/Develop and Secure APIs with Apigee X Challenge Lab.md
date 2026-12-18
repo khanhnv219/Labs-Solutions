@@ -1,12 +1,12 @@
 # Develop and Secure APIs with Apigee X: Challenge Lab || GSP363 (course 714)
 
-Marker: `fix5-2026-12-18` · Script commit: `aff7872f`
+Marker: `fix6-2026-12-18` · Script commit: `__SCRIPT_COMMIT__`
 
 ## Run (Cloud Shell)
 
 ```bash
-curl -LO https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/aff7872f/Develop%20and%20Secure%20APIs%20with%20Apigee%20X%20Challenge%20Lab/gsp363.sh
-grep -q 'SCRIPT_MARKER=fix5-2026-12-18' gsp363.sh && echo MARKER_OK || { echo STALE_STOP; exit 1; }
+curl -LO https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/__SCRIPT_COMMIT__/Develop%20and%20Secure%20APIs%20with%20Apigee%20X%20Challenge%20Lab/gsp363.sh
+grep -q 'SCRIPT_MARKER=fix6-2026-12-18' gsp363.sh && echo MARKER_OK || { echo STALE_STOP; exit 1; }
 chmod +x gsp363.sh
 ./gsp363.sh
 ```
