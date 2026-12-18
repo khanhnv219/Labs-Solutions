@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # GSP399 Design and Implement Network Security in Google Cloud: Challenge Lab (course 1736)
-# SCRIPT_MARKER=fix6-2026-12-18
+# SCRIPT_MARKER=fix7-2026-12-18
 set -uo pipefail
-MARKER="fix6-2026-12-18"
+MARKER="fix7-2026-12-18"
 echo "=== GSP399 marker=$MARKER ==="
 echo "ALIGN-ON-LAB-OPEN: policy unified-fw-policy, tag key vpc-tags, baseline *egress* rules kept (per lab text), containment-deny-http + allow-forensics-ssh at priority 1000, NAT remap to the private-instance subnet. If your panel differs, stop and align."
 echo "ALIGN-ON-LAB-OPEN: allow-forensics-ssh sources = bastion external /32 AND bastion internal /32 (intra-VPC traffic arrives from the internal IP; the lab panel names the external one)."
@@ -206,6 +206,39 @@ for c in "beta compute firewall-rules migrate" "compute network-firewall-policie
 done
 gcloud beta compute firewall-rules migrate --help >/dev/null 2>&1 \
   || die "gcloud beta compute firewall-rules migrate is unavailable in this CLI build. Task 1 cannot run without it - update gcloud (gcloud components update) and rerun."
+# fix7: this gcloud build has NO "network-firewall-policies rules list" and
+# "describe" rejects --global-firewall-policy (live 2026-12-18). Rules and
+# associations are read from the policy describe JSON instead, and the
+# --global-firewall-policy flag is gated per command family by its own help.
+nfp_flag() { # $@ = command words; prints --global-firewall-policy iff its help lists it
+  local h
+  h="$(gcloud "$@" --help 2>&1 | sed 's/\x1b\[[0-9;]*m//g')"
+  case "$h" in *--global-firewall-policy*) printf '%s' "--global-firewall-policy";; *) printf '%s' "";; esac
+}
+NFP_GLOBAL_DESCRIBE="$(nfp_flag compute network-firewall-policies describe)"
+NFP_GLOBAL_LIST="$(nfp_flag compute network-firewall-policies list)"
+NFP_GLOBAL_ASSOC="$(nfp_flag compute network-firewall-policies associations create)"
+NFP_GLOBAL_RULECREATE="$(nfp_flag compute network-firewall-policies rules create)"
+echo "[gsp399] network-firewall-policies flag gating: describe='${NFP_GLOBAL_DESCRIBE:-none}' list='${NFP_GLOBAL_LIST:-none}' assoc='${NFP_GLOBAL_ASSOC:-none}' rulecreate='${NFP_GLOBAL_RULECREATE:-none}'"
+policy_describe_json() { # prints policy JSON; rc!=0 on failure (stderr in /tmp/gsp399-pdesc.err)
+  gcloud compute network-firewall-policies describe "$POLICY" $NFP_GLOBAL_DESCRIBE --format=json 2>/tmp/gsp399-pdesc.err
+}
+print_policy_rules() {
+  local pj
+  pj="$(policy_describe_json)" || { echo "(policy describe failed: $(err_tail /tmp/gsp399-pdesc.err 3 | tr '\n' ' '))"; return 0; }
+  printf '%s' "$pj" | python3 -c '
+import json,sys
+try: d=json.load(sys.stdin)
+except Exception: print("(policy JSON did not parse)"); sys.exit(0)
+for r in sorted(d.get("rules") or [], key=lambda x: x.get("priority",0)):
+    m=r.get("match") or {}
+    l4=",".join("%s:%s"%(c.get("ipProtocol",""),"/".join(str(p) for p in (c.get("ports") or []))) for c in (m.get("layer4Configs") or []))
+    src=",".join(m.get("srcIpRanges") or [])
+    tags=",".join(t.get("name") or t.get("tagValue") or "" for t in (r.get("targetSecureTags") or []))
+    print("prio=%s action=%s dir=%s l4=%s src=%s tags=%s" % (r.get("priority"), r.get("action"), r.get("direction"), l4, src, tags))
+'
+}
+
 
 # ---------- Runtime discovery (never trust guide names blindly) ----------
 echo "Networks:"; gcloud compute networks list --format="value(name)"
@@ -270,7 +303,7 @@ POLICY=unified-fw-policy
 # would strand the checker's policy. Adopt the single existing global
 # policy when unified-fw-policy is absent; when none exists, the
 # migrate tool creates unified-fw-policy as the lab text names it.
-EXISTING_POLICIES="$(gcloud compute network-firewall-policies list --global-firewall-policy --format="value(name)" 2>/dev/null || true)"
+EXISTING_POLICIES="$(gcloud compute network-firewall-policies list $NFP_GLOBAL_LIST --format="value(name)" 2>/dev/null || true)"
 if [ -n "$EXISTING_POLICIES" ] && ! has_line "$EXISTING_POLICIES" "$POLICY"; then
   POLICY_COUNT="$(printf '%s\n' "$EXISTING_POLICIES" | grep -c . || true)"
   if [ "$POLICY_COUNT" = "1" ]; then
@@ -309,19 +342,32 @@ PY
 WANT=$(count_lines /tmp/gsp399-legacy-names.txt)
 
 policy_rule_count() {
-  # -1 = the list call itself failed (stderr in /tmp/gsp399-rules.err).
-  # A failed list must never read as "0 rules" (fix4): the poll treats
+  # -1 = the describe call itself failed (stderr in /tmp/gsp399-pdesc.err).
+  # A failed read must never read as "0 rules" (fix4): the poll treats
   # -1 as UNKNOWN with its own strike limit and shows the real error.
-  local out rc
-  out="$(gcloud compute network-firewall-policies rules list --firewall-policy="$POLICY" --global-firewall-policy --format="value(priority)" 2>/tmp/gsp399-rules.err)"; rc=$?
-  if [ "$rc" -ne 0 ]; then printf '%s' "-1"; return 0; fi
-  if [ -z "$out" ]; then printf '%s' "0"; return 0; fi
-  printf '%s\n' "$out" | grep -c . || true
+  # fix7: count from describe JSON - this CLI build has no rules list.
+  local pj n
+  pj="$(policy_describe_json)" || { printf '%s' "-1"; return 0; }
+  n="$(printf '%s' "$pj" | python3 -c '
+import json,sys
+try: d=json.load(sys.stdin)
+except Exception: print(-1); sys.exit(0)
+print(len(d.get("rules") or []))
+' 2>/dev/null)"
+  case "$n" in ''|*[!0-9-]*) printf '%s' "-1";; *) printf '%s' "$n";; esac
 }
 policy_associated() {
-  local assoc
-  assoc="$(gcloud compute network-firewall-policies associations list --firewall-policy="$POLICY" --global-firewall-policy --format="value(attachmentTarget)" 2>/tmp/gsp399-assoc.err || true)"
-  case "$assoc" in *"$NETWORK"*) return 0 ;; *) return 1 ;; esac
+  local pj
+  pj="$(policy_describe_json)" || return 1
+  printf '%s' "$pj" | NETWORK="$NETWORK" python3 -c '
+import json,os,sys
+try: d=json.load(sys.stdin)
+except Exception: sys.exit(1)
+net=os.environ["NETWORK"]
+for a in d.get("associations") or []:
+    if (a.get("attachmentTarget") or "").endswith("/networks/"+net): sys.exit(0)
+sys.exit(1)
+'
 }
 enforcement_order() {
   local out
@@ -336,11 +382,11 @@ while read -r R; do
   [ -z "$R" ] && continue
   gcloud compute firewall-rules describe "$R" >/dev/null 2>&1 && LEGACY_LEFT=$((LEGACY_LEFT+1))
 done < /tmp/gsp399-legacy-names.txt
-if gcloud compute network-firewall-policies describe "$POLICY" --global-firewall-policy >/dev/null 2>&1 \
+if gcloud compute network-firewall-policies describe "$POLICY" $NFP_GLOBAL_DESCRIBE >/dev/null 2>&1 \
    && policy_associated && [ "$(enforcement_order)" = "BEFORE_CLASSIC_FIREWALL" ] && [ "$LEGACY_LEFT" = "0" ]; then
   echo "RESUME: Task 1 already complete (policy + association + BEFORE_CLASSIC_FIREWALL, legacy rules gone) - skipping migration and pause."
 else
-  if gcloud compute network-firewall-policies describe "$POLICY" --global-firewall-policy >/dev/null 2>&1; then
+  if gcloud compute network-firewall-policies describe "$POLICY" $NFP_GLOBAL_DESCRIBE >/dev/null 2>&1; then
     echo "RESUME: $POLICY exists; phase-1 migrate skipped, phase 2 + gates will complete it."
   else
     echo "Phase 1: migrate untagged (exclude tagged + *egress*)..."
@@ -492,8 +538,8 @@ PY
     ELAPSED=$(( $(date +%s)-START )); echo " policy rules=$GOT want>=$WANT elapsed=${ELAPSED}s"
     if [ "$GOT" = "-1" ]; then
       LIST_FAIL_STREAK=$((LIST_FAIL_STREAK+1))
-      warn "Policy rules list failed (streak $LIST_FAIL_STREAK): $(err_tail /tmp/gsp399-rules.err 5 | tr '\n' ' ')"
-      [ "$LIST_FAIL_STREAK" -ge 3 ] && die "Policy rules list failed 3 times in a row (see error above); refusing to guess the count."
+      warn "Policy describe failed (streak $LIST_FAIL_STREAK): $(err_tail /tmp/gsp399-pdesc.err 5 | tr '\n' ' ')"
+      [ "$LIST_FAIL_STREAK" -ge 3 ] && die "Policy describe failed 3 times in a row (see error above); refusing to guess the count."
       sleep "$POLL_INTERVAL"; continue
     fi
     LIST_FAIL_STREAK=0
@@ -504,11 +550,11 @@ PY
         || gcloud beta compute firewall-rules migrate --source-network="$NETWORK" --target-firewall-policy="$POLICY" --force || true
       MIGRATE_RETRIED=1
     fi
-    [ "$ELAPSED" -ge 300 ] && { gcloud compute network-firewall-policies rules list --firewall-policy="$POLICY" --global-firewall-policy; die "Policy holds $GOT rules, legacy had $WANT. Refusing to switch enforcement on an incomplete policy - inspect the rules above and rerun."; }
+    [ "$ELAPSED" -ge 300 ] && { print_policy_rules; die "Policy holds $GOT rules, legacy had $WANT. Refusing to switch enforcement on an incomplete policy - inspect the rules above and rerun."; }
     sleep "$POLL_INTERVAL"
   done
   if policy_associated; then echo "association exists"; else
-    run_create_or_exists "create policy association" gcloud compute network-firewall-policies associations create --firewall-policy="$POLICY" --network="$NETWORK" --global-firewall-policy \
+    run_create_or_exists "create policy association" gcloud compute network-firewall-policies associations create --firewall-policy="$POLICY" --network="$NETWORK" $NFP_GLOBAL_ASSOC \
       || die "Policy association could not be created or verified."
   fi
   START=$(date +%s); ASSOC_RETRIED=0
@@ -517,10 +563,10 @@ PY
     ELAPSED=$(( $(date +%s)-START )); echo " association pending elapsed=${ELAPSED}s"
     if [ "$ELAPSED" -ge 90 ] && [ "$ASSOC_RETRIED" = "0" ]; then
       warn "Association not reading back after 90s - one corrective create-or-exists..."
-      run_create_or_exists "create policy association (retry)" gcloud compute network-firewall-policies associations create --firewall-policy="$POLICY" --network="$NETWORK" --global-firewall-policy || true
+      run_create_or_exists "create policy association (retry)" gcloud compute network-firewall-policies associations create --firewall-policy="$POLICY" --network="$NETWORK" $NFP_GLOBAL_ASSOC || true
       ASSOC_RETRIED=1
     fi
-    [ "$ELAPSED" -ge 180 ] && { gcloud compute network-firewall-policies associations list --firewall-policy="$POLICY" --global-firewall-policy; die "Association did not read back in 180s."; }
+    [ "$ELAPSED" -ge 180 ] && { policy_describe_json | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("associations"))' 2>/dev/null || true; die "Association did not read back in 180s."; }
     sleep "$POLL_INTERVAL"
   done
   gcloud compute networks update "$NETWORK" --network-firewall-policy-enforcement-order=BEFORE_CLASSIC_FIREWALL \
@@ -528,7 +574,7 @@ PY
   ENF="$(enforcement_order)"
   echo "Enforcement read-back: $ENF"
   [ "$ENF" = "BEFORE_CLASSIC_FIREWALL" ] || die "Enforcement order is '${ENF:-unreadable}', not BEFORE_CLASSIC_FIREWALL. Describe error: $(err_tail /tmp/gsp399-enf.err 5 | tr '\n' ' '). The Task 1 checker would fail."
-  gcloud compute network-firewall-policies rules list --firewall-policy="$POLICY" --global-firewall-policy --format="table(priority,action,direction,match.layer4Configs,match.srcIpRanges,targetSecureTags)"
+  print_policy_rules
 
   echo "PAUSE: click Check my progress for Task 1 (migration+association) now. Legacy rules still exist for that check."
   if ! read -r -p "Press Enter after Task 1 check to disable+delete legacy rules (baseline *egress* kept)..." _; then
@@ -679,12 +725,13 @@ fi
 if [ -n "$TAGVAL" ]; then
   # Scan existing policy rules for an equivalent deny before creating one.
   GLOBAL_DENY=""
-  RULES_JSON="$(gcloud compute network-firewall-policies rules list --firewall-policy="$POLICY" --global-firewall-policy --format=json 2>/tmp/gsp399-grules.err)" \
-    || die "Could not list global policy rules: $(err_tail /tmp/gsp399-grules.err 8 | tr '\n' ' ')"
+  RULES_JSON="$(policy_describe_json)" \
+    || die "Could not describe global policy rules: $(err_tail /tmp/gsp399-pdesc.err 8 | tr '\n' ' ')"
   GLOBAL_DENY="$(printf '%s' "$RULES_JSON" | TAGVAL="$TAGVAL" python3 -c '
 import json, os, sys
 try:
-    rules = json.load(sys.stdin)
+    _d = json.load(sys.stdin)
+    rules = _d.get("rules") or [] if isinstance(_d, dict) else _d
 except Exception:
     print("PARSE_ERROR"); sys.exit(0)
 tv = os.environ["TAGVAL"]
@@ -708,7 +755,7 @@ print("NONE")
     EXISTS) echo "Global policy containment deny already present (verified equivalent)" ;;
     FREE:*)
       PRIO="${GLOBAL_DENY#FREE:}"
-      gcloud compute network-firewall-policies rules create "$PRIO" --firewall-policy="$POLICY" --global-firewall-policy --action=deny --direction=INGRESS --src-ip-ranges=0.0.0.0/0 --layer4-configs=tcp:80 --target-secure-tags="$TAGVAL" --description="containment-deny-http (global enforcement)" \
+      gcloud compute network-firewall-policies rules create "$PRIO" --firewall-policy="$POLICY" $NFP_GLOBAL_RULECREATE --action=deny --direction=INGRESS --src-ip-ranges=0.0.0.0/0 --layer4-configs=tcp:80 --target-secure-tags="$TAGVAL" --description="containment-deny-http (global enforcement)" \
         || die "Global policy deny create at priority $PRIO failed. The classic containment rule exists, but BEFORE_CLASSIC_FIREWALL may let a migrated allow win - create the deny in VPC network > Firewall policies and rerun."
       echo "Global policy containment deny created at priority $PRIO"
       ;;
@@ -773,7 +820,7 @@ if [ -n "$COMP_EXT" ]; then
   if [ "$HTTP_CLASS" != "BLOCKED" ]; then
     FAILURES="$FAILURES http-reachable(code=$CODE)"
     warn "HTTP still reaches compromised-vm (class=$HTTP_CLASS). Containment verdicts above were MATCH - check for a higher-priority allow in $POLICY or a classic allow rule shadowing the deny."
-    gcloud compute network-firewall-policies rules list --firewall-policy="$POLICY" --global-firewall-policy --format="table(priority,action,direction,match.layer4Configs,targetSecureTags)" 2>/dev/null | head -20 || true
+    print_policy_rules | head -20 || true
   else
     echo "Containment verified live: HTTP to $COMP_EXT is blocked."
   fi
