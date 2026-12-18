@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # GSP399 Design and Implement Network Security in Google Cloud: Challenge Lab (course 1736)
-# SCRIPT_MARKER=fix3-2026-12-17
+# SCRIPT_MARKER=fix5-2026-12-18
 set -uo pipefail
-MARKER="fix3-2026-12-17"
+MARKER="fix5-2026-12-18"
 echo "=== GSP399 marker=$MARKER ==="
 echo "ALIGN-ON-LAB-OPEN: policy unified-fw-policy, tag key vpc-tags, baseline *egress* rules kept (per lab text), containment-deny-http + allow-forensics-ssh at priority 1000, NAT remap to the private-instance subnet. If your panel differs, stop and align."
 echo "ALIGN-ON-LAB-OPEN: allow-forensics-ssh sources = bastion external /32 AND bastion internal /32 (intra-VPC traffic arrives from the internal IP; the lab panel names the external one)."
@@ -13,6 +13,13 @@ POLL_INTERVAL="${POLL_INTERVAL:-10}"
 log()  { echo "[gsp399 $MARKER] $*"; }
 warn() { echo "[gsp399 $MARKER] WARNING: $*" >&2; }
 die()  { echo "[gsp399 $MARKER] ERROR: $*" >&2; exit 1; }
+# err_tail <file> [n]: last n lines of an error capture with warning
+# noise removed — a bare tail -n 2 can hide the real error behind
+# warning lines (GSP323 fix6 lesson).
+err_tail() {
+  local f="$1" n="${2:-10}"
+  { grep -v -iE 'urllib3|RequestsDependencyWarning|warnings\.warn' "$f" 2>/dev/null || true; } | tail -n "$n"
+}
 
 # Containment verdict: only a connection that never completes (000) proves
 # the DENY works. Any HTTP status - including 403/404 from the compromised
@@ -138,7 +145,7 @@ ensure_fw399() { # ensure_fw399 <name> <action> <rules> <sources-csv> <tag>
       gcloud compute firewall-rules delete "$name" --project="$PROJECT_ID" -q || die "Failed to delete mismatched $name."
       fw399_create "$name" "$action" "$rules" "$sources" "$tag" || die "Failed to recreate $name."
       ;;
-    *) die "Could not read firewall rule $name (verdict=$verdict). Describe error: $(tail -n 2 /tmp/gsp399-fw.err 2>/dev/null | tr '\n' ' ')" ;;
+    *) die "Could not read firewall rule $name (verdict=$verdict). Describe error: $(err_tail /tmp/gsp399-fw.err 8 | tr '\n' ' ')" ;;
   esac
   verdict="$(fw399_verdict "$name" "$action" "$rules" "$sources" "$tag")"
   [ "$verdict" = "MATCH" ] || die "Read-back: $name verdict is $verdict, not MATCH. The Task 3 checker would fail - fix the rule and rerun."
@@ -178,7 +185,7 @@ check_api() {
   if [ "$rc" = "0" ]; then
     echo "API enabled: $svc"
   else
-    warn "Could not enable $svc: $(printf '%s' "$out" | tail -n 2 | tr '\n' ' ')"
+    warn "Could not enable $svc: $(printf '%s' "$out" | grep -v -iE 'urllib3|RequestsDependencyWarning|warnings\.warn' | tail -n 8 | tr '\n' ' ')"
     warn "Continuing - the API usually already works; later calls fail fast with real errors if not."
   fi
 }
@@ -220,7 +227,7 @@ if [ -z "$NETWORK" ]; then
 fi
 echo "NETWORK=$NETWORK"
 echo "Instances:"; gcloud compute instances list --format="table(name,zone.basename(),status,networkInterfaces[0].network.basename(),networkInterfaces[0].subnetwork.basename(),networkInterfaces[0].accessConfigs[0].natIP,tags.items)"
-inst_field() { gcloud compute instances describe "$1" --zone="$2" --format="value($3)" 2>/tmp/gsp399-inst.err || { warn "describe $1 field $3 failed: $(tail -n 2 /tmp/gsp399-inst.err 2>/dev/null | tr '\n' ' ')"; return 1; }; }
+inst_field() { gcloud compute instances describe "$1" --zone="$2" --format="value($3)" 2>/tmp/gsp399-inst.err || { warn "describe $1 field $3 failed: $(err_tail /tmp/gsp399-inst.err 8 | tr '\n' ' ')"; return 1; }; }
 # value(zone) returns the full zone URL in some builds; basename() + a
 # basename strip on the parsed field keep --zone/region derivation honest.
 find_vm() { gcloud compute instances list --filter="name=$1" --format="value(name,zone.basename())" 2>/dev/null | head -1; }
@@ -258,9 +265,26 @@ echo "BASTION name=${BASTION_NAME:-unknown} zone=${BASTION_ZONE:-unknown} ext=$B
 # ---------- Task 1: migrate legacy -> global policy unified-fw-policy ----------
 echo "=== Task 1 ==="
 POLICY=unified-fw-policy
+# Runtime discovery (fix4): if the lab instance pre-created its policy
+# under a different name, migrating into a fresh unified-fw-policy
+# would strand the checker's policy. Adopt the single existing global
+# policy when unified-fw-policy is absent; when none exists, the
+# migrate tool creates unified-fw-policy as the lab text names it.
+EXISTING_POLICIES="$(gcloud compute network-firewall-policies list --global-firewall-policy --format="value(name)" 2>/dev/null || true)"
+if [ -n "$EXISTING_POLICIES" ] && ! has_line "$EXISTING_POLICIES" "$POLICY"; then
+  POLICY_COUNT="$(printf '%s\n' "$EXISTING_POLICIES" | grep -c . || true)"
+  if [ "$POLICY_COUNT" = "1" ]; then
+    POLICY="$(printf '%s' "$EXISTING_POLICIES" | head -n 1)"
+    echo "NOTE: lab policy discovered at runtime as '$POLICY' (unified-fw-policy absent); using the runtime name."
+  else
+    echo "NOTE: multiple global policies exist and none is unified-fw-policy:"; printf '%s\n' "$EXISTING_POLICIES"
+    prompt_required POLICY "Type the exact global firewall policy name from the list above: " '^[a-z]([-a-z0-9]*[a-z0-9])?$' "policy name"
+  fi
+fi
+echo "Global firewall policy: $POLICY"
 gcloud compute firewall-rules list --filter="network:$NETWORK" --format="table(name,direction,priority,disabled,targetTags,sourceTags,allowed)" || die "Could not list firewall rules on $NETWORK."
 if ! gcloud compute firewall-rules list --filter="network:$NETWORK" --format=json > /tmp/gsp399-legacy.json 2>/tmp/gsp399-legacy.err; then
-  die "Firewall rule list failed: $(tail -n 2 /tmp/gsp399-legacy.err 2>/dev/null | tr '\n' ' ')"
+  die "Firewall rule list failed: $(err_tail /tmp/gsp399-legacy.err 8 | tr '\n' ' ')"
 fi
 python3 - <<'PY'
 import json, sys
@@ -285,18 +309,24 @@ PY
 WANT=$(count_lines /tmp/gsp399-legacy-names.txt)
 
 policy_rule_count() {
-  local n
-  n="$(gcloud compute network-firewall-policies rules list --firewall-policy="$POLICY" --global-firewall-policy --format="value(priority)" 2>/tmp/gsp399-rules.err | grep -c . || true)"
-  n="$(printf '%s' "$n" | tr -d '[:space:]')"
-  printf '%s' "${n:-0}"
+  # -1 = the list call itself failed (stderr in /tmp/gsp399-rules.err).
+  # A failed list must never read as "0 rules" (fix4): the poll treats
+  # -1 as UNKNOWN with its own strike limit and shows the real error.
+  local out rc
+  out="$(gcloud compute network-firewall-policies rules list --firewall-policy="$POLICY" --global-firewall-policy --format="value(priority)" 2>/tmp/gsp399-rules.err)"; rc=$?
+  if [ "$rc" -ne 0 ]; then printf '%s' "-1"; return 0; fi
+  if [ -z "$out" ]; then printf '%s' "0"; return 0; fi
+  printf '%s\n' "$out" | grep -c . || true
 }
 policy_associated() {
   local assoc
-  assoc="$(gcloud compute network-firewall-policies associations list --firewall-policy="$POLICY" --global-firewall-policy --format="value(attachmentTarget)" 2>/dev/null || true)"
+  assoc="$(gcloud compute network-firewall-policies associations list --firewall-policy="$POLICY" --global-firewall-policy --format="value(attachmentTarget)" 2>/tmp/gsp399-assoc.err || true)"
   case "$assoc" in *"$NETWORK"*) return 0 ;; *) return 1 ;; esac
 }
 enforcement_order() {
-  gcloud compute networks describe "$NETWORK" --format="value(networkFirewallPolicyEnforcementOrder)" 2>/dev/null || echo ""
+  local out
+  out="$(gcloud compute networks describe "$NETWORK" --format="value(networkFirewallPolicyEnforcementOrder)" 2>/tmp/gsp399-enf.err)" || { sleep 5; out="$(gcloud compute networks describe "$NETWORK" --format="value(networkFirewallPolicyEnforcementOrder)" 2>/tmp/gsp399-enf.err || echo "")"; }
+  printf '%s' "$out"
 }
 
 # Resume detection: policy complete + associated + enforcement set + no
@@ -368,7 +398,7 @@ PY
   fi
   # Bind secure tags to VMs carrying matching legacy tags, then verify.
   gcloud compute instances list --format=json > /tmp/gsp399-vms.json 2>/tmp/gsp399-vms.err \
-    || die "Could not list instances for tag binding: $(tail -n 2 /tmp/gsp399-vms.err 2>/dev/null | tr '\n' ' ')"
+    || die "Could not list instances for tag binding: $(err_tail /tmp/gsp399-vms.err 8 | tr '\n' ' ')"
   python3 - <<'PY' > /tmp/gsp399-bind.sh
 import json, sys
 try:
@@ -419,10 +449,17 @@ PY
   # Poll policy rules (bounded) - hard gate before association/enforcement:
   # switching to BEFORE_CLASSIC_FIREWALL with an incomplete policy breaks
   # traffic the classic rules still allow.
-  START=$(date +%s); MIGRATE_RETRIED=0
+  START=$(date +%s); MIGRATE_RETRIED=0; LIST_FAIL_STREAK=0
   while :; do
     GOT=$(policy_rule_count)
     ELAPSED=$(( $(date +%s)-START )); echo " policy rules=$GOT want>=$WANT elapsed=${ELAPSED}s"
+    if [ "$GOT" = "-1" ]; then
+      LIST_FAIL_STREAK=$((LIST_FAIL_STREAK+1))
+      warn "Policy rules list failed (streak $LIST_FAIL_STREAK): $(err_tail /tmp/gsp399-rules.err 5 | tr '\n' ' ')"
+      [ "$LIST_FAIL_STREAK" -ge 3 ] && die "Policy rules list failed 3 times in a row (see error above); refusing to guess the count."
+      sleep "$POLL_INTERVAL"; continue
+    fi
+    LIST_FAIL_STREAK=0
     [ "$GOT" -ge "$WANT" ] && break
     if [ "$ELAPSED" -ge 120 ] && [ "$MIGRATE_RETRIED" = "0" ]; then
       warn "Policy rule count below legacy count after 120s - one corrective re-migrate..."
@@ -453,7 +490,7 @@ PY
     || die "Failed to set enforcement order BEFORE_CLASSIC_FIREWALL."
   ENF="$(enforcement_order)"
   echo "Enforcement read-back: $ENF"
-  [ "$ENF" = "BEFORE_CLASSIC_FIREWALL" ] || die "Enforcement order is '$ENF', not BEFORE_CLASSIC_FIREWALL. The Task 1 checker would fail."
+  [ "$ENF" = "BEFORE_CLASSIC_FIREWALL" ] || die "Enforcement order is '${ENF:-unreadable}', not BEFORE_CLASSIC_FIREWALL. Describe error: $(err_tail /tmp/gsp399-enf.err 5 | tr '\n' ' '). The Task 1 checker would fail."
   gcloud compute network-firewall-policies rules list --firewall-policy="$POLICY" --global-firewall-policy --format="table(priority,action,direction,match.layer4Configs,match.srcIpRanges,targetSecureTags)"
 
   echo "PAUSE: click Check my progress for Task 1 (migration+association) now. Legacy rules still exist for that check."
@@ -521,7 +558,7 @@ else
     warn "--nat-custom-subnet-ip-ranges not found in nats update help; attempting it anyway and surfacing the real error."
   fi
   if ! gcloud compute routers nats update "$NAT" --router="$ROUTER" --region="$PRIV_REGION" --nat-custom-subnet-ip-ranges="${PRIV_SUBNET}:all" 2>/tmp/gsp399-natup.err; then
-    warn "NAT update with subnet name failed: $(tail -n 2 /tmp/gsp399-natup.err 2>/dev/null | tr '\n' ' ') - trying subnet self-link form..."
+    warn "NAT update with subnet name failed: $(err_tail /tmp/gsp399-natup.err 8 | tr '\n' ' ') - trying subnet self-link form..."
     SUB_LINK=$(gcloud compute networks subnets describe "$PRIV_SUBNET" --region="$PRIV_REGION" --format="value(selfLink)" 2>/dev/null)
     [ -n "$SUB_LINK" ] || die "Could not read the self-link of subnet $PRIV_SUBNET."
     gcloud compute routers nats update "$NAT" --router="$ROUTER" --region="$PRIV_REGION" --nat-custom-subnet-ip-ranges="${SUB_LINK}:all" \
@@ -536,14 +573,14 @@ while :; do
   if [ "$ELAPSED" -ge 90 ] && [ "$NAT_RETRIED" = "0" ]; then
     warn "NAT verdict still not MATCH after 90s - one corrective re-update..."
     gcloud compute routers nats update "$NAT" --router="$ROUTER" --region="$PRIV_REGION" --nat-custom-subnet-ip-ranges="${PRIV_SUBNET}:all" 2>/tmp/gsp399-natup2.err \
-      || warn "corrective NAT re-update failed: $(tail -n 2 /tmp/gsp399-natup2.err 2>/dev/null | tr '\n' ' ')"
+      || warn "corrective NAT re-update failed: $(err_tail /tmp/gsp399-natup2.err 8 | tr '\n' ' ')"
     NAT_RETRIED=1
   fi
   [ "$ELAPSED" -ge 180 ] && { gcloud compute routers nats describe "$NAT" --router="$ROUTER" --region="$PRIV_REGION"; die "NAT does not map $PRIV_SUBNET after update (verdict: $NAT_VERDICT)."; }
   sleep "$POLL_INTERVAL"
 done
 # Test outbound DNS from private-instance (IAP ssh; create IAP rule only if needed)
-test_dns() { gcloud compute ssh private-instance --zone="$PRIV_ZONE" --tunnel-through-iap --force-key-file-overwrite --command="getent hosts example.com && curl -s -o /dev/null -w 'HTTP:%{http_code}' -m 10 https://example.com" 2>&1; }
+test_dns() { timeout 120 gcloud compute ssh private-instance --zone="$PRIV_ZONE" --tunnel-through-iap --force-key-file-overwrite --quiet --command="getent hosts example.com && curl -s -o /dev/null -w 'HTTP:%{http_code}' -m 10 https://example.com" 2>&1; }
 dns_ok() { [[ "$1" =~ HTTP:(200|301|302) ]]; }
 echo "Testing outbound DNS/HTTPS from private-instance (bounded)..."
 OUT=$(test_dns); echo "$OUT" | tail -5
@@ -606,7 +643,7 @@ if [ -n "$TAGVAL" ]; then
   # Scan existing policy rules for an equivalent deny before creating one.
   GLOBAL_DENY=""
   RULES_JSON="$(gcloud compute network-firewall-policies rules list --firewall-policy="$POLICY" --global-firewall-policy --format=json 2>/tmp/gsp399-grules.err)" \
-    || die "Could not list global policy rules: $(tail -n 2 /tmp/gsp399-grules.err 2>/dev/null | tr '\n' ' ')"
+    || die "Could not list global policy rules: $(err_tail /tmp/gsp399-grules.err 8 | tr '\n' ' ')"
   GLOBAL_DENY="$(printf '%s' "$RULES_JSON" | TAGVAL="$TAGVAL" python3 -c '
 import json, os, sys
 try:
@@ -708,7 +745,7 @@ else
 fi
 if [ -n "$BASTION_NAME" ]; then
   echo "SSH port check bastion -> compromised internal $COMP_IP:22 (expect open):"
-  SSH_OUT="$(gcloud compute ssh "$BASTION_NAME" --zone="$BASTION_ZONE" --tunnel-through-iap --force-key-file-overwrite --command="timeout 6 bash -c '</dev/tcp/$COMP_IP/22' && echo SSH_PORT_OPEN || echo SSH_PORT_CLOSED" 2>&1 || true)"
+  SSH_OUT="$(timeout 120 gcloud compute ssh "$BASTION_NAME" --zone="$BASTION_ZONE" --tunnel-through-iap --force-key-file-overwrite --quiet --command="timeout 6 bash -c '</dev/tcp/$COMP_IP/22' && echo SSH_PORT_OPEN || echo SSH_PORT_CLOSED" 2>&1 || true)"
   echo "$SSH_OUT" | tail -3
   case "$SSH_OUT" in *SSH_PORT_OPEN*)
     echo "Forensics path verified live: bastion can reach compromised-vm:22."

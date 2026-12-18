@@ -1,12 +1,12 @@
 # Develop and Secure APIs with Apigee X: Challenge Lab || GSP363 (course 714)
 
-Marker: `fix3-2026-12-15` · Script commit: `83229c4d933af8026964c7c6d8c211715d0aedc8`
+Marker: `fix4-2026-12-17` · Script commit: `83229c4d933af8026964c7c6d8c211715d0aedc8`
 
 ## Run (Cloud Shell)
 
 ```bash
-curl -LO https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/83229c4d933af8026964c7c6d8c211715d0aedc8/Develop%20and%20Secure%20APIs%20with%20Apigee%20X%20Challenge%20Lab/gsp363.sh
-grep -q 'SCRIPT_MARKER=fix3-2026-12-15' gsp363.sh && echo MARKER_OK || { echo STALE_STOP; exit 1; }
+curl -LO https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/main/Develop%20and%20Secure%20APIs%20with%20Apigee%20X%20Challenge%20Lab/gsp363.sh
+grep -q 'SCRIPT_MARKER=fix4-2026-12-17' gsp363.sh && echo MARKER_OK || { echo STALE_STOP; exit 1; }
 chmod +x gsp363.sh
 ./gsp363.sh
 ```
@@ -38,3 +38,7 @@ fix2 trusted REST calls without checking HTTP status or error bodies (curl exits
 - Whether the checker expects the Task 1 check to pass before Task 3 policies exist (script deploys all tasks at once; final state satisfies every task text).
 - Import content type (`application/zip` first, `application/octet-stream` retry), discovered-hostname reachability, and log ingestion delay in the live session.
 - Lab manual last updated 2026-12-04 / last tested 2026-08-12 (focuses/32171, read 2026-12-14).
+
+## fix4-2026-12-17 (batch push 2026-12-18)
+
+Pushed in the single 2026-12-18 batch commit; guide URL tracks `main`, the run command's marker grep (`fix4-2026-12-17`) is the version guard.

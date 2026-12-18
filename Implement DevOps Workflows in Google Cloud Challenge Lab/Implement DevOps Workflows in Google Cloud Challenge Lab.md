@@ -1,6 +1,6 @@
 # Implement DevOps Workflows in Google Cloud: Challenge Lab || [GSP330](https://www.skills.google/focuses/13287?parent=catalog) ||
 
-Version: `fix3-2026-12-15` (gsp330-1.sh) + `fix2-2026-12-15` (gsp330-2.sh) — aligned with the current lab text (Manual Last Updated November 20, 2026): dedicated Gitea git-server VM (no GitHub account needed), Cloud Build triggers created via CLI.
+Version: `fix4-2026-12-17` (gsp330-1.sh) + `fix4-2026-12-17` (gsp330-2.sh) — aligned with the current lab text (Manual Last Updated November 20, 2026): dedicated Gitea git-server VM (no GitHub account needed), Cloud Build triggers created via CLI.
 
 ## Panel values (auto-detected and printed)
 
@@ -18,8 +18,8 @@ Version: `fix3-2026-12-15` (gsp330-1.sh) + `fix2-2026-12-15` (gsp330-2.sh) — a
 ## Run in Cloud Shell — Part 1 (Tasks 1–3)
 
 ```bash
-curl -fsSL "https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/83229c4d933af8026964c7c6d8c211715d0aedc8/Implement%20DevOps%20Workflows%20in%20Google%20Cloud%20Challenge%20Lab/gsp330-1.sh?v=fix3-2026-12-15" -o gsp330-1.sh
-grep -q "fix3-2026-12-15" gsp330-1.sh && echo "marker OK" || { echo "stale copy - re-download"; }
+curl -fsSL "https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/main/Implement%20DevOps%20Workflows%20in%20Google%20Cloud%20Challenge%20Lab/gsp330-1.sh?v=fix4-2026-12-17" -o gsp330-1.sh
+grep -q "fix4-2026-12-17" gsp330-1.sh && echo "marker OK" || { echo "stale copy - re-download"; }
 chmod +x gsp330-1.sh
 ./gsp330-1.sh
 ```
@@ -29,8 +29,8 @@ Then click *Check my progress* for Tasks 1–3.
 ## Run in Cloud Shell — Part 2 (Tasks 4–6)
 
 ```bash
-curl -fsSL "https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/83229c4d933af8026964c7c6d8c211715d0aedc8/Implement%20DevOps%20Workflows%20in%20Google%20Cloud%20Challenge%20Lab/gsp330-2.sh?v=fix2-2026-12-15" -o gsp330-2.sh
-grep -q "fix2-2026-12-15" gsp330-2.sh && echo "marker OK" || { echo "stale copy - re-download"; }
+curl -fsSL "https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/main/Implement%20DevOps%20Workflows%20in%20Google%20Cloud%20Challenge%20Lab/gsp330-2.sh?v=fix4-2026-12-17" -o gsp330-2.sh
+grep -q "fix4-2026-12-17" gsp330-2.sh && echo "marker OK" || { echo "stale copy - re-download"; }
 chmod +x gsp330-2.sh
 ./gsp330-2.sh
 ```
@@ -62,3 +62,7 @@ The first output lines print the same marker plus ALIGN live-watch banners (regi
 - `triggers create manual --inline-config` semantics in the lab CLI version (checked at runtime; REST fallback included).
 - Registry expectation of the checker: the script uses Artifact Registry `my-repository` when the repo verifies, keeps a gcr.io config form otherwise, and prints the form used at every `set_image` — if a checkpoint fails on image location, that printed ref is the evidence.
 - Task 6 checker behaviour is reported flaky in lab reviews even for correct rollbacks (prod v1.0, `/blue` 200, `/red` 404, pods Running, build SUCCESS, yet 80/100). The script proves the real state and preserves the original v1 artifact; if the checker still refuses after a wait and a second click, the lab hint's manual rebuild from Build History is the remaining lever (run it by hand in the console, then check once more).
+
+## fix4-2026-12-17 (batch push 2026-12-18)
+
+Pushed in the single 2026-12-18 batch commit; guide URL tracks `main`, the run command's marker grep (`fix4-2026-12-17`) is the version guard.

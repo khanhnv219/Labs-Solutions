@@ -3,7 +3,7 @@
 # Course: Build a Secure Google Cloud Network (course_templates/654)
 # Lab page: https://www.skills.google/focuses/12068
 #           (Manual Last Updated November 7, 2026; Lab Last Tested November 7, 2026)
-# Version marker: fix3-2026-12-16
+# Version marker: fix4-2026-12-17
 #
 # Task 1: remove the overly permissive firewall rules on acme-vpc
 # Task 2: start the bastion host instance (it must have no public IP)
@@ -24,7 +24,7 @@
 # Reruns are resume-safe: existing correct rules/tags are verified and
 # skipped, mismatched rules are updated in place, nothing healthy is deleted.
 
-MARKER="fix3-2026-12-16"
+MARKER="fix4-2026-12-17"
 set -uo pipefail
 echo "=== GSP322 script marker: $MARKER ==="
 echo "ALIGN-ON-LAB-OPEN: rule names ssh-ingress/http-ingress/internal-ssh-ingress and priority 1000 come from the lab text this solution was built against; if your panel names different rules, stop and align before running."
@@ -44,7 +44,7 @@ FW_SSH_INTERNAL="internal-ssh-ingress"
 POLL_INTERVAL="${POLL_INTERVAL:-15}"
 RUNNING_TIMEOUT="${RUNNING_TIMEOUT:-300}"
 HTTP_TIMEOUT="${HTTP_TIMEOUT:-300}"
-SSH_TIMEOUT="${SSH_TIMEOUT:-420}"
+SSH_TIMEOUT="${SSH_TIMEOUT:-300}"
 
 PROJECT_ID=""
 BASTION_ZONE=""
@@ -56,10 +56,17 @@ HTTP_TAG=""
 INT_TAG=""
 LAST_HTTP_CODE="000"
 LAST_HTTP_BODY=""
+LAST_HTTP_EFFECTIVE=""
 LAST_SSH_OUTPUT=""
 REST_CODE="000"
 REST_BODY=""
 FETCH_ERR=""
+HTTP_VERIFIED=0
+
+# Per-run temp dir: fixed "$RUN_TMPDIR"/* paths can carry stale state from a
+# previous lab project/run; every scratch file below lives under $RUN_TMPDIR.
+RUN_TMPDIR="$(mktemp -d "${TMPDIR:-/tmp}/gsp322-run.XXXXXX")" || { echo "mktemp failed" >&2; exit 1; }
+trap 'rm -rf "$RUN_TMPDIR"' EXIT
 
 log()  { echo "[gsp322 $MARKER] $*"; }
 warn() { echo "[gsp322 $MARKER] WARNING: $*" >&2; }
@@ -107,6 +114,15 @@ rest_ok() {
   return 1
 }
 
+# normalize_prompt_value <raw>: strip backticks/quotes/whitespace a panel
+# copy-paste carries, so a correct value is never rejected for its wrapping.
+normalize_prompt_value() {
+  local v="$1"
+  v="${v//\`/}"; v="${v//\"/}"; v="${v//\'/}"
+  v="${v#"${v%%[![:space:]]*}"}"; v="${v%"${v##*[![:space:]]}"}"
+  printf '%s' "$v"
+}
+
 # prompt_required <varname> <prompt> <regex> <hint>: current-shell prompt via
 # printf -v; EOF dies immediately instead of spinning on empty reads.
 prompt_required() {
@@ -115,6 +131,8 @@ prompt_required() {
     if ! read -r -p "$prompt" value; then
       die "Input closed (EOF) while waiting for: $hint. Rerun interactively, or pre-set the value in the environment."
     fi
+    local raw="$value"; value="$(normalize_prompt_value "$value")"
+    [[ "$value" == "$raw" ]] || log "Normalised pasted value (stripped wrapping): $value"
     if [[ "$value" =~ $regex ]]; then
       printf -v "$varname" '%s' "$value"
       return 0
@@ -211,8 +229,24 @@ check_api() { # check_api <service>
 
 # ---------- runtime inventory ----------
 instance_zone() { # instance_zone <name>
-  gcloud compute instances list --project="$PROJECT_ID" \
-    --filter="name=$1" --format='value(zone.basename())' 2>/dev/null | head -n 1
+  local z
+  z="$(gcloud compute instances list --project="$PROJECT_ID" \
+    --filter="name=$1" --format='value(zone.basename())' 2>/dev/null | head -n 1)"
+  if [[ -z "$z" ]]; then
+    # Empty value() parse is a parser failure until JSON proves absence.
+    z="$(gcloud compute instances list --project="$PROJECT_ID" --format=json 2>/dev/null \
+      | INST="$1" python3 -c '
+import json, os, sys
+try:
+    rows = json.load(sys.stdin)
+except Exception:
+    print(""); sys.exit(0)
+for r in rows:
+    if r.get("name") == os.environ["INST"]:
+        print((r.get("zone") or "").rstrip("/").split("/")[-1]); break
+' 2>/dev/null || true)"
+  fi
+  printf '%s' "$z"
 }
 
 inventory() {
@@ -227,9 +261,17 @@ inventory() {
   log "Detected: $BASTION_NAME in zone $BASTION_ZONE; $JUICE_NAME in zone $JUICE_ZONE"
 
   log "Listing networks:"
-  gcloud compute networks list --project="$PROJECT_ID" --format='table(name,subnetMode)' 2>/dev/null || true
-  if ! gcloud compute networks describe "$VPC_NAME" --project="$PROJECT_ID" >/dev/null 2>&1; then
-    die "Network '$VPC_NAME' not found. Networks present are listed above - the lab should pre-provision $VPC_NAME."
+  # No subnetMode column: value(subnetMode) reads empty on current CLI
+  # builds (real field x_gcloud_subnet_mode, GSP511 live 2026-12-17); the
+  # mode is not needed here, so list names only instead of a blank column.
+  gcloud compute networks list --project="$PROJECT_ID" --format='table(name)' 2>/dev/null || true
+  local net_out net_rc
+  net_out="$(gcloud compute networks describe "$VPC_NAME" --project="$PROJECT_ID" 2>&1)"; net_rc=$?
+  if [[ "$net_rc" != "0" ]]; then
+    if printf '%s' "$net_out" | grep -qi 'not found\|404'; then
+      die "Network '$VPC_NAME' not found. Networks present are listed above - the lab should pre-provision $VPC_NAME."
+    fi
+    die "Could not describe network '$VPC_NAME' (rc=$net_rc): $(printf '%s' "$net_out" | tail -n 3 | tr '\n' ' ')"
   fi
   log "Validated pre-provisioned network: $VPC_NAME"
 
@@ -238,9 +280,9 @@ inventory() {
   # list must never read as "subnet missing" (parser failure != absence).
   log "Listing subnets of $VPC_NAME:"
   local subnets_json subnets_rc
-  subnets_json="$(gcloud compute networks subnets list --project="$PROJECT_ID" --format=json 2>/tmp/gsp322-subnets.err)"; subnets_rc=$?
+  subnets_json="$(gcloud compute networks subnets list --project="$PROJECT_ID" --format=json 2>"$RUN_TMPDIR"/subnets.err)"; subnets_rc=$?
   if [[ "$subnets_rc" != "0" || -z "$subnets_json" ]]; then
-    warn "Subnet list failed (rc=$subnets_rc): $(tail -n 3 /tmp/gsp322-subnets.err 2>/dev/null | tr '\n' ' ')"
+    warn "Subnet list failed (rc=$subnets_rc): $(tail -n 3 "$RUN_TMPDIR"/subnets.err 2>/dev/null | tr '\n' ' ')"
     die "Could not list subnets. Check the Compute API/project, then rerun."
   fi
   local subnet_rows
@@ -274,6 +316,7 @@ for s in subs:
         if ! read -r -p "Type the management subnet name (the one the bastion is in, from the list above): " chosen; then
           die "Input closed (EOF) while choosing the management subnet."
         fi
+        chosen="$(normalize_prompt_value "$chosen")"
         row="$(printf '%s\n' "$subnet_rows" | awk -F'|' -v n="$chosen" '$1==n{print; exit}')"
         [[ -n "$row" ]] || { warn "'$chosen' is not in the subnet list."; chosen=""; }
         tries=$((tries+1))
@@ -296,6 +339,7 @@ valid_tag() { [[ "$1" =~ ^[a-z][a-z0-9-]{0,62}$ ]]; }
 prompt_tag() { # prompt_tag <env-value> <task-label> <varname>
   local preset="$1" label="$2" varname="$3" value="" tries=0
   if [[ -n "$preset" ]]; then
+    preset="$(normalize_prompt_value "$preset")"
     valid_tag "$preset" || die "Pre-set $varname='$preset' is not a valid network tag (lowercase letters, numbers, hyphens; starts with a letter)."
     log "Using pre-set $varname from the environment: $preset"
     printf -v "$varname" '%s' "$preset"
@@ -305,6 +349,8 @@ prompt_tag() { # prompt_tag <env-value> <task-label> <varname>
     if ! read -r -p "Copy the network tag from your lab panel $label exactly (it is randomised per lab instance): " value; then
       die "Input closed (EOF) while waiting for the $label tag. Rerun interactively, or export $varname first."
     fi
+    local raw_tag="$value"; value="$(normalize_prompt_value "$value")"
+    [[ "$value" == "$raw_tag" ]] || log "Normalised pasted tag (stripped wrapping): $value"
     if ! valid_tag "$value"; then
       warn "That is not a valid network tag shape (e.g. allow-ssh-iap-ingress-ql-595). Copy it character for character."
       value=""
@@ -329,7 +375,7 @@ collect_tags() {
 # Sets FETCH_ERR (stderr, current shell) and echoes the normalized status.
 # Callers must call it plainly into a variable via $(...) only for the echo;
 # FETCH_ERR is set through a temp file because $() runs in a subshell.
-FETCH_ERR_FILE="/tmp/gsp322-fetch-err"
+FETCH_ERR_FILE="$RUN_TMPDIR/fetch-err"
 fetch_instance_status() { # fetch_instance_status <name> <zone>
   local out rc
   out="$(gcloud compute instances describe "$1" --zone="$2" --project="$PROJECT_ID" \
@@ -341,11 +387,13 @@ fetch_instance_status() { # fetch_instance_status <name> <zone>
   normalize_state "$out"
 }
 
-http_probe() { # http_probe <ip> ; sets LAST_HTTP_CODE / LAST_HTTP_BODY
-  local ip="$1" out
-  out="$(curl -sS -m 10 -w $'\n%{http_code}' "http://$ip/" 2>/dev/null || true)"
-  LAST_HTTP_CODE="$(printf '%s' "$out" | tail -n 1)"
-  LAST_HTTP_BODY="$(printf '%s' "$out" | sed '$d' | head -c 300)"
+http_probe() { # http_probe <ip> ; sets LAST_HTTP_CODE / LAST_HTTP_BODY / LAST_HTTP_EFFECTIVE
+  local ip="$1" out last
+  out="$(curl -sS -L --max-redirs 5 -m 10 -w $'\n%{http_code} %{url_effective}' "http://$ip/" 2>/dev/null || true)"
+  last="$(printf '%s' "$out" | tail -n 1)"
+  LAST_HTTP_CODE="${last%% *}"
+  LAST_HTTP_EFFECTIVE="${last#* }"
+  LAST_HTTP_BODY="$(printf '%s' "$out" | sed '$d' | head -c 600)"
   [[ "$LAST_HTTP_CODE" =~ ^[0-9]{3}$ ]] || LAST_HTTP_CODE="000"
 }
 
@@ -364,7 +412,7 @@ ssh_probe_juice_via_bastion() { # returns 0 when bastion can SSH to juice-shop
 
 # ---------- bounded polls with diagnostics ----------
 poll_instance_running() { # poll_instance_running <name> <zone>
-  local name="$1" zone="$2" start now status started=0 fetch_failures=0
+  local name="$1" zone="$2" start now status started=0 fetch_failures=0 last_start=-1000000
   start="$(date +%s)"
   while :; do
     status="$(fetch_instance_status "$name" "$zone")"
@@ -375,6 +423,10 @@ poll_instance_running() { # poll_instance_running <name> <zone>
       FETCH_ERR="$(cat "$FETCH_ERR_FILE" 2>/dev/null || true)"
       if printf '%s' "$FETCH_ERR" | grep -qi 'unrecognized arguments\|invalid choice'; then
         warn "Describe failed with a CLI argument error - not polling blindly: $(printf '%s' "$FETCH_ERR" | tail -n 2 | tr '\n' ' ')"
+        return 1
+      fi
+      if printf '%s' "$FETCH_ERR" | grep -qi 'not found\|404'; then
+        warn "Instance $name describe says NOT FOUND - not polling a missing instance: $(printf '%s' "$FETCH_ERR" | tail -n 2 | tr '\n' ' ')"
         return 1
       fi
       fetch_failures=$((fetch_failures+1))
@@ -391,11 +443,13 @@ poll_instance_running() { # poll_instance_running <name> <zone>
       return 1
     fi
     if [[ "$status" == "TERMINATED" || "$status" == "STOPPED" ]]; then
-      if [[ "$started" == "0" || $((now-start)) -ge 120 ]]; then
+      # Throttle restarts: at most one start attempt per 120 s (the old
+      # condition re-issued start on every poll once elapsed >= 120 s).
+      if [[ "$started" == "0" || $((now-last_start)) -ge 120 ]]; then
         log "Instance $name is $status - starting it..."
         run_create_or_exists "start $name" gcloud compute instances start "$name" --zone="$zone" --project="$PROJECT_ID" --quiet \
           || warn "Start command for $name failed; will keep polling."
-        started=1
+        started=1; last_start="$now"
       fi
     fi
     if [[ $((now-start)) -ge "$RUNNING_TIMEOUT" ]]; then
@@ -410,15 +464,22 @@ poll_instance_running() { # poll_instance_running <name> <zone>
 }
 
 poll_http_juice() { # poll_http_juice <ip>
-  local ip="$1" start now auth_strikes=0 nf_strikes=0
+  local ip="$1" start now auth_strikes=0 nf_strikes=0 wrong_strikes=0
   start="$(date +%s)"
   while :; do
     http_probe "$ip"
     now="$(date +%s)"
-    log "HTTP probe http://$ip/ -> $LAST_HTTP_CODE (elapsed $((now-start))s / ${HTTP_TIMEOUT}s)"
-    if [[ "$LAST_HTTP_CODE" == "200" ]]; then
-      log "juice-shop is serving HTTP 200. Body starts: $(printf '%s' "$LAST_HTTP_BODY" | head -c 120)"
+    log "HTTP probe http://$ip/ -> $LAST_HTTP_CODE (final: $LAST_HTTP_EFFECTIVE) (elapsed $((now-start))s / ${HTTP_TIMEOUT}s)"
+    # Content gate: a bare 200 from any default web server is not juice-shop.
+    if [[ "$LAST_HTTP_CODE" == "200" ]] && printf '%s' "$LAST_HTTP_BODY" | grep -qi 'juice'; then
+      log "juice-shop is serving HTTP 200 with Juice Shop content. Body starts: $(printf '%s' "$LAST_HTTP_BODY" | head -c 120)"
       return 0
+    fi
+    if [[ "$LAST_HTTP_CODE" == "200" ]]; then
+      warn "HTTP 200 but the body carries no Juice Shop content yet - wrong service or still starting."
+      wrong_strikes=$((wrong_strikes+1))
+    else
+      wrong_strikes=0
     fi
     # Readiness classification (sweep 2026-12-16, GSP541 class): persistent
     # 401/403 = auth layer blocks before the app; persistent 404 = a server
@@ -429,8 +490,8 @@ poll_http_juice() { # poll_http_juice <ip>
       *) auth_strikes=0 ;;
     esac
     if [[ "$LAST_HTTP_CODE" == "404" ]]; then nf_strikes=$((nf_strikes+1)); else nf_strikes=0; fi
-    if [[ "$auth_strikes" -ge 3 || "$nf_strikes" -ge 3 ]]; then
-      warn "Stopping early: HTTP $LAST_HTTP_CODE persisted (auth strikes=$auth_strikes, 404 strikes=$nf_strikes). Diagnostics:"
+    if [[ "$auth_strikes" -ge 3 || "$nf_strikes" -ge 3 || "$wrong_strikes" -ge 6 ]]; then
+      warn "Stopping early: HTTP $LAST_HTTP_CODE persisted (auth strikes=$auth_strikes, 404 strikes=$nf_strikes, 200-without-Juice-Shop strikes=$wrong_strikes). Diagnostics:"
       warn "  body snippet: $(printf '%s' "$LAST_HTTP_BODY" | head -c 200)"
       gcloud compute instances describe "$JUICE_NAME" --zone="$JUICE_ZONE" --project="$PROJECT_ID" \
         --format='yaml(status,tags.items,networkInterfaces[0].accessConfigs[0].natIP)' 2>/dev/null | sed 's/^/  /' || true
@@ -452,11 +513,20 @@ poll_http_juice() { # poll_http_juice <ip>
   done
 }
 
+# ssh_path_corrective: mid-poll repair - re-verify the three rules and tags
+# the SSH path depends on (propagation gaps heal here instead of by waiting).
+ssh_path_corrective() {
+  warn "Mid-poll corrective: re-verifying firewall rules and tags the SSH path needs..."
+  ensure_fw "$FW_SSH_IAP" "tcp:22" "$IAP_SOURCE_RANGE" "$IAP_TAG" "Task 3 (corrective)" || warn "Corrective Task 3 re-verify failed; polling continues."
+  ensure_tag "$BASTION_NAME" "$BASTION_ZONE" "$IAP_TAG" || warn "Corrective bastion tag re-verify failed; polling continues."
+  ensure_fw "$FW_SSH_INTERNAL" "tcp:22" "$MGMT_SUBNET_CIDR" "$INT_TAG" "Task 5 (corrective)" || warn "Corrective Task 5 re-verify failed; polling continues."
+  ensure_tag "$JUICE_NAME" "$JUICE_ZONE" "$INT_TAG" || warn "Corrective juice-shop tag re-verify failed; polling continues."
+}
+
 poll_ssh_path() {
-  local start now
+  local start now corrected=0
   start="$(date +%s)"
   while :; do
-    now="$(date +%s)"
     if ssh_probe_bastion; then
       log "SSH via IAP to bastion works (elapsed $((now-start))s)."
       if ssh_probe_juice_via_bastion; then
@@ -466,6 +536,12 @@ poll_ssh_path() {
       warn "Bastion reachable, but bastion -> juice-shop SSH not yet working. Last output: $(printf '%s' "$LAST_SSH_OUTPUT" | tail -n 3)"
     else
       warn "SSH via IAP to bastion not yet working. Last output: $(printf '%s' "$LAST_SSH_OUTPUT" | tail -n 3)"
+    fi
+    now="$(date +%s)"
+    if [[ $((now-start)) -ge 120 && "$corrected" == "0" ]]; then
+      corrected=1
+      ssh_path_corrective
+      now="$(date +%s)"
     fi
     if [[ $((now-start)) -ge "$SSH_TIMEOUT" ]]; then
       warn "Timeout waiting for the SSH path. Diagnostics:"
@@ -523,9 +599,9 @@ task1_remove_permissive() {
 # so an empty answer can never masquerade as "already satisfied".
 permissive_rules() {
   local json rc
-  json="$(gcloud compute firewall-rules list --project="$PROJECT_ID" --format=json 2>/tmp/gsp322-fw.err)"; rc=$?
+  json="$(gcloud compute firewall-rules list --project="$PROJECT_ID" --format=json 2>"$RUN_TMPDIR"/fw.err)"; rc=$?
   if [[ "$rc" != "0" ]]; then
-    warn "firewall-rules list failed (rc=$rc): $(tail -n 3 /tmp/gsp322-fw.err 2>/dev/null | tr '\n' ' ')"
+    warn "firewall-rules list failed (rc=$rc): $(tail -n 3 "$RUN_TMPDIR"/fw.err 2>/dev/null | tr '\n' ' ')"
     return 1
   fi
   printf '%s' "$json" | VPC="$VPC_NAME" python3 -c '
@@ -608,9 +684,9 @@ task2_start_bastion() {
 # any bastion NIC; nonzero on describe/parse failure.
 bastion_access_configs() {
   local json rc
-  json="$(gcloud compute instances describe "$BASTION_NAME" --zone="$BASTION_ZONE" --project="$PROJECT_ID" --format=json 2>/tmp/gsp322-bastion.err)"; rc=$?
+  json="$(gcloud compute instances describe "$BASTION_NAME" --zone="$BASTION_ZONE" --project="$PROJECT_ID" --format=json 2>"$RUN_TMPDIR"/bastion.err)"; rc=$?
   if [[ "$rc" != "0" ]]; then
-    warn "Bastion describe failed (rc=$rc): $(tail -n 3 /tmp/gsp322-bastion.err 2>/dev/null | tr '\n' ' ')"
+    warn "Bastion describe failed (rc=$rc): $(tail -n 3 "$RUN_TMPDIR"/bastion.err 2>/dev/null | tr '\n' ' ')"
     return 1
   fi
   printf '%s' "$json" | python3 -c '
@@ -635,9 +711,11 @@ for nic in inst.get("networkInterfaces") or []:
 # so those mismatches take the delete+recreate path.
 fw_verdict() {
   local name="$1" allow="$2" source="$3" tag="$4" json rc
-  json="$(gcloud compute firewall-rules describe "$name" --project="$PROJECT_ID" --format=json 2>/tmp/gsp322-fwdesc.err)"; rc=$?
+  json="$(gcloud compute firewall-rules describe "$name" --project="$PROJECT_ID" --format=json 2>"$RUN_TMPDIR"/fwdesc.err)"; rc=$?
   if [[ "$rc" != "0" ]]; then
-    if grep -qi 'not found\|404' /tmp/gsp322-fwdesc.err 2>/dev/null; then echo "ABSENT"; else echo "PARSE_ERROR"; fi
+    # Combined-stream existence check: some CLI builds print the not-found
+    # line to stdout while stderr holds only warnings.
+    if printf '%s %s' "$json" "$(cat "$RUN_TMPDIR"/fwdesc.err 2>/dev/null)" | grep -qi 'not found\|404'; then echo "ABSENT"; else echo "PARSE_ERROR"; fi
     return 0
   fi
   printf '%s' "$json" | ALLOW="$allow" SOURCE="$source" TAG="$tag" VPC="$VPC_NAME" python3 -c '
@@ -739,6 +817,7 @@ print(json.dumps({
         || die "Failed to delete mismatched firewall rule $name."
       local tries=0
       while [[ "$(fw_verdict "$name" "$allow" "$source" "$tag")" != "ABSENT" && "$tries" -lt 6 ]]; do
+        log "$label: waiting for deleted rule $name to disappear (elapsed $((tries*5))s / 30s)..."
         sleep 5; tries=$((tries+1))
       done
       if have_compute_subcommand firewall-rules create; then
@@ -750,7 +829,7 @@ print(json.dumps({
       fi
       ;;
     *)
-      die "$label: could not read firewall rule $name (verdict=$verdict). Describe error: $(tail -n 2 /tmp/gsp322-fwdesc.err 2>/dev/null | tr '\n' ' ')"
+      die "$label: could not read firewall rule $name (verdict=$verdict). Describe error: $(tail -n 2 "$RUN_TMPDIR"/fwdesc.err 2>/dev/null | tr '\n' ' ')"
       ;;
   esac
   # Hard read-back gate: existence is not enough, attributes must match.
@@ -765,9 +844,18 @@ print(json.dumps({
 instance_has_tag() { # instance_has_tag <instance> <zone> <tag>
   local tags rc
   tags="$(gcloud compute instances describe "$1" --zone="$2" --project="$PROJECT_ID" \
-    --format='value(tags.items.list())' 2>/tmp/gsp322-tags.err)"; rc=$?
+    --format='value(tags.items.list())' 2>"$RUN_TMPDIR"/tags.err)"; rc=$?
   [[ "$rc" == "0" ]] || return 2
-  printf '%s' "$tags" | tr ',' '\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | grep -qx "$3"
+  # Capture-first exact-token match in-shell: a tr|sed|grep -qx pipeline
+  # under pipefail false-negatives when grep exits early and sed dies on
+  # SIGPIPE (proven live 2026-12-16).
+  local -a arr=(); local t
+  IFS=',' read -ra arr <<< "$tags"
+  for t in "${arr[@]}"; do
+    t="${t#"${t%%[![:space:]]*}"}"; t="${t%"${t##*[![:space:]]}"}"
+    [[ "$t" == "$3" ]] && return 0
+  done
+  return 1
 }
 
 ensure_tag() { # ensure_tag <instance> <zone> <tag>
@@ -800,16 +888,60 @@ task345_rules() {
 }
 
 # ---------- Task 6: SSH path + HTTP verification ----------
+# juice_external_ip: value() first, JSON scan of every NIC as fallback (an
+# empty value() parse must not read as "no external IP").
+juice_external_ip() {
+  local ip
+  ip="$(gcloud compute instances describe "$JUICE_NAME" --zone="$JUICE_ZONE" --project="$PROJECT_ID" \
+    --format='value(networkInterfaces[0].accessConfigs[0].natIP)' 2>/dev/null || true)"
+  if [[ -z "$ip" ]]; then
+    ip="$(gcloud compute instances describe "$JUICE_NAME" --zone="$JUICE_ZONE" --project="$PROJECT_ID" --format=json 2>/dev/null \
+      | python3 -c '
+import json, sys
+try:
+    inst = json.load(sys.stdin)
+except Exception:
+    print(""); sys.exit(0)
+for nic in inst.get("networkInterfaces") or []:
+    for ac in nic.get("accessConfigs") or []:
+        if ac.get("natIP"):
+            print(ac["natIP"]); sys.exit(0)
+print("")
+' 2>/dev/null || true)"
+  fi
+  printf '%s' "$ip"
+}
+
+# juice_existing_ssh_keys: current ssh-keys metadata value via JSON parse.
+# Returns nonzero on describe/parse failure so the caller never overwrites
+# existing keys with a value built from a failed read.
+juice_existing_ssh_keys() {
+  local json rc
+  json="$(gcloud compute instances describe "$JUICE_NAME" --zone="$JUICE_ZONE" --project="$PROJECT_ID" --format=json 2>"$RUN_TMPDIR"/juice-keys.err)"; rc=$?
+  [[ "$rc" == "0" ]] || return 1
+  printf '%s' "$json" | python3 -c '
+import json, sys
+try:
+    inst = json.load(sys.stdin)
+except Exception:
+    sys.exit(2)
+for item in ((inst.get("metadata") or {}).get("items") or []):
+    if item.get("key") == "ssh-keys":
+        print(item.get("value") or ""); sys.exit(0)
+print("")
+'
+}
+
 task6_verify() {
   log "=== Task 6: SSH to bastion via IAP, then to juice-shop; verify HTTP ==="
   local juice_ip
-  juice_ip="$(gcloud compute instances describe "$JUICE_NAME" --zone="$JUICE_ZONE" --project="$PROJECT_ID" \
-    --format='value(networkInterfaces[0].accessConfigs[0].natIP)' 2>/dev/null || true)"
+  juice_ip="$(juice_external_ip)"
   if [[ -n "$juice_ip" ]]; then
     poll_http_juice "$juice_ip" \
       || die "juice-shop HTTP check failed. See diagnostics above; fix and rerun (resume-safe)."
+    HTTP_VERIFIED=1
   else
-    warn "juice-shop has no external IP yet - skipping the HTTP poll; the SSH path check below still runs."
+    warn "juice-shop has no external IP (value() and JSON reads agree) - HTTP is NOT verified by this run; the SSH path check below still runs. Open the juice-shop external IP in a browser before clicking Check my progress for Task 4."
   fi
 
   if poll_ssh_path; then
@@ -829,8 +961,8 @@ task6_verify() {
     --tunnel-through-iap --quiet \
     --command='test -f ~/.ssh/gsp322_key || ssh-keygen -t ed25519 -N "" -f ~/.ssh/gsp322_key >/dev/null 2>&1; cat ~/.ssh/gsp322_key.pub' 2>/dev/null | grep -E '^ssh-' | tail -n 1)"
   [[ -n "$pubkey" ]] || die "Fallback failed: could not get a public key from bastion."
-  existing_keys="$(gcloud compute instances describe "$JUICE_NAME" --zone="$JUICE_ZONE" --project="$PROJECT_ID" \
-    --format='value(metadata.items[ssh-keys])' 2>/dev/null || true)"
+  existing_keys="$(juice_existing_ssh_keys)" \
+    || die "Fallback failed: could not read juice-shop ssh-keys metadata - refusing to overwrite it blind."
   if printf '%s' "$existing_keys" | grep -qF "$pubkey"; then
     log "Bastion key already registered on juice-shop - skipping metadata update."
   else
@@ -880,7 +1012,11 @@ main() {
   task345_rules
   task6_verify
 
-  log "=== All tasks configured and verified ==="
+  if [[ "$HTTP_VERIFIED" == "1" ]]; then
+    log "=== All tasks configured and verified (HTTP content gate passed) ==="
+  else
+    log "=== Tasks configured; SSH path verified, HTTP NOT verified (no juice-shop external IP was readable) ==="
+  fi
   log "Final read-back - firewall rules on $VPC_NAME:"
   gcloud compute firewall-rules list --project="$PROJECT_ID" \
     --filter="network.basename()=$VPC_NAME" \

@@ -1,6 +1,6 @@
 #!/bin/bash
 # GSP330 Implement DevOps Workflows in Google Cloud: Challenge Lab - Part 2 (Tasks 4-6)
-# VERSION: fix2-2026-12-15
+# VERSION: fix3-2026-12-17
 # Tasks 4-5: v1.0 then v2.0 to dev+prod via Cloud Build, verified on the real
 # routes (/blue 200 on v1 and v2, /red 404 on v1, /red 200 on v2).
 # Task 6 rollback prefers rollout undo / set image to the ORIGINAL v1 image
@@ -14,7 +14,7 @@
 # attribute is read back and enforced.
 set -uo pipefail
 
-VERSION_MARKER="fix2-2026-12-15"
+VERSION_MARKER="fix3-2026-12-17"
 log()  { echo "[gsp330-2] $*"; }
 warn() { echo "[gsp330-2][WARN] $*" >&2; }
 die()  { echo "[gsp330-2][ERROR] $*" >&2; exit 1; }
@@ -44,6 +44,7 @@ prompt_required() {
     if ! read -r -p "$prompt" value; then
       die "Input closed (EOF) while waiting for: $prompt Run interactively in Cloud Shell and copy the value from your lab panel."
     fi
+    value="$(printf '%s' "$value" | sed -e 's/^[[:space:]`"'\''"]*//' -e 's/[[:space:]`"'\''"]*$//')"
     if [ -n "$value" ]; then printf -v "$varname" '%s' "$value"; return 0; fi
     attempt=$((attempt + 1))
     warn "Empty input (attempt $attempt/3)."
@@ -123,14 +124,16 @@ cap_stdout() { cat "$CAP_OUT" 2>/dev/null || true; }
 cap_stderr() { cat "$CAP_ERR" 2>/dev/null || true; }
 print_stderr_once() { local label="${1:-command}"; local e=""; e="$(cap_stderr)"; [ -n "$e" ] && warn "$label stderr: $e"; return 0; }
 
-is_arg_error() { grep -qiE 'unrecognized arguments|invalid choice|unknown flag|no such option' "$CAP_ERR" 2>/dev/null; }
-is_not_found() { grep -qiE 'not.?found|does not exist|no such' "$CAP_ERR" 2>/dev/null; }
-is_already_exists() { grep -qiE 'alreadyexists|already exists' "$CAP_ERR" 2>/dev/null; }
+is_arg_error() { grep -qiE 'unrecognized arguments|invalid choice|unknown flag|no such option' "$CAP_ERR" "$CAP_OUT" 2>/dev/null; }
+is_not_found() { grep -qiE 'not.?found|does not exist|no such' "$CAP_ERR" "$CAP_OUT" 2>/dev/null; }
+is_already_exists() { grep -qiE 'alreadyexists|already exists' "$CAP_ERR" "$CAP_OUT" 2>/dev/null; }
 
 # flag_in_help HELPFILE FLAG -- whole-token match; callers check plural first.
 flag_in_help() {
   local helpfile="$1" flag="$2"
-  grep -Eq "(^|[[:space:],])${flag}([=,[:space:]]|\$)" "$helpfile" 2>/dev/null
+  # Strip ANSI colour codes first: a bold flag is preceded by the letter m
+  # of ESC[1m, which defeats the whole-token boundary match.
+  sed $'s/\x1b\\[[0-9;]*m//g' "$helpfile" 2>/dev/null | grep -Eq "(^|[[:space:],])${flag}([=,[:space:]]|\$)"
 }
 
 # json_get FILE PYEXPR -- print python-evaluated field from JSON file (data d).
@@ -161,11 +164,29 @@ save_state() {
     [ -n "$PROD_IMG_NAME" ] && echo "PROD_IMG_NAME=$PROD_IMG_NAME"
     [ -n "$DEV_IMG_NAME" ] && echo "DEV_IMG_NAME=$DEV_IMG_NAME"
     echo "TASK6_DONE=${TASK6_DONE:-0}"
+    [ -n "${PROJECT_ID:-}" ] && echo "PROJECT_ID=$PROJECT_ID"
   } > "$tmp" && mv "$tmp" "$STATE_FILE" && chmod 600 "$STATE_FILE" || warn "Could not save state file $STATE_FILE"
 }
 TASK6_DONE=0
 load_state() {
   [ -f "$STATE_FILE" ] || return 0
+  local saved_project=""
+  saved_project="$(grep -E '^PROJECT_ID=' "$STATE_FILE" 2>/dev/null | tail -n 1 | cut -d= -f2-)"
+  if [ -n "$saved_project" ] && [ -n "${PROJECT_ID:-}" ] && [ "$saved_project" != "$PROJECT_ID" ]; then
+    warn "State file $STATE_FILE belongs to project $saved_project, current project is $PROJECT_ID; ignoring stale state (previous lab instance)."
+    return 0
+  fi
+  if [ -z "$saved_project" ] && [ -n "${PROJECT_ID:-}" ]; then
+    # Legacy state (pre-fix3) carries no PROJECT_ID: infer it from the
+    # recorded v1 ref's registry project segment when one is present.
+    local legacy_ref="" legacy_proj=""
+    legacy_ref="$(grep -E '^V1_PROD_REF=' "$STATE_FILE" 2>/dev/null | tail -n 1 | cut -d= -f2-)"
+    legacy_proj="$(printf '%s' "$legacy_ref" | sed -nE 's#.*(docker\.pkg\.dev|gcr\.io)/([^/]+)/.*#\2#p')"
+    if [ -n "$legacy_proj" ] && [ "$legacy_proj" != "$PROJECT_ID" ]; then
+      warn "Legacy state file $STATE_FILE references project $legacy_proj, current project is $PROJECT_ID; ignoring stale state (previous lab instance)."
+      return 0
+    fi
+  fi
   local k="" v=""
   while IFS='=' read -r k v; do
     case "$k" in
@@ -205,21 +226,54 @@ detect_region_zone() {
   if [ -z "$REGION" ]; then run_capture gcloud config get-value compute/region; REGION="$(cap_stdout | tr -d '[:space:]')"; fi
   if [ -z "$ZONE" ]; then run_capture gcloud config get-value compute/zone; ZONE="$(cap_stdout | tr -d '[:space:]')"; fi
   [ "$REGION" = "(unset)" ] && REGION=""; [ "$ZONE" = "(unset)" ] && ZONE=""
-  if [ -z "$REGION" ]; then
-    run_capture gcloud compute project-info describe --format='value(commonInstanceMetadata.items[google-compute-default-region])'
-    REGION="$(cap_stdout | tr -d '[:space:]')"
-  fi
-  if [ -z "$ZONE" ]; then
-    run_capture gcloud compute project-info describe --format='value(commonInstanceMetadata.items[google-compute-default-zone])'
-    ZONE="$(cap_stdout | tr -d '[:space:]')"
+  if [ -z "$REGION" ] || [ -z "$ZONE" ]; then
+    # Parse project-info JSON (the value(commonInstanceMetadata.items[...])
+    # projection returns empty on current gcloud builds).
+    run_capture gcloud compute project-info describe --format=json
+    if [ "$CAP_RC" -eq 0 ]; then
+      local pi_region="" pi_zone=""
+      pi_region="$(python3 - "$CAP_OUT" <<'PYEOF'
+import json, sys
+try:
+    items = ((json.load(open(sys.argv[1])).get("commonInstanceMetadata") or {}).get("items")) or []
+    m = {str(i.get("key", "")): str(i.get("value", "")) for i in items if isinstance(i, dict)}
+    print(m.get("google-compute-default-region", ""))
+except Exception:
+    print("")
+PYEOF
+)"
+      pi_zone="$(python3 - "$CAP_OUT" <<'PYEOF'
+import json, sys
+try:
+    items = ((json.load(open(sys.argv[1])).get("commonInstanceMetadata") or {}).get("items")) or []
+    m = {str(i.get("key", "")): str(i.get("value", "")) for i in items if isinstance(i, dict)}
+    print(m.get("google-compute-default-zone", ""))
+except Exception:
+    print("")
+PYEOF
+)"
+      [ -z "$REGION" ] && REGION="$(printf '%s' "$pi_region" | tr -d '[:space:]')"
+      [ -z "$ZONE" ] && ZONE="$(printf '%s' "$pi_zone" | tr -d '[:space:]')"
+    else
+      print_stderr_once "gcloud compute project-info describe"
+    fi
   fi
   ZONE="${ZONE##*/}"; REGION="${REGION##*/}"
   [ -z "$REGION" ] && [ -n "$ZONE" ] && REGION="${ZONE%-*}"
-  [ -z "$REGION" ] && prompt_required REGION "Region not auto-detected. Copy the region from your lab panel/task text: "
-  [ -z "$ZONE" ] && prompt_required ZONE "Zone not auto-detected. Copy the zone from your lab panel/task text: "
-  ZONE="${ZONE##*/}"; REGION="${REGION##*/}"
-  [[ "$REGION" =~ ^[a-z]+-[a-z]+[0-9]+$ ]] || die "Invalid region: '$REGION'"
-  [[ "$ZONE" =~ ^[a-z]+-[a-z]+[0-9]+-[a-z]$ ]] || die "Invalid zone: '$ZONE'"
+  local attempt=0
+  while ! [[ "$REGION" =~ ^[a-z]+-[a-z]+[0-9]+$ ]]; do
+    attempt=$((attempt+1)); [ "$attempt" -le 3 ] || die "Invalid region: '$REGION'"
+    [ "$attempt" -gt 1 ] && warn "Region '$REGION' is not a bare region name (e.g. us-central1); retrying."
+    prompt_required REGION "Region not auto-detected. Copy the region from your lab panel/task text: "
+    REGION="${REGION##*/}"
+  done
+  attempt=0
+  while ! [[ "$ZONE" =~ ^[a-z]+-[a-z]+[0-9]+-[a-z]$ ]]; do
+    attempt=$((attempt+1)); [ "$attempt" -le 3 ] || die "Invalid zone: '$ZONE'"
+    [ "$attempt" -gt 1 ] && warn "Zone '$ZONE' is not a bare zone name (e.g. us-central1-a); retrying."
+    prompt_required ZONE "Zone not auto-detected. Copy the zone from your lab panel/task text: "
+    ZONE="${ZONE##*/}"
+  done
   export REGION ZONE
   log "REGION=$REGION ZONE=$ZONE"
 }
@@ -322,6 +376,7 @@ ensure_build_sa() {
   [ -n "$PROJECT_NUMBER" ] || { warn "Project number unknown; skipping Cloud Build SA read-back."; return 0; }
   local sa_legacy="${PROJECT_NUMBER}@cloudbuild.gserviceaccount.com"
   local sa_agent="service-${PROJECT_NUMBER}@gcp-sa-cloudbuild.iam.gserviceaccount.com"
+  local sa_compute="${PROJECT_NUMBER}-compute@developer.gserviceaccount.com"
   run_capture gcloud projects get-iam-policy "$PROJECT_ID" --format=json
   if [ "$CAP_RC" -ne 0 ]; then
     print_stderr_once "gcloud projects get-iam-policy"
@@ -329,13 +384,13 @@ ensure_build_sa() {
     return 0
   fi
   local verdict=""
-  verdict="$(python3 - "$CAP_OUT" "$sa_legacy" "$sa_agent" <<'PYEOF'
+  verdict="$(python3 - "$CAP_OUT" "$sa_legacy" "$sa_agent" "$sa_compute" <<'PYEOF'
 import json, sys
 try:
     pol = json.load(open(sys.argv[1]))
 except Exception:
     print("PARSE_ERROR"); sys.exit(0)
-sas = {"serviceAccount:" + sys.argv[2], "serviceAccount:" + sys.argv[3]}
+sas = {"serviceAccount:" + a for a in sys.argv[2:]}
 have = set()
 for b in pol.get("bindings", []) or []:
     members = set(b.get("members", []) or [])
@@ -359,22 +414,24 @@ PYEOF
     print_stderr_once "services identity create ${track:-ga}"
   done
   [ "$made" = "1" ] || warn "Service identity create failed on all tracks; attempting grants anyway."
-  local missing="${verdict#MISSING:}" role=""
+  local missing="${verdict#MISSING:}" role="" grant_sa=""
   local oldifs="$IFS"; IFS=','
   for role in $missing; do
     IFS="$oldifs"
-    log "Granting $role to $sa_agent (identity-first, --condition=None)."
-    run_capture gcloud projects add-iam-policy-binding "$PROJECT_ID" --member="serviceAccount:$sa_agent" --role="$role" --condition=None
-    if [ "$CAP_RC" -ne 0 ]; then
-      print_stderr_once "add-iam-policy-binding $role"
-      if is_arg_error; then
-        warn "gcloud rejected --condition=None; retrying flag-less (stderr above)."
-        run_capture gcloud projects add-iam-policy-binding "$PROJECT_ID" --member="serviceAccount:$sa_agent" --role="$role"
-        [ "$CAP_RC" -ne 0 ] && { print_stderr_once "add-iam-policy-binding retry"; warn "Grant $role failed; build may fail on permissions. Continuing."; }
-      else
-        warn "Grant $role failed; build may fail on permissions. Continuing."
+    for grant_sa in "$sa_agent" "$sa_compute"; do
+      log "Granting $role to $grant_sa (identity-first, --condition=None)."
+      run_capture gcloud projects add-iam-policy-binding "$PROJECT_ID" --member="serviceAccount:$grant_sa" --role="$role" --condition=None
+      if [ "$CAP_RC" -ne 0 ]; then
+        print_stderr_once "add-iam-policy-binding $role"
+        if is_arg_error; then
+          warn "gcloud rejected --condition=None; retrying flag-less (stderr above)."
+          run_capture gcloud projects add-iam-policy-binding "$PROJECT_ID" --member="serviceAccount:$grant_sa" --role="$role"
+          [ "$CAP_RC" -ne 0 ] && { print_stderr_once "add-iam-policy-binding retry"; warn "Grant $role to $grant_sa failed; build may fail on permissions. Continuing."; }
+        else
+          warn "Grant $role to $grant_sa failed; build may fail on permissions. Continuing."
+        fi
       fi
-    fi
+    done
     IFS=','
   done
   IFS="$oldifs"
@@ -383,13 +440,13 @@ PYEOF
   while [ $((SECONDS - start)) -lt 120 ]; do
     run_capture gcloud projects get-iam-policy "$PROJECT_ID" --format=json
     if [ "$CAP_RC" -eq 0 ]; then
-      verdict="$(python3 - "$CAP_OUT" "$sa_legacy" "$sa_agent" <<'PYEOF'
+      verdict="$(python3 - "$CAP_OUT" "$sa_legacy" "$sa_agent" "$sa_compute" <<'PYEOF'
 import json, sys
 try:
     pol = json.load(open(sys.argv[1]))
 except Exception:
     print("PARSE_ERROR"); sys.exit(0)
-sas = {"serviceAccount:" + sys.argv[2], "serviceAccount:" + sys.argv[3]}
+sas = {"serviceAccount:" + a for a in sys.argv[2:]}
 have = set()
 for b in pol.get("bindings", []) or []:
     if set(b.get("members", []) or []) & sas:
@@ -517,7 +574,7 @@ PYEOF
 # arg-error flips region mode once, terminal set exits fast, corrective log
 # dump at 300s. Sets BUILD_STATUS (normalised).
 poll_build() {
-  local id="$1" timeout="${2:-600}" start=$SECONDS elapsed=0 raw="" strikes=0 flipped=0 dumped=0
+  local id="$1" timeout="${2:-600}" start=$SECONDS elapsed=0 raw="" strikes=0 flipped=0 dumped=0 unknown_strikes=0
   id="$(parse_build_id "$id")"
   [ -n "$id" ] || { warn "poll_build called without a build id."; BUILD_STATUS="UNKNOWN"; return 1; }
   BUILD_ID="$id"
@@ -527,8 +584,8 @@ poll_build() {
     if [ -n "$rarg" ]; then run_capture gcloud builds describe "$id" "$rarg" --format='value(status)'; else run_capture gcloud builds describe "$id" --format='value(status)'; fi
     if [ "$CAP_RC" -ne 0 ]; then
       print_stderr_once "gcloud builds describe $id"
-      if is_arg_error && [ "$flipped" = "0" ] && [ -n "$rarg" ]; then
-        warn "builds describe rejected $rarg; flipping to global mode and retrying immediately."
+      if { is_arg_error || is_not_found; } && [ "$flipped" = "0" ] && [ -n "$rarg" ]; then
+        warn "builds describe rejected $rarg or build not in that region; flipping to global mode and retrying immediately."
         BUILDS_USE_REGION=0; flipped=1; continue
       fi
       strikes=$((strikes + 1))
@@ -547,7 +604,15 @@ poll_build() {
         warn "Build $id terminal failure: $BUILD_STATUS"
         build_diagnostics "$id"
         return 1 ;;
-      WORKING|QUEUED|UNKNOWN) ;;
+      WORKING|QUEUED) unknown_strikes=0 ;;
+      UNKNOWN)
+        unknown_strikes=$((unknown_strikes+1))
+        warn "Build $id status UNKNOWN (empty/unparseable describe, strike $unknown_strikes/3); diagnosing instead of polling blind."
+        if [ "$unknown_strikes" -ge 3 ]; then
+          build_diagnostics "$id"
+          return 1
+        fi
+        ;;
       *) warn "Unrecognised build status '$BUILD_STATUS'; treating as in-progress." ;;
     esac
     if [ "$elapsed" -ge 300 ] && [ "$dumped" = "0" ]; then
@@ -587,10 +652,15 @@ submit_build() {
     log "Existing builds for $img: aggregated $astatus ${aid:+($aid)}"
     case "$astatus" in
       WORKING|QUEUED)
-        log "Resume: build $aid already in flight for $img; polling it instead of submitting a duplicate."
-        poll_build "$aid" 600 || die "In-flight build $aid failed for $cfg"
-        verify_build_artifact "$img" "$ref"
-        return 0 ;;
+        if [ "${COMMIT_CREATED:-0}" = "1" ]; then
+          log "In-flight build $aid for $img predates this run's new commit; NOT reusing it (resume keys on source). Submitting fresh."
+        else
+          log "Resume: build $aid already in flight for $img and source is unchanged; polling it instead of submitting a duplicate."
+          poll_build "$aid" 600 || die "In-flight build $aid failed for $cfg"
+          verify_build_artifact "$img" "$ref"
+          return 0
+        fi
+        ;;
     esac
   else
     warn "Could not list builds before submit; submitting fresh."
@@ -619,12 +689,29 @@ submit_build() {
     if [ -n "$id" ]; then
       poll_build "$id" 600 || die "Build $id did not reach SUCCESS for $cfg"
     else
-      warn "Sync submit succeeded but no build id parsed; verifying via builds list."
+      warn "Sync submit succeeded but no build id parsed; verifying via the newest listed build for $img."
       builds_list_json "$listfile" || die "Cannot verify build for $cfg (builds list failed)."
-      agg="$(aggregate_builds "$listfile" "$img")"
-      astatus="$(printf '%s' "$agg" | cut -f1)"
-      [ "$astatus" = "SUCCESS" ] || die "Latest build for $img is $astatus, expected SUCCESS ($cfg)."
-      log "Build verified via list aggregation: SUCCESS"
+      local newest_id=""
+      newest_id="$(python3 - "$listfile" "$img" <<'PYEOF'
+import json, sys
+try:
+    builds = json.load(open(sys.argv[1]))
+except Exception:
+    print(""); sys.exit(0)
+img = sys.argv[2]
+def mentions(b):
+    for im in b.get("images", []) or []:
+        if str(im).split("@")[0].rsplit("/", 1)[-1].split(":")[0] == img:
+            return True
+    return False
+matched = [b for b in builds if mentions(b)]
+matched.sort(key=lambda b: str(b.get("createTime", "") or ""), reverse=True)
+print(str(matched[0].get("id", "")).rsplit("/", 1)[-1] if matched else "")
+PYEOF
+)"
+      [ -n "$newest_id" ] || die "No build for $img in the builds list after sync submit ($cfg)."
+      poll_build "$newest_id" 600 || die "Newest build $newest_id did not reach SUCCESS for $cfg."
+      log "Build verified via newest listed build: SUCCESS"
     fi
     verify_build_artifact "$img" "$ref"
     return 0
@@ -728,7 +815,7 @@ read_deployment() {
 # terminal-failure detection. 10s intervals, elapsed prints, diagnostics at
 # 150s, hard cap TIMEOUT (default 300).
 rollout_poll() {
-  local ns="$1" dep="$2" timeout="${3:-300}" start=$SECONDS elapsed=0 dumped=0 bad_since=-1
+  local ns="$1" dep="$2" timeout="${3:-300}" start=$SECONDS elapsed=0 dumped=0 bad_since=-1 read_strikes=0
   log "Waiting for rollout $ns/$dep (cap ${timeout}s)"
   while [ $((SECONDS - start)) -lt "$timeout" ]; do
     elapsed=$((SECONDS - start))
@@ -738,10 +825,13 @@ rollout_poll() {
         warn "Deployment $ns/$dep not found yet (elapsed ${elapsed}s); waiting for the build deploy step."
         [ "$elapsed" -ge 120 ] && { warn "Deployment $ns/$dep still absent after ${elapsed}s."; return 1; }
       else
-        warn "Deployment read failed (elapsed ${elapsed}s)."
+        read_strikes=$((read_strikes+1))
+        warn "Deployment read failed (strike $read_strikes/6, elapsed ${elapsed}s)."
+        [ "$read_strikes" -ge 6 ] && { warn "Deployment $ns/$dep unreadable 6 times; stopping instead of polling blind."; return 1; }
       fi
       sleep 10; continue
     fi
+    read_strikes=0
     local verdict=""
     verdict="$(python3 - "$DEP_JSON" <<'PYEOF'
 import json, sys
@@ -966,13 +1056,16 @@ PYEOF
 }
 
 # http_probe HOST PORT PATH -- plain call; sets HTTP_CODE/HTTP_BODY/HTTP_RC.
+HTTP_CTYPE=""
 http_probe() {
   local host="$1" port="$2" path="$3" bodyfile="$WORK_TMP/http-body.txt" errfile="$WORK_TMP/http-err.txt"
   : > "$bodyfile"; : > "$errfile"
-  HTTP_CODE="$(curl -sS -o "$bodyfile" -w '%{http_code}' --max-time 10 "http://${host}:${port}${path}" 2>"$errfile")"
+  local meta=""
+  meta="$(curl -sS -o "$bodyfile" -w '%{http_code} %{content_type}' --max-time 10 "http://${host}:${port}${path}" 2>"$errfile")"
   HTTP_RC=$?
-  HTTP_CODE="$(printf '%s' "$HTTP_CODE" | tr -d '[:space:]')"
-  [ -z "$HTTP_CODE" ] && HTTP_CODE="000"
+  HTTP_CODE="$(printf '%s' "$meta" | cut -d' ' -f1 | tr -d '[:space:]')"
+  HTTP_CTYPE="$(printf '%s' "$meta" | cut -d' ' -f2- | tr -d '[:space:]')"
+  case "$HTTP_CODE" in [0-9][0-9][0-9]) : ;; *) HTTP_CODE="000" ;; esac
   HTTP_BODY="$(head -c 200 "$bodyfile" 2>/dev/null | tr '\n' ' ')"
   return 0
 }
@@ -982,7 +1075,7 @@ http_probe() {
 # after 60s persistent), 404 vs 200 = app reached, route missing (old pods),
 # 502/503/000 = no healthy backend (corrective endpoint dump at 120s).
 wait_http() {
-  local ns="$1" svc="$2" path="$3" expect="$4" timeout="${5:-300}" start=$SECONDS elapsed=0 auth_since=-1 dumped=0
+  local ns="$1" svc="$2" path="$3" expect="$4" timeout="${5:-300}" start=$SECONDS elapsed=0 auth_since=-1 dumped=0 ctype_strikes=0
   while [ $((SECONDS - start)) -lt "$timeout" ]; do
     elapsed=$((SECONDS - start))
     if ! svc_info "$ns" "$svc"; then
@@ -996,6 +1089,17 @@ wait_http() {
     fi
     http_probe "$SVC_HOST" "${SVC_PORT:-8080}" "$path"
     log "GET http://${SVC_HOST}:${SVC_PORT:-8080}${path} -> $HTTP_CODE (expect $expect, curl rc $HTTP_RC, elapsed ${elapsed}s) body: ${HTTP_BODY:-<empty>}"
+    if [ "$HTTP_CODE" = "$expect" ] && [ "$expect" = "200" ]; then
+      case "$HTTP_CTYPE" in
+        *image/png*) ctype_strikes=0 ;;
+        *)
+          ctype_strikes=$((ctype_strikes+1))
+          warn "HTTP 200 but content-type '${HTTP_CTYPE:-none}' is not image/png (strike $ctype_strikes/3): a 200 from the wrong app/backend must not pass as /blue|/red."
+          if [ "$ctype_strikes" -ge 3 ]; then http_diagnostics "$ns" "$svc"; return 1; fi
+          sleep 10; continue
+          ;;
+      esac
+    fi
     if [ "$HTTP_CODE" = "$expect" ]; then
       if [ "$expect" = "404" ]; then
         case "$HTTP_BODY" in
@@ -1335,7 +1439,7 @@ PYEOF
   grep -qF "$ref" "$cfg" || die "Image ref $ref not verified in $cfg"
   grep -qF "$ref" "$depfile" || die "Image ref $ref not verified in $depfile"
   local leftover=""
-  leftover="$(grep -oE '<[a-z-]+>' "$cfg" "$depfile" 2>/dev/null | head -n 5 || true)"
+  leftover="$(grep -oE '<[^>]+>' "$cfg" "$depfile" 2>/dev/null | head -n 5 || true)"
   [ -n "$leftover" ] && warn "Remaining <...> placeholders after set_image: $leftover (printed for the record; image refs are verified)."
   log "Image set: $ref (in $cfg and $depfile)"
   IMAGE_REF="$ref"
@@ -1504,7 +1608,21 @@ deploy_phase() {
     submit_build "$cfg" "$img" "$ref"
   fi
   enforce_deployment_image "$ns" "$dep" "$ref" "$depfile"
-  rollout_poll "$ns" "$dep" 300 || die "Rollout failed: $ns/$dep $ver"
+  if ! rollout_poll "$ns" "$dep" 300; then
+    # One corrective resubmit when the artifact tag is genuinely missing
+    # (a resume would otherwise skip the build forever on the same failure).
+    local art_found=""
+    art_found="$(verify_build_artifact "$img" "$ref" 2>&1 | grep -oE 'Artifact read-back for [^:]+: [A-Z_]+' | tail -n 1)"
+    case "$art_found" in
+      *MISSING*)
+        warn "Rollout failed and the artifact tag is MISSING; resubmitting the build once."
+        submit_build "$cfg" "$img" "$ref"
+        enforce_deployment_image "$ns" "$dep" "$ref" "$depfile"
+        rollout_poll "$ns" "$dep" 300 || die "Rollout failed after corrective resubmit: $ns/$dep $ver"
+        ;;
+      *) die "Rollout failed: $ns/$dep $ver" ;;
+    esac
+  fi
   ensure_service "$ns" "$dep" "$svc"
   if [ "$mode" = "v2" ]; then
     wait_http_pair "$ns" "$svc" 200 200 || die "HTTP verify failed: $ns $ver (want /blue 200, /red 200)"
@@ -1613,7 +1731,20 @@ verify_prod_rollback() {
     case "$astatus" in
       WORKING|QUEUED)
         log "A prod build is still in flight; polling it before judging."
-        if poll_build "$aid" 600; then log "In-flight build finished SUCCESS; re-checking deployment image."; read_deployment "$ns" "$dep" || true; log "Deployment image now: ${DEP_IMAGE:-unknown}"; else ROLLBACK_REASONS="$ROLLBACK_REASONS in-flight prod build $aid did not succeed;"; fi
+        if poll_build "$aid" 600; then
+          log "In-flight build finished SUCCESS; it may have redeployed prod, so recomputing the image/rollout/http gates."
+          img_ok=0; rollout_ok=0; pods_ok=0; http_ok=0; ROLLBACK_REASONS=""
+          if read_deployment "$ns" "$dep" && [ "$(tag_of_image "$DEP_IMAGE")" = "v1.0" ] && { [ -z "$V1_PROD_REF" ] || image_matches "$V1_PROD_REF" "$DEP_IMAGE"; }; then img_ok=1; else ROLLBACK_REASONS="$ROLLBACK_REASONS post-build deployment image '${DEP_IMAGE:-unknown}' is not the original v1;"; fi
+          if rollout_poll "$ns" "$dep" 300; then rollout_ok=1; else ROLLBACK_REASONS="$ROLLBACK_REASONS post-build rollout not fully ready;"; fi
+          pods="$(pod_readiness "$ns")"; log "Pods after in-flight build: $pods"
+          case "$pods" in
+            *BAD:*|UNREADABLE|PARSE_ERROR) ROLLBACK_REASONS="$ROLLBACK_REASONS post-build pods not all Running+Ready ($pods);" ;;
+            *) ready_n="$(printf '%s' "$pods" | cut -d/ -f1)"; total_n="$(printf '%s' "$pods" | cut -d/ -f2 | cut -d' ' -f1)"; if [ -n "$ready_n" ] && [ "$ready_n" = "$total_n" ] && [ "$total_n" != "0" ]; then pods_ok=1; else ROLLBACK_REASONS="$ROLLBACK_REASONS post-build pods $ready_n/$total_n ready;"; fi ;;
+          esac
+          if wait_http_pair "$ns" "$svc" 200 404; then http_ok=1; else ROLLBACK_REASONS="$ROLLBACK_REASONS post-build live routes wrong (want /blue 200, /red 404);"; fi
+        else
+          ROLLBACK_REASONS="$ROLLBACK_REASONS in-flight prod build $aid did not succeed;"
+        fi
         ;;
       SUCCESS) log "Latest aggregated prod build state: SUCCESS." ;;
       NONE) warn "No prod builds listed for $img (build history unreadable); deployment/HTTP state decides." ;;

@@ -1,14 +1,14 @@
 # Build a Website on Google Cloud: Challenge Lab (GSP319)
 
-Course 638 · 5 credits · Manual last updated 2026-08-04 · Script marker: `fix3-2026-12-17`
+Course 638 · 5 credits · Manual last updated 2026-08-04 · Script marker: `fix5-2026-12-18`
 
 ## Run
 
 In Cloud Shell (after starting the lab):
 
 ```bash
-curl -LO "https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/2b2551fdd0eea7854ffae6be29cf48a738b1f4a8/Build%20a%20Website%20on%20Google%20Cloud%20Challenge%20Lab/gsp319.sh"
-grep "fix3-2026-12-17" gsp319.sh
+curl -LO "https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/main/Build%20a%20Website%20on%20Google%20Cloud%20Challenge%20Lab/gsp319.sh"
+grep "fix5-2026-12-18" gsp319.sh
 bash gsp319.sh
 ```
 
@@ -68,3 +68,7 @@ If the `gcloud artifacts` CLI is missing, the script falls back to the Artifact 
 - Whether the checker looks for images under the old `gcr.io/<project>` path or accepts Artifact Registry paths (script follows the current Artifact Registry route; deployments run the AR images either way).
 - Frontend Dockerfile layout in the current source snapshot (script inspects COPY lines at run time and stages `build/` only if referenced).
 - Node version installed by the lab's Task 1 step 3 nvm command (hidden in the public page); script checks `node -v` at run time.
+
+## fix5-2026-12-18 (batch push 2026-12-18)
+
+Pushed in the single 2026-12-18 batch commit; guide URL tracks `main`, the run command's marker grep (`fix5-2026-12-18`) is the version guard.

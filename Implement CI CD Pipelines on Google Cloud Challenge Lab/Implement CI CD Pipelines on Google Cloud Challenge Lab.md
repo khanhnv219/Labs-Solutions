@@ -1,6 +1,6 @@
 # Implement CI/CD Pipelines on Google Cloud: Challenge Lab || [GSP393](https://www.skills.google/focuses/52826?parent=catalog) ||
 
-Version: `fix3-2026-12-15` — aligned with the current lab text (Cloud Build builds `leeroy-web`/`leeroy-app`, no local `skaffold` binary; releases use `--source web/ --images`; Task 6 tags `leeroy-app:v2`). fix3 adds enforced read-backs (pipeline stages, target cluster/approval, deployment availability + exact image tags), a release render gate, hash-keyed image resume, and rollback-already-done resume.
+Version: `fix4-2026-12-17` — aligned with the current lab text (Cloud Build builds `leeroy-web`/`leeroy-app`, no local `skaffold` binary; releases use `--source web/ --images`; Task 6 tags `leeroy-app:v2`). fix3 adds enforced read-backs (pipeline stages, target cluster/approval, deployment availability + exact image tags), a release render gate, hash-keyed image resume, and rollback-already-done resume.
 
 ## Panel values (no manual exports needed)
 
@@ -18,8 +18,8 @@ The script auto-detects and prints these; it only prompts if detection fails (EO
 ## Run in Cloud Shell
 
 ```bash
-curl -fsSL "https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/83229c4d933af8026964c7c6d8c211715d0aedc8/Implement%20CI%20CD%20Pipelines%20on%20Google%20Cloud%20Challenge%20Lab/gsp393.sh?v=fix3-2026-12-15" -o gsp393.sh
-grep -q "fix3-2026-12-15" gsp393.sh && echo "marker OK" || { echo "stale copy - re-download"; }
+curl -fsSL "https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/main/Implement%20CI%20CD%20Pipelines%20on%20Google%20Cloud%20Challenge%20Lab/gsp393.sh?v=fix4-2026-12-17" -o gsp393.sh
+grep -q "fix4-2026-12-17" gsp393.sh && echo "marker OK" || { echo "stale copy - re-download"; }
 chmod +x gsp393.sh
 ./gsp393.sh
 ```
@@ -49,3 +49,7 @@ chmod +x gsp393.sh
 - `gcloud deploy` vs `gcloud beta deploy` track and flag routes (`--region`, `--release`, `--to-target`, `rollouts create`) are detected from runtime help and printed.
 - Rollout/release field shapes (`name,targetId,state,createTime`, `renderState`) are parsed defensively with raw-output diagnostics on mismatch; first live run is the real test.
 - Cluster machine type uses the gcloud default; the checker is assumed to inspect deployments/rollouts, not node shape.
+
+## fix4-2026-12-17 (batch push 2026-12-18)
+
+Pushed in the single 2026-12-18 batch commit; guide URL tracks `main`, the run command's marker grep (`fix4-2026-12-17`) is the version guard.

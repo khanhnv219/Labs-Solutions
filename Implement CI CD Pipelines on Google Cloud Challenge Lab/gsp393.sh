@@ -1,6 +1,6 @@
 #!/bin/bash
 # GSP393 Implement CI/CD Pipelines on Google Cloud: Challenge Lab
-# VERSION: fix3-2026-12-15
+# VERSION: fix4-2026-12-17
 # Aligned with focuses/52826 (crawled 2026-12-14): Cloud Build builds leeroy-web/leeroy-app
 # (no local skaffold binary), Cloud Deploy releases use --source web/ --images, Task 6
 # edits app.go to v2 and tags leeroy-app:v2, Task 7 rolls staging back to web-app-001.
@@ -11,9 +11,21 @@
 # exact-tag registry checks, --region on every deploy call (runtime-detected), service
 # identity + IAM propagation read-backs, canonical YAML/app.go edits with parse tests,
 # pause EOF dies, rollback-already-done resume, sparse clone.
+# fix4 (2026-12-17 audit): ANSI-stripped help capture, capture-first kubectl
+# context check (no producer|grep -q under pipefail), APPROVAL_REJECTED is a
+# terminal rollout failure, deployment gate requires full rollout completion
+# (updated==available==replicas, observedGeneration) plus tag-or-digest image
+# match and Ready-pod imageID verification (spec-tag + avail>=1 false-passed
+# mid-rollout and false-failed digest-pinned renders), release image read-back
+# before rollout, full-completion rerun short-circuits after rollback, bare
+# promote never used for staging retries, mid-poll correctives/strikes
+# (rollout no-match recreate, build/cluster unknown-state strikes, cluster
+# absent grace, ImagePullBackOff reader grant + pod recycle, CrashLoop
+# fail-fast), namespace Active poll, prompt/env normalisation, gcloud project
+# config guard, build-id UUID extraction, renderState artifact fallback.
 set -uo pipefail
 
-VERSION_MARKER="fix3-2026-12-15"
+VERSION_MARKER="fix4-2026-12-17"
 log()  { echo "[gsp393] $*"; }
 warn() { echo "[gsp393][WARN] $*" >&2; }
 die()  { echo "[gsp393][ERROR] $*" >&2; exit 1; }
@@ -36,13 +48,22 @@ already_exists() { grep -qiE 'ALREADY_EXISTS|already exists' <<<"${1:-}"; }
 
 # Prompt that dies on EOF (a closed stdin must never fall through to the
 # destructive/next step the prompt guards). Usage: prompt_required VAR "text"
+normalize_value() { # strip backticks/quotes/whitespace a natural copy-paste carries
+  local v="${1:-}"
+  v="${v//\`/}"; v="${v//\"/}"; v="${v//\'/}"
+  v="$(printf '%s' "$v" | tr -d '[:space:]')"
+  v="${v%/}"
+  printf '%s' "$v"
+}
 prompt_required() {
-  local var="$1" text="$2" val=""
+  local var="$1" text="$2" val="" norm=""
   if ! read -r -p "$text" val; then
     die "EOF at prompt ('$text'). Stopping instead of guessing; rerun in an interactive Cloud Shell."
   fi
-  [ -n "$val" ] || die "Empty answer at prompt ('$text')."
-  printf -v "$var" '%s' "$val"
+  norm="$(normalize_value "$val")"
+  [ -n "$norm" ] || die "Empty answer at prompt ('$text')."
+  [ "$norm" != "$val" ] && log "Prompt answer normalised: '$val' -> '$norm'"
+  printf -v "$var" '%s' "$norm"
 }
 
 # ---------- state normalization + classifiers ----------
@@ -55,7 +76,7 @@ norm_state() { # trim, uppercase, spaces/hyphens -> _, strip enum prefixes
 rollout_class() { # ok | fail | approval | active
   case "$(norm_state "${1:-}")" in
     SUCCEEDED) echo ok ;;
-    FAILED|CANCELLED|CANCELED|HALTED) echo fail ;;
+    FAILED|CANCELLED|CANCELED|HALTED|APPROVAL_REJECTED) echo fail ;;
     PENDING_APPROVAL) echo approval ;;
     *) echo active ;;
   esac
@@ -90,11 +111,14 @@ help_has_flag() { # help_text flag  -> whole token: --tag must not match --tags
 help_has_word() { # help_text word
   grep -qw -- "$2" <<<"$1"
 }
+strip_ansi() { # stdin -> stdout without ANSI colour codes
+  sed -E 's/\x1b\[[0-9;]*[A-Za-z]//g; s/\x1b\][^\x07]*\x07//g'
+}
 cmd_help() { # command... -> echoes combined help text (safe in $(...): echoes only)
   local of ef out
   of="$(mktemp)"; ef="$(mktemp)"
   "$@" --help >"$of" 2>"$ef" || true
-  out="$(cat "$of" "$ef")"
+  out="$(cat "$of" "$ef" | strip_ansi)"
   rm -f "$of" "$ef"
   printf '%s' "$out"
 }
@@ -118,7 +142,7 @@ def norm(s):
 def prio(s):
     if s == "SUCCEEDED":
         return 1
-    if s in ("FAILED", "CANCELLED", "CANCELED", "HALTED"):
+    if s in ("FAILED", "CANCELLED", "CANCELED", "HALTED", "APPROVAL_REJECTED"):
         return 2
     return 3
 best = None
@@ -266,39 +290,176 @@ print(cluster, ra_s)
 PYEOF
 }
 
-# deployment_check APP_TAG: stdin = kubectl get deployments -o json.
-# Exit 0 ready+images exact; 1 not ready; 2 image mismatch. Prints verdicts.
+# deployment_check APP_TAG [WEB_DIGEST] [APP_DIGEST]:
+# stdin = kubectl get deployments -o json.
+# Exit 0 fully rolled out + images match; 1 not ready yet; 2 fully rolled
+# out but image mismatch. A deployment counts ready only when
+# updatedReplicas == availableReplicas == spec.replicas, unavailable == 0
+# and observedGeneration >= generation: spec image + avail>=1 false-passes
+# mid-rollout while old pods still serve. Image match accepts the exact tag
+# OR the registry digest for that tag (skaffold renders may pin digests).
 deployment_check() {
   local _data; _data="$(cat)"
-  _DATA="$_data" python3 - "$1" <<'PYEOF'
+  _DATA="$_data" python3 - "$1" "${2:-}" "${3:-}" <<'PYEOF'
 import json, os, sys
-app_tag = sys.argv[1]
+app_tag, web_digest, app_digest = sys.argv[1], sys.argv[2], sys.argv[3]
 def tag_of(ref):
     if "@" in ref:
         return ""
     last = ref.rsplit("/", 1)[-1]
     return last.rsplit(":", 1)[-1] if ":" in last else ""
+def digest_of(ref):
+    return ref.rsplit("@", 1)[-1] if "@" in ref else ""
+def image_ok(ref, want_tag, want_digest):
+    if tag_of(ref) == want_tag:
+        return True
+    d = digest_of(ref)
+    return bool(d and want_digest and d == want_digest)
 try:
     d = json.loads(os.environ.get("_DATA", ""))
 except Exception as e:
     print(f"parse-error {e}"); sys.exit(1)
 items = {i.get("metadata", {}).get("name", ""): i for i in d.get("items", [])}
 rc = 0
-for name, want in (("leeroy-web", "v1"), ("leeroy-app", app_tag)):
+for name, want, want_digest in (("leeroy-web", "v1", web_digest), ("leeroy-app", app_tag, app_digest)):
     dep = items.get(name)
     if dep is None:
         print(f"{name} missing"); rc = max(rc, 1); continue
-    avail = (dep.get("status") or {}).get("availableReplicas") or 0
+    spec = dep.get("spec") or {}
+    status = dep.get("status") or {}
+    replicas = spec.get("replicas", 1)
+    updated = status.get("updatedReplicas") or 0
+    avail = status.get("availableReplicas") or 0
+    unavail = status.get("unavailableReplicas") or 0
+    gen = (dep.get("metadata") or {}).get("generation") or 0
+    ogen = status.get("observedGeneration") or 0
     imgs = []
-    for c in (((dep.get("spec") or {}).get("template") or {}).get("spec") or {}).get("containers", []):
+    for c in (((spec.get("template") or {}).get("spec") or {}).get("containers", [])):
         imgs.append(str(c.get("image", "")))
-    tags = [tag_of(i) for i in imgs]
-    if avail < 1:
-        print(f"{name} not-available avail={avail} images={imgs}"); rc = max(rc, 1); continue
-    if want not in tags:
-        print(f"{name} image-mismatch want=:{want} images={imgs}"); rc = max(rc, 2); continue
-    print(f"{name} ok avail={avail} images={imgs}")
+    rolled = (replicas > 0 and updated >= replicas and avail >= replicas
+              and unavail == 0 and ogen >= gen)
+    if not rolled:
+        print(f"{name} rolling updated={updated}/{replicas} avail={avail} unavail={unavail} gen={ogen}/{gen} images={imgs}")
+        rc = max(rc, 1); continue
+    bad = [i for i in imgs if not image_ok(i, want, want_digest)]
+    if bad or not imgs:
+        print(f"{name} image-mismatch want=:{want} digest={want_digest or 'unresolved'} images={imgs}")
+        rc = max(rc, 2); continue
+    print(f"{name} ok updated={updated}/{replicas} avail={avail} images={imgs}")
 sys.exit(rc)
+PYEOF
+}
+
+# pod_ready_check APP_TAG [WEB_DIGEST] [APP_DIGEST]:
+# stdin = kubectl get pods -o json. Exit 0 when each deployment has at
+# least one Ready pod (owner ReplicaSet of that deployment) whose
+# container imageID/image matches tag-or-digest; 1 otherwise. This proves
+# the new revision is actually serving, not only declared in the spec.
+pod_ready_check() {
+  local _data; _data="$(cat)"
+  _DATA="$_data" python3 - "$1" "${2:-}" "${3:-}" <<'PYEOF'
+import json, os, sys
+app_tag, web_digest, app_digest = sys.argv[1], sys.argv[2], sys.argv[3]
+def tag_of(ref):
+    if "@" in ref:
+        return ""
+    last = ref.rsplit("/", 1)[-1]
+    return last.rsplit(":", 1)[-1] if ":" in last else ""
+def digest_of(ref):
+    return ref.rsplit("@", 1)[-1] if "@" in ref else ""
+def image_ok(ref, want_tag, want_digest):
+    if tag_of(ref) == want_tag:
+        return True
+    d = digest_of(ref)
+    return bool(d and want_digest and d == want_digest)
+try:
+    d = json.loads(os.environ.get("_DATA", ""))
+except Exception as e:
+    print(f"parse-error {e}"); sys.exit(1)
+wants = {"leeroy-web": ("v1", web_digest), "leeroy-app": (app_tag, app_digest)}
+found = {k: 0 for k in wants}
+detail = []
+for pod in d.get("items", []):
+    meta = pod.get("metadata") or {}
+    owners = meta.get("ownerReferences") or []
+    rs = ""
+    for o in owners:
+        if o.get("kind") == "ReplicaSet":
+            rs = str(o.get("name", ""))
+    dep = ""
+    for name in wants:
+        if rs.startswith(name + "-") or str(meta.get("name", "")).startswith(name + "-"):
+            dep = name
+    if not dep:
+        continue
+    want, want_digest = wants[dep]
+    ready = False
+    imgs = []
+    for cs in ((pod.get("status") or {}).get("containerStatuses") or []):
+        imgs.append(str(cs.get("imageID", "") or cs.get("image", "")))
+        if cs.get("ready"):
+            ready = True
+    phase = str((pod.get("status") or {}).get("phase", ""))
+    ok = ready and phase == "Running" and imgs and all(image_ok(i, want, want_digest) for i in imgs)
+    detail.append(f"{meta.get('name','?')} dep={dep} phase={phase} ready={ready} images={imgs}")
+    if ok:
+        found[dep] += 1
+for line in detail:
+    print(line)
+missing = [k for k, v in found.items() if v < 1]
+if missing:
+    print(f"no-ready-pod-with-expected-image: {','.join(missing)}")
+    sys.exit(1)
+print("ready pods with expected images present for leeroy-web and leeroy-app")
+PYEOF
+}
+
+# pod_waiting_reasons: stdin = kubectl get pods -o json.
+# Prints one waiting reason per line (e.g. ImagePullBackOff).
+pod_waiting_reasons() {
+  local _data; _data="$(cat)"
+  _DATA="$_data" python3 - <<'PYEOF'
+import json, os, sys
+try:
+    d = json.loads(os.environ.get("_DATA", ""))
+except Exception:
+    sys.exit(0)
+for pod in d.get("items", []):
+    for cs in ((pod.get("status") or {}).get("containerStatuses") or []):
+        w = ((cs.get("state") or {}).get("waiting") or {})
+        if w.get("reason"):
+            print(str(w["reason"]))
+PYEOF
+}
+
+# release_images_ok APP_TAG: stdin = releases describe --format=json.
+# Exit 0 expected images present; 1 present-but-wrong; 2 no parseable
+# buildArtifacts (parser failure: caller warns and relies on later gates).
+release_images_ok() {
+  local _data; _data="$(cat)"
+  _DATA="$_data" python3 - "$1" <<'PYEOF'
+import json, os, sys
+app_tag = sys.argv[1]
+try:
+    d = json.loads(os.environ.get("_DATA", ""))
+except Exception:
+    sys.exit(2)
+arts = d.get("buildArtifacts") or []
+if not arts:
+    sys.exit(2)
+pairs = []
+for a in arts:
+    if isinstance(a, dict):
+        img = str(a.get("image", ""))
+        tag = str(a.get("tag", ""))
+        base = img.rsplit("/", 1)[-1].split(":")[0].split("@")[0]
+        if tag:
+            pairs.append((base, tag))
+        elif ":" in img.rsplit("/", 1)[-1]:
+            pairs.append((base, img.rsplit(":", 1)[-1]))
+print("release buildArtifacts:", pairs)
+ok = ("leeroy-web", "v1") in pairs and ("leeroy-app", app_tag) in pairs
+sys.exit(0 if ok else 1)
 PYEOF
 }
 
@@ -441,7 +602,8 @@ PYEOF
   local rc=$?
   [ $rc -eq 0 ] || return $rc
   local n
-  n="$(grep -c 'fmt.Fprintf(w, "leeroooooy app v2!!\\n")' "$1" || true)"
+  n="$(grep -c 'fmt.Fprintf(w, "leeroooooy app v2!!\\n")' "$1" 2>/dev/null || true)"
+  n="$(printf '%s' "$n" | tr -d '[:space:]')"; [ -n "$n" ] || n=0
   [ "$n" = "1" ] || { echo "app.go canonical line count=$n (want 1)"; return 1; }
   if command -v gofmt >/dev/null 2>&1; then
     gofmt -e "$1" >/dev/null || { echo "gofmt parse FAILED for $1"; return 1; }
@@ -455,11 +617,21 @@ PYEOF
 detect_project() {
   PROJECT_ID="${PROJECT_ID:-$(gcloud config get-value project 2>/dev/null || true)}"
   [ -z "${PROJECT_ID:-}" ] && PROJECT_ID="${DEVSHELL_PROJECT_ID:-${GOOGLE_CLOUD_PROJECT:-}}"
+  PROJECT_ID="$(normalize_value "${PROJECT_ID:-}")"
   if [ -z "${PROJECT_ID:-}" ]; then
     prompt_required PROJECT_ID "Project ID not auto-detected. Copy the Project ID from your lab panel: "
   fi
   [[ "$PROJECT_ID" =~ ^[a-z][a-z0-9-]*[a-z0-9]$ ]] || die "Invalid Project ID: '$PROJECT_ID'"
   export PROJECT_ID
+  # Project guard: gcloud calls without --project follow the config project.
+  # A preset PROJECT_ID that differs from config would split resources
+  # across two projects (repo path from env, creates in config project).
+  run_capture gcloud config set project "$PROJECT_ID"
+  run_capture gcloud config get-value project
+  local cfg_project
+  cfg_project="$(normalize_value "$CAP_OUT")"
+  [ "$cfg_project" = "$PROJECT_ID" ] || die "gcloud config project is '${cfg_project:-empty}', expected $PROJECT_ID. Refusing to split resources across projects."
+  log "gcloud config project verified: $cfg_project"
   run_capture gcloud projects describe "$PROJECT_ID" --format='value(projectNumber)'
   PROJECT_NUMBER="$(printf '%s' "$CAP_OUT" | tr -d '[:space:]')"
   if [ -z "$PROJECT_NUMBER" ]; then
@@ -479,6 +651,7 @@ detect_region_zone() {
   if [ -z "${ZONE:-}" ]; then
     ZONE="$(gcloud compute project-info describe --format='value(commonInstanceMetadata.items[google-compute-default-zone])' 2>/dev/null || true)"
   fi
+  REGION="$(normalize_value "${REGION:-}")"; ZONE="$(normalize_value "${ZONE:-}")"
   [ -z "${REGION:-}" ] && [ -n "${ZONE:-}" ] && REGION="${ZONE%-*}"
   if [ -z "${REGION:-}" ]; then
     prompt_required REGION "Region not auto-detected. Copy the region from your lab panel/task text: "
@@ -634,7 +807,7 @@ select_deploy_cmd() {
 
 # ---------- polls (elapsed prints, stderr once, fail-fast on arg errors) ----------
 poll_cluster() { # name timeout_s
-  local name="$1" timeout="${2:-900}" start=$SECONDS shown=0 line loc status
+  local name="$1" timeout="${2:-900}" start=$SECONDS shown=0 line loc status strikes=0
   while [ $((SECONDS - start)) -lt "$timeout" ]; do
     run_capture gcloud container clusters list --format=json
     if [ $CAP_RC -ne 0 ]; then
@@ -643,16 +816,33 @@ poll_cluster() { # name timeout_s
     else
       line="$(printf '%s' "$CAP_OUT" | cluster_from_list "$name")"
       if [ -z "$line" ]; then
-        warn "Cluster $name absent from clusters list (create step must have failed). List:"
-        printf '%s\n' "$CAP_OUT" | head -n 40 >&2
-        return 1
+        # Async create can lag in list output; absent is only a verdict
+        # after a grace window, not on the first poll iteration.
+        if [ $((SECONDS-start)) -lt 60 ]; then
+          log "Cluster $name not in list yet (create propagation grace) elapsed=$((SECONDS-start))s"
+        else
+          warn "Cluster $name absent from clusters list after 60s grace (create step must have failed). List:"
+          printf '%s\n' "$CAP_OUT" | head -n 40 >&2
+          return 1
+        fi
+      else
+        loc="${line%% *}"; status="${line##* }"
+        log "Cluster $name location=$loc status=$(norm_state "$status") elapsed=$((SECONDS-start))s strikes=$strikes"
+        case "$(cluster_class "$status")" in
+          ok) return 0 ;;
+          fail) warn "Cluster $name entered terminal state $status"; return 1 ;;
+        esac
+        if [ "$(norm_state "$status")" = "DEGRADED" ] || [ -z "$(norm_state "$status")" ]; then
+          strikes=$((strikes+1))
+          if [ $strikes -ge 3 ]; then
+            warn "Cluster $name status '${status:-empty}' for $strikes consecutive polls; diagnosing instead of polling the full timeout:"
+            gcloud container clusters describe "$name" --zone="$ZONE" 2>&1 | head -n 60 || true
+            return 1
+          fi
+        else
+          strikes=0
+        fi
       fi
-      loc="${line%% *}"; status="${line##* }"
-      log "Cluster $name location=$loc status=$(norm_state "$status") elapsed=$((SECONDS-start))s"
-      case "$(cluster_class "$status")" in
-        ok) return 0 ;;
-        fail) warn "Cluster $name entered terminal state $status"; return 1 ;;
-      esac
     fi
     sleep 15
   done
@@ -663,10 +853,10 @@ poll_cluster() { # name timeout_s
 
 BUILD_REGION_ARGS=()
 poll_build() { # build_id timeout_s
-  local id="$1" timeout="${2:-1200}" start=$SECONDS shown=0 status log_shown=0
+  local id="$1" timeout="${2:-1200}" start=$SECONDS shown=0 status log_shown=0 strikes=0
   while [ $((SECONDS - start)) -lt "$timeout" ]; do
     run_capture gcloud builds describe "$id" "${BUILD_REGION_ARGS[@]}" --format='value(status)'
-    if [ $CAP_RC -ne 0 ] && [ ${#BUILD_REGION_ARGS[@]} -gt 0 ] && { arg_error "$CAP_ERR" || not_found "$CAP_ERR"; }; then
+    if [ $CAP_RC -ne 0 ] && [ ${#BUILD_REGION_ARGS[@]} -gt 0 ] && { arg_error "$CAP_ERR" || not_found "$CAP_ERR $CAP_OUT"; }; then
       log "Build describe with --region failed; switching to global build route..."
       BUILD_REGION_ARGS=()
       run_capture gcloud builds describe "$id" --format='value(status)'
@@ -676,7 +866,17 @@ poll_build() { # build_id timeout_s
       if [ $shown -eq 0 ]; then warn "builds describe failed. stderr:"; echo "$CAP_ERR" >&2; shown=1; fi
     else
       status="$(printf '%s' "$CAP_OUT" | tr -d '[:space:]')"
-      log "Build $id status=$(norm_state "$status") elapsed=$((SECONDS-start))s"
+      log "Build $id status=$(norm_state "$status") elapsed=$((SECONDS-start))s strikes=$strikes"
+      if [ -z "$(norm_state "$status")" ] || [ "$(norm_state "$status")" = "STATUS_UNKNOWN" ]; then
+        strikes=$((strikes+1))
+        if [ $strikes -ge 3 ]; then
+          warn "Build $id status '${status:-empty}' for $strikes consecutive polls (parser/state failure, not progress). Diagnostics:"
+          gcloud builds describe "$id" "${BUILD_REGION_ARGS[@]}" --format=json 2>&1 | head -n 40 || true
+          return 1
+        fi
+      else
+        strikes=0
+      fi
       if [ $log_shown -eq 0 ]; then
         run_capture gcloud builds describe "$id" "${BUILD_REGION_ARGS[@]}" --format='value(logUrl)'
         [ -n "$CAP_OUT" ] && log "Build log: $CAP_OUT"
@@ -706,12 +906,12 @@ fetch_rollouts() { # release  (plain call only; sets ROLLOUTS_*)
 # returns 0 SUCCEEDED, 2 PENDING_APPROVAL, 1 failed/timeout.
 poll_rollout() {
   local release="$1" target="$2" timeout="${3:-1200}" exclude="${4:-}"
-  local start=$SECONDS shown=0 raw_shown=0 line name state ctime
+  local start=$SECONDS shown=0 raw_shown=0 line name state ctime corrected=0
   while [ $((SECONDS - start)) -lt "$timeout" ]; do
     fetch_rollouts "$release"
     if [ $ROLLOUTS_RC -ne 0 ]; then
       if arg_error "$ROLLOUTS_ERR"; then warn "rollouts list argument error. stderr:"; echo "$ROLLOUTS_ERR" >&2; return 1; fi
-      if not_found "$ROLLOUTS_ERR"; then warn "Release $release not found during rollout poll. stderr:"; echo "$ROLLOUTS_ERR" >&2; return 1; fi
+      if not_found "$ROLLOUTS_ERR $ROLLOUTS_RAW"; then warn "Release $release not found during rollout poll. stderr:"; echo "$ROLLOUTS_ERR" >&2; return 1; fi
       if [ $shown -eq 0 ]; then warn "rollouts list failed. stderr:"; echo "$ROLLOUTS_ERR" >&2; shown=1; fi
     else
       line="$(printf '%s\n' "$ROLLOUTS_RAW" | pick_rollout "$target" "$exclude")"
@@ -719,6 +919,17 @@ poll_rollout() {
         log "Rollout $release->$target: no matching rollout yet elapsed=$((SECONDS-start))s"
         if [ $raw_shown -eq 0 ] && [ $((SECONDS-start)) -ge 120 ]; then
           warn "Raw rollouts list after 120s with no $target match:"; printf '%s\n' "$ROLLOUTS_RAW" >&2; raw_shown=1
+        fi
+        if [ $corrected -eq 0 ] && [ $((SECONDS-start)) -ge 180 ]; then
+          corrected=1
+          log "Corrective action after 180s with no rollout: re-checking render, then creating the rollout once"
+          local rrc=0
+          poll_release_render "$release" 60 || rrc=$?
+          if [ $rrc -eq 0 ]; then
+            create_new_rollout "$release" "$target" || warn "Mid-poll rollout creation failed; continuing to poll for an externally created rollout"
+          else
+            warn "Release $release render not SUCCEEDED (rc=$rrc); no rollout can appear until render succeeds"
+          fi
         fi
       else
         name="$(printf '%s' "$line" | awk '{print $1}')"
@@ -745,7 +956,7 @@ approve_rollout() { # rollout_name release
   log "Approving rollout $name (release $rel)"
   run_capture "${DEPLOY[@]}" rollouts approve "$name" --delivery-pipeline=web-app --release="$rel" "${DEPLOY_REGION_ARGS[@]}" --quiet
   if [ $CAP_RC -eq 0 ]; then log "Rollout $name approved"; return 0; fi
-  if grep -qiE 'not.*pending|already approved|approval.*not required' <<<"$CAP_ERR"; then
+  if grep -qiE 'not.*pending|already approved|approval.*not required' <<<"$CAP_ERR $CAP_OUT"; then
     log "Rollout $name no longer pending approval; continuing to poll"
     return 0
   fi
@@ -776,9 +987,14 @@ create_new_rollout() { # release target
   if [ $PROMOTE_TO_TARGET -eq 1 ]; then
     run_capture "${DEPLOY[@]}" releases promote --delivery-pipeline=web-app --release="$rel" \
       --to-target="$target" "${DEPLOY_REGION_ARGS[@]}" --quiet
-  else
+  elif [ "$target" = "cd-production" ]; then
+    # Bare promote advances to the NEXT pipeline target: correct only for
+    # staging -> production. For a staging retry it would deploy to prod.
     run_capture "${DEPLOY[@]}" releases promote --delivery-pipeline=web-app --release="$rel" \
       "${DEPLOY_REGION_ARGS[@]}" --quiet
+  else
+    warn "No rollouts-create or promote --to-target route for $rel -> $target; bare promote would wrongly advance to cd-production."
+    return 1
   fi
   if [ $CAP_RC -eq 0 ]; then log "Promote ok: $rel -> $target"; return 0; fi
   warn "Promote failed. stderr:"; echo "$CAP_ERR" >&2
@@ -792,6 +1008,10 @@ ensure_rollout() {
   if [ $ROLLOUTS_RC -ne 0 ] && arg_error "$ROLLOUTS_ERR"; then
     warn "rollouts list argument error. stderr:"; echo "$ROLLOUTS_ERR" >&2
     die "Cannot read rollouts for $rel"
+  fi
+  if [ $ROLLOUTS_RC -ne 0 ] && not_found "$ROLLOUTS_ERR $ROLLOUTS_RAW"; then
+    warn "Release $rel not found. stderr:"; echo "$ROLLOUTS_ERR" >&2
+    die "Release $rel does not exist; the release create step must have failed"
   fi
   line="$(printf '%s\n' "$ROLLOUTS_RAW" | pick_rollout "$target")"
   name="$(printf '%s' "$line" | awk '{print $1}')"
@@ -850,6 +1070,15 @@ poll_release_render() { # release timeout_s -> 0 ok, 3 render FAILED, 1 timeout
         ok) return 0 ;;
         fail) return 3 ;;
       esac
+      if [ -z "$state" ] && [ $((SECONDS-start)) -ge 60 ]; then
+        # renderState absent in this API shape: rendered target artifacts
+        # are the observable proof rendering finished.
+        run_capture "${DEPLOY[@]}" releases describe "$rel" --delivery-pipeline=web-app "${DEPLOY_REGION_ARGS[@]}" --format=json
+        if [ $CAP_RC -eq 0 ] && printf '%s' "$CAP_OUT" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if (d.get("targetArtifacts") or d.get("buildArtifacts")) else 1)' 2>/dev/null; then
+          log "Release $rel: renderState field absent but target/build artifacts present; treating render as SUCCEEDED"
+          return 0
+        fi
+      fi
     fi
     sleep 15
   done
@@ -862,7 +1091,7 @@ create_release() { # release leeroy_app_tag
     run_capture "${DEPLOY[@]}" releases describe "$rel" --delivery-pipeline=web-app "${DEPLOY_REGION_ARGS[@]}" --format=json
     if [ $CAP_RC -eq 0 ]; then
       log "Resume: release $rel already exists"
-    elif not_found "$CAP_ERR"; then
+    elif not_found "$CAP_ERR $CAP_OUT"; then
       log "Creating release $rel (leeroy-web:v1, leeroy-app:$app_tag)"
       run_capture "${DEPLOY[@]}" releases create "$rel" --delivery-pipeline=web-app "${DEPLOY_REGION_ARGS[@]}" \
         --source=web/ --images="leeroy-web=$REPO_PATH/leeroy-web:v1,leeroy-app=$REPO_PATH/leeroy-app:$app_tag"
@@ -877,7 +1106,33 @@ create_release() { # release leeroy_app_tag
     fi
     rc=0
     poll_release_render "$rel" 300 || rc=$?
-    if [ $rc -eq 0 ]; then log "Release $rel render SUCCEEDED"; return 0; fi
+    if [ $rc -eq 0 ]; then
+      log "Release $rel render SUCCEEDED"
+      run_capture "${DEPLOY[@]}" releases describe "$rel" --delivery-pipeline=web-app "${DEPLOY_REGION_ARGS[@]}" --format=json
+      local irc=0
+      printf '%s' "$CAP_OUT" | release_images_ok "$app_tag" || irc=$?
+      if [ $irc -eq 0 ]; then
+        log "Release $rel image read-back ok (leeroy-web:v1, leeroy-app:$app_tag)"
+        return 0
+      fi
+      if [ $irc -eq 2 ]; then
+        warn "Release $rel buildArtifacts not parseable in this API shape; relying on deployment image gates after rollout"
+        return 0
+      fi
+      warn "Release $rel carries wrong images (expected leeroy-web:v1 + leeroy-app:$app_tag); a resumed release with stale images would deploy the wrong revision"
+      if [ $recreated -eq 0 ]; then
+        local h2
+        h2="$(cmd_help "${DEPLOY[@]}" releases delete)"
+        if help_has_word "$h2" "Usage" && help_has_flag "$h2" "--delivery-pipeline"; then
+          log "Deleting wrong-image release $rel and recreating once..."
+          run_capture "${DEPLOY[@]}" releases delete "$rel" --delivery-pipeline=web-app "${DEPLOY_REGION_ARGS[@]}" --quiet
+          if [ $CAP_RC -ne 0 ]; then warn "releases delete failed. stderr:"; echo "$CAP_ERR" >&2; die "Release $rel has wrong images and delete failed"; fi
+          recreated=1
+          continue
+        fi
+      fi
+      die "Release $rel has wrong images and could not be recreated; delete it manually and rerun"
+    fi
     if [ $rc -eq 3 ] && [ $recreated -eq 0 ]; then
       warn "Release $rel render FAILED. Diagnostics:"
       "${DEPLOY[@]}" releases describe "$rel" --delivery-pipeline=web-app "${DEPLOY_REGION_ARGS[@]}" 2>&1 | head -n 80 || true
@@ -905,7 +1160,7 @@ image_tag_exists() { # full ref -> 0 when the exact tag exists in the registry
     grep -qx "$tag" <<<"$CAP_OUT" && return 0
     return 1
   fi
-  if not_found "$CAP_ERR"; then return 1; fi
+  if not_found "$CAP_ERR $CAP_OUT"; then return 1; fi
   warn "artifacts docker tags list failed for $name. stderr:"; echo "$CAP_ERR" >&2
   run_capture gcloud artifacts docker images list "$REPO_PATH" --format='value(package,tags)'
   if [ $CAP_RC -eq 0 ]; then
@@ -917,6 +1172,7 @@ image_tag_exists() { # full ref -> 0 when the exact tag exists in the registry
 }
 
 context_hash() { # dir -> sha256 over sorted file contents (resume key)
+  [ -d "$1" ] || { echo "context_hash: directory missing: $1" >&2; return 1; }
   (cd "$1" && find . -type f | LC_ALL=C sort | while IFS= read -r f; do sha256sum "$f"; done | sha256sum | awk '{print $1}')
 }
 HASH_STATE_FILE=""
@@ -935,7 +1191,8 @@ record_hash() { # ref hash
 
 build_image() { # context_dir image_ref
   local ctx="$1" ref="$2" hash rec id
-  hash="$(context_hash "$ctx")"
+  [ -d "$ctx" ] || die "Build context directory missing: $ctx (source layout changed)"
+  hash="$(context_hash "$ctx")" || die "context_hash failed for $ctx"
   rec="$(recorded_hash "$ref")"
   if image_tag_exists "$ref"; then
     if [ -n "$rec" ] && [ "$rec" = "$hash" ]; then
@@ -967,7 +1224,8 @@ build_image() { # context_dir image_ref
     warn "Build submit failed. stderr:"; echo "$CAP_ERR" >&2
     die "Cloud Build submit failed for $ref"
   fi
-  id="$(printf '%s\n' "$CAP_OUT" | grep -E '^[0-9a-fA-F-]{8,}$' | head -n 1 || true)"
+  id="$(printf '%s\n' "$CAP_OUT" | grep -oE '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}' | head -n 1 || true)"
+  id="$(printf '%s' "$id" | tr -d '[:space:]')"
   if [ -z "$id" ]; then
     warn "Async submit returned no parseable build id. stdout:"; echo "$CAP_OUT" >&2
     warn "stderr:"; echo "$CAP_ERR" >&2
@@ -981,28 +1239,105 @@ build_image() { # context_dir image_ref
 }
 
 # ---------- deployment verification (checker attributes, enforced) ----------
+# resolve_image_digest REF: prints sha256:... digest for the exact tag, or
+# empty when the registry shape cannot be parsed (caller falls back to
+# tag-only matching with a warning). Plain call; echoes only.
+resolve_image_digest() {
+  local ref="$1" digest=""
+  run_capture gcloud artifacts docker images describe "$ref" --format='value(image_summary.digest)'
+  if [ $CAP_RC -eq 0 ]; then
+    digest="$(printf '%s' "$CAP_OUT" | grep -oE 'sha256:[0-9a-fA-F]{64}' | head -n 1 || true)"
+  fi
+  if [ -z "$digest" ]; then
+    run_capture gcloud artifacts docker images list "$REPO_PATH" --format='value(package,digest,tags)'
+    if [ $CAP_RC -eq 0 ]; then
+      digest="$(printf '%s\n' "$CAP_OUT" | REPO_REF="$ref" python3 -c '
+import os, sys
+ref = os.environ["REPO_REF"]
+name = ref.rsplit("/", 1)[-1].split(":")[0]
+tag = ref.rsplit(":", 1)[-1]
+for line in sys.stdin:
+    parts = [x.strip() for x in line.strip().split(",")]
+    if len(parts) < 3:
+        continue
+    pkg = parts[0].rsplit("/", 1)[-1]
+    tags = parts[2].split() if len(parts) == 3 else parts[2:]
+    if pkg == name and tag in tags and parts[1].startswith("sha256:"):
+        print(parts[1]); break
+' 2>/dev/null || true)"
+    fi
+  fi
+  printf '%s' "$digest"
+}
+
 verify_deployment() { # context expected_app_tag label
-  local ctx="$1" app_tag="$2" label="$3" start=$SECONDS rc corrective=0 verdict
+  local ctx="$1" app_tag="$2" label="$3" start=$SECONDS rc corrective=0 verdict pod_verdict
+  local web_digest app_digest crash_strikes=0 reasons
+  web_digest="$(resolve_image_digest "$REPO_PATH/leeroy-web:v1")"
+  app_digest="$(resolve_image_digest "$REPO_PATH/leeroy-app:$app_tag")"
+  log "Expected digests ($label): leeroy-web:v1=${web_digest:-unresolved} leeroy-app:$app_tag=${app_digest:-unresolved}"
+  [ -n "$web_digest" ] && [ -n "$app_digest" ] || warn "Digest unresolved for at least one image; tag matching still enforced, digest-pinned renders may need the live digest shape checked"
   while [ $((SECONDS - start)) -lt 300 ]; do
     run_capture kubectl --context "$ctx" get deployments -n web-app -o json
     if [ $CAP_RC -ne 0 ]; then
       warn "kubectl get deployments failed ($label). stderr:"; echo "$CAP_ERR" >&2
     else
       rc=0
-      verdict="$(printf '%s' "$CAP_OUT" | deployment_check "$app_tag")" || rc=$?
+      verdict="$(printf '%s' "$CAP_OUT" | deployment_check "$app_tag" "$web_digest" "$app_digest")" || rc=$?
       log "Deployment check $label (app=:$app_tag) rc=$rc elapsed=$((SECONDS-start))s: $verdict"
-      [ $rc -eq 0 ] && return 0
-      if [ $rc -eq 2 ]; then
-        warn "Deployment image mismatch on $label; this will not self-heal. Diagnostics:"
+      if [ $rc -eq 0 ]; then
+        run_capture kubectl --context "$ctx" get pods -n web-app -o json
+        if [ $CAP_RC -ne 0 ]; then
+          warn "kubectl get pods failed ($label). stderr:"; echo "$CAP_ERR" >&2
+        else
+          pod_verdict="$(printf '%s' "$CAP_OUT" | pod_ready_check "$app_tag" "$web_digest" "$app_digest")" && {
+            log "Pod check $label ok: $pod_verdict"
+            return 0
+          }
+          log "Pod check $label not yet ok elapsed=$((SECONDS-start))s: $pod_verdict"
+        fi
+      elif [ $rc -eq 2 ]; then
+        warn "Deployment fully rolled out with wrong images on $label; this will not self-heal. Diagnostics:"
         kubectl --context "$ctx" get pods -n web-app -o wide 2>&1 | head -n 20 || true
         return 1
       fi
     fi
-    if [ $corrective -eq 0 ] && [ $((SECONDS-start)) -ge 120 ]; then
-      corrective=1
-      log "Corrective check after 120s: rollout status + pod states ($label)"
-      kubectl --context "$ctx" rollout status deployment/leeroy-app -n web-app --timeout=30s 2>&1 | tail -n 5 || true
-      kubectl --context "$ctx" get pods -n web-app 2>&1 | head -n 20 || true
+    # Mid-poll diagnosis + correction (never passive for the full budget).
+    run_capture kubectl --context "$ctx" get pods -n web-app -o json
+    if [ $CAP_RC -eq 0 ]; then
+      reasons="$(printf '%s' "$CAP_OUT" | pod_waiting_reasons)"
+      if printf '%s\n' "$reasons" | grep -qx 'CrashLoopBackOff'; then
+        crash_strikes=$((crash_strikes+1))
+        log "CrashLoopBackOff seen ($label) strikes=$crash_strikes elapsed=$((SECONDS-start))s"
+        if [ $crash_strikes -ge 3 ]; then
+          warn "Pods crash-looping on $label for $crash_strikes consecutive polls; failing fast with logs:"
+          kubectl --context "$ctx" get pods -n web-app 2>&1 | head -n 20 || true
+          kubectl --context "$ctx" logs -n web-app -l app=leeroy-app --tail=50 2>&1 | tail -n 50 || true
+          kubectl --context "$ctx" get events -n web-app --sort-by=.lastTimestamp 2>&1 | tail -n 20 || true
+          return 1
+        fi
+      else
+        crash_strikes=0
+      fi
+      if [ $corrective -eq 0 ] && [ $((SECONDS-start)) -ge 120 ]; then
+        corrective=1
+        log "Corrective check after 120s: rollout status + pod states ($label)"
+        kubectl --context "$ctx" rollout status deployment/leeroy-app -n web-app --timeout=30s 2>&1 | tail -n 5 || true
+        kubectl --context "$ctx" get pods -n web-app 2>&1 | head -n 20 || true
+        if printf '%s\n' "$reasons" | grep -qE '^(ImagePullBackOff|ErrImagePull)$'; then
+          log "Image pull failure detected; ensuring node-SA Artifact Registry reader and recycling pods once"
+          local node_sa=""
+          run_capture gcloud container clusters describe "$(printf '%s' "$ctx" | awk -F_ '{print $NF}')" --zone="$ZONE" --format='value(nodeConfig.serviceAccount)'
+          [ $CAP_RC -eq 0 ] && node_sa="$(printf '%s' "$CAP_OUT" | tr -d '[:space:]')"
+          if [ -n "$node_sa" ] && [ "$node_sa" != "default" ]; then
+            ensure_role "serviceAccount:$node_sa" roles/artifactregistry.reader 0
+          else
+            ensure_role "serviceAccount:${PROJECT_NUMBER}-compute@developer.gserviceaccount.com" roles/artifactregistry.reader 0
+          fi
+          kubectl --context "$ctx" delete pods -n web-app --all --wait=false 2>&1 | head -n 10 || true
+          log "Pods recycled; deployment will recreate them and retry the pull"
+        fi
+      fi
     fi
     sleep 15
   done
@@ -1015,7 +1350,7 @@ verify_deployment() { # context expected_app_tag label
 # ---------- main ----------
 main() {
   log "GSP393 script $VERSION_MARKER"
-  log "Live watch items: (1) images go to Artifact Registry ($REGION-docker.pkg.dev style path), not gcr.io - if your lab text names gcr.io, stop and report; (2) Cloud Build bucket location is read back and printed - a checker expecting a different location will be visible there; (3) Task 7 rollback targets cd-staging only, per lab text (QA bug in the staging release); (4) deploy CLI track and flag routes are detected at runtime and printed."
+  log "Live watch items: (1) images go to Artifact Registry ($REGION-docker.pkg.dev style path), not gcr.io - if your lab text names gcr.io, stop and report; (2) Cloud Build bucket location is read back and printed - a checker expecting a different location will be visible there; (3) Task 7 rollback targets cd-staging only, per lab text (QA bug in the staging release); (4) deploy CLI track and flag routes are detected at runtime and printed; (5) deployment gates accept tag-or-digest image matches and print resolved digests - if a digest prints 'unresolved', the tag gate still applies and the digest shape is the live item to report."
   detect_project
   detect_region_zone
   REPO_PATH="$REGION-docker.pkg.dev/$PROJECT_ID/cicd-challenge"
@@ -1109,10 +1444,12 @@ main() {
     head_sha="$(git rev-parse HEAD 2>/dev/null || true)"
     if [[ "$head_sha" != c3cae80* ]]; then
       run_capture git checkout c3cae80 --quiet
-      if [ $CAP_RC -ne 0 ]; then
-        warn "git checkout c3cae80 failed (HEAD=$head_sha). stderr:"; echo "$CAP_ERR" >&2
-        warn "Continuing only if required templates are present; local v2 edits are preserved by design."
+      head_sha="$(git rev-parse HEAD 2>/dev/null || true)"
+      if [[ "$head_sha" != c3cae80* ]]; then
+        warn "git checkout c3cae80 did not land (HEAD=${head_sha:-unknown}). stderr:"; echo "$CAP_ERR" >&2
+        die "Source checkout is not at c3cae80; templates/Dockerfiles could differ from the lab version. Stash local changes or remove ~/cloud-deploy-tutorials and rerun."
       fi
+      log "Source checkout verified at c3cae80 (HEAD=$head_sha)"
     fi
   else
     log "Sparse-cloning cloud-deploy-tutorials (tutorials/base only)"
@@ -1192,13 +1529,21 @@ main() {
     fi
     if [ $CAP_RC -ne 0 ]; then warn "get-credentials failed for $c. stderr:"; echo "$CAP_ERR" >&2; die "get-credentials failed: $c"; fi
     local ctx="gke_${PROJECT_ID}_${loc}_${c}"
-    kubectl config get-contexts -o name 2>/dev/null | grep -qx "$ctx" || { kubectl config get-contexts 2>&1 | head -n 20 >&2; die "kubectl context $ctx not found after get-credentials"; }
+    run_capture kubectl config get-contexts -o name
+    if [ $CAP_RC -ne 0 ]; then warn "kubectl config get-contexts failed. stderr:"; echo "$CAP_ERR" >&2; die "Cannot list kubectl contexts"; fi
+    grep -qx "$ctx" <<<"$CAP_OUT" || { printf '%s\n' "$CAP_OUT" >&2; die "kubectl context $ctx not found after get-credentials"; }
     if [ "$c" = "cd-staging" ]; then CTX_STAGING="$ctx"; LOC_STAGING="$loc"; else CTX_PROD="$ctx"; LOC_PROD="$loc"; fi
     run_capture kubectl --context "$ctx" apply -f kubernetes-config/web-app-namespace.yaml
     if [ $CAP_RC -ne 0 ]; then warn "Namespace apply failed on $c. stderr:"; echo "$CAP_ERR" >&2; die "Namespace apply failed: $c"; fi
-    run_capture kubectl --context "$ctx" get namespace web-app -o 'jsonpath={.status.phase}'
-    log "Namespace web-app on $c phase: ${CAP_OUT:-unknown}"
-    [ "$(norm_state "$CAP_OUT")" = "ACTIVE" ] || die "Namespace web-app on $c is not Active (phase='${CAP_OUT:-empty}')"
+        local ns_start=$SECONDS ns_phase=""
+    while [ $((SECONDS - ns_start)) -lt 60 ]; do
+      run_capture kubectl --context "$ctx" get namespace web-app -o 'jsonpath={.status.phase}'
+      ns_phase="$(printf '%s' "$CAP_OUT" | tr -d '[:space:]')"
+      log "Namespace web-app on $c phase: ${ns_phase:-unknown} elapsed=$((SECONDS-ns_start))s"
+      [ "$(norm_state "$ns_phase")" = "ACTIVE" ] && break
+      sleep 5
+    done
+    [ "$(norm_state "$ns_phase")" = "ACTIVE" ] || die "Namespace web-app on $c is not Active after 60s (phase='${ns_phase:-empty}')"
   done
 
   envsubst_checked clouddeploy-config/target-staging.yaml.template clouddeploy-config/target-cd-staging.yaml
@@ -1236,6 +1581,23 @@ main() {
   # ----- Task 5: promote to production + approve -----
   ensure_rollout web-app-001 cd-production
   verify_deployment "$CTX_PROD" v1 "cd-production after web-app-001" || die "Production deployment verification failed for web-app-001"
+
+  # ----- Full-completion resume: a rerun after Task 7 must not re-verify
+  # staging on v2 (staging was rolled back to v1; the old order died there).
+  fetch_rollouts web-app-001
+  local _l001 _s001 _t001 _l002 _t002
+  _l001="$(printf '%s\n' "$ROLLOUTS_RAW" | pick_rollout cd-staging)"
+  _s001="$(printf '%s' "$_l001" | awk '{print $2}')"
+  _t001="$(printf '%s' "$_l001" | awk '{print $3}')"
+  fetch_rollouts web-app-002
+  _l002="$(printf '%s\n' "$ROLLOUTS_RAW" | pick_rollout cd-staging)"
+  _t002="$(printf '%s' "$_l002" | awk '{print $3}')"
+  if rollback_already_done "$_t001" "$_s001" "$_t002"; then
+    log "Resume: rollback already completed (web-app-001 staging rollout newer than web-app-002); verifying final state instead of redoing Task 6"
+    verify_deployment "$CTX_STAGING" v1 "cd-staging final state (rolled back)" || die "Final-state staging verification failed"
+    log "GSP393 done ($VERSION_MARKER, resumed final state). Click 'Check my progress' for Task 7 / rollback verification."
+    return 0
+  fi
 
   # ----- Task 6: v2 change, rebuild leeroy-app:v2, release web-app-002 -----
   local appgo="web/leeroy-app/app.go"

@@ -1,6 +1,6 @@
 #!/bin/bash
 # GSP323 Prepare Data for ML APIs on Google Cloud: Challenge Lab
-# VERSION: fix10-2026-12-17
+# VERSION: fix11-2026-12-18
 # fix5 (live lab text 2026-12-17): Task 3/4 destinations end in .result;
 # the old normalisation appended /speech-result.json to any non-.json URI,
 # uploading to the wrong object. Now only a trailing-slash URI gains a
@@ -22,7 +22,7 @@
 # with validation; Project ID and region are auto-detected and printed.
 set -uo pipefail
 
-VERSION_MARKER="fix10-2026-12-17"
+VERSION_MARKER="fix11-2026-12-18"
 log()  { echo "[gsp323] $*"; }
 warn() { echo "[gsp323][WARN] $*" >&2; }
 die()  { echo "[gsp323][ERROR] $*" >&2; exit 1; }
@@ -985,9 +985,20 @@ EOF
   # propagation window; retry 400/403 a few times before dying (fix8).
   local speech_try
   SPEECH_CODE=""
+  # fix11: primary route is the live-proven OAuth token + quota-project
+  # header (17 Dec 2026: user-token call without x-goog-user-project failed
+  # Task 3 check; with the header it passed). API-key route stays as fallback.
+  SPEECH_TOKEN="$(gcloud auth print-access-token 2>/dev/null || true)"
   for speech_try in 1 2 3 4; do
-    SPEECH_CODE="$(curl -s -o speech-result.json -w '%{http_code}' -X POST -H "Content-Type: application/json" --data-binary @speech-request.json \
-      "https://speech.googleapis.com/v1/speech:recognize?key=${API_KEY}")" || die "Speech API request failed (curl error)"
+    if [ -n "$SPEECH_TOKEN" ]; then
+      SPEECH_CODE="$(curl -s -o speech-result.json -w '%{http_code}' -X POST -H "Authorization: Bearer $SPEECH_TOKEN" -H "x-goog-user-project: $PROJECT_ID" -H "Content-Type: application/json" --data-binary @speech-request.json \
+        "https://speech.googleapis.com/v1/speech:recognize")" || die "Speech API request failed (curl error)"
+      log "Speech route: OAuth token + x-goog-user-project=$PROJECT_ID"
+    else
+      SPEECH_CODE="$(curl -s -o speech-result.json -w '%{http_code}' -X POST -H "Content-Type: application/json" --data-binary @speech-request.json \
+        "https://speech.googleapis.com/v1/speech:recognize?key=${API_KEY}")" || die "Speech API request failed (curl error)"
+      log "Speech route: API key (no OAuth token available)"
+    fi
     log "Speech API HTTP $SPEECH_CODE (attempt $speech_try)"
     case "$SPEECH_CODE" in
       2*) break ;;

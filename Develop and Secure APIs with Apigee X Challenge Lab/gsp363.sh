@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # GSP363 Develop and Secure APIs with Apigee X: Challenge Lab (course 714)
-# SCRIPT_MARKER=fix3-2026-12-15
+# SCRIPT_MARKER=fix4-2026-12-17
 set -u
-MARKER="fix3-2026-12-15"
+MARKER="fix4-2026-12-17"
 
 # ---------- globals (initialised before first use; set -u safe) ----------
 PROJECT_ID=""; PROJECT_NUMBER=""; INSTANCE_NAME=""; ENV_NAME="eval"; SA=""
@@ -33,7 +33,7 @@ classify_http() { # $1=code $2=body ; echoes PASS/RETRY/IAM/APP404/FAIL
       elif printf %s "$body" | grep -qi "Unable to identify proxy"; then echo RETRY
       elif printf %s "$body" | grep -qi "faultstring"; then echo FAIL
       else echo RETRY; fi ;;
-    502|503|504|000) echo RETRY ;;
+    500|502|503|504|000) echo RETRY ;;
     *) echo FAIL ;;
   esac
 }
@@ -80,6 +80,26 @@ try: d=json.loads(raw)
 except Exception as e: print("PARSE_FAIL "+str(e),file=sys.stderr); sys.exit(2)
 if isinstance(d,dict) and "error" in d: print("ERROR_OBJ "+json.dumps(d["error"])[:300],file=sys.stderr); sys.exit(3)
 items=d if isinstance(d,list) else (d.get("environments",[]) if isinstance(d,dict) else [])
+names=[]
+for it in items:
+    if isinstance(it,str): names.append(it.strip().rstrip("/").split("/")[-1])
+    elif isinstance(it,dict):
+        n=str(it.get("name","")).strip()
+        if n: names.append(n.rstrip("/").split("/")[-1])
+print(" ".join(x for x in names if x))
+'
+}
+
+parse_policy_names() { # stdin: policies list JSON (bare list, {"policy":[...]}, {"policies":[...]}; strings or objects) -> space-joined names
+  python3 -c '
+import json,sys
+raw=sys.stdin.read()
+try: d=json.loads(raw)
+except Exception as e: print("PARSE_FAIL "+str(e),file=sys.stderr); sys.exit(2)
+if isinstance(d,dict) and "error" in d: print("ERROR_OBJ "+json.dumps(d["error"])[:300],file=sys.stderr); sys.exit(3)
+if isinstance(d,list): items=d
+elif isinstance(d,dict): items=d.get("policy") or d.get("policies") or []
+else: items=[]
 names=[]
 for it in items:
     if isinstance(it,str): names.append(it.strip().rstrip("/").split("/")[-1])
@@ -245,9 +265,9 @@ zone_basename() { # $1=zone value (short or full URL, maybe multi-line) -> first
   printf %s "${z##*/}"
 }
 
-flag_present() { # stdin: help text; $1=flag -> rc0 if whole token present (plural-safe: token boundary required)
+flag_present() { # stdin: help text; $1=flag -> rc0 if whole token present (plural-safe; ANSI colour codes stripped first: a bold flag is preceded by the letter m of ESC[1m, which defeats the boundary match)
   local flag="$1"
-  grep -Eq "(^|[^A-Za-z0-9_-])${flag}([^A-Za-z0-9_-]|\$)"
+  sed $'s/\x1b\\[[0-9;]*m//g' | grep -Eq "(^|[^A-Za-z0-9_-])${flag}([^A-Za-z0-9_-]|\$)"
 }
 
 api_error_msg() { # stdin: body -> error message or empty
@@ -268,6 +288,7 @@ prompt_project_id() { # validated prompt; EOF dies; diagnostics to stderr, value
       echo "ERROR: EOF on stdin while prompting for Project ID (non-interactive run?). Set gcloud project and rerun." >&2
       return 1
     fi
+    v=$(printf %s "$v" | sed -e 's/^[[:space:]`"'\''"]*//' -e 's/[[:space:]`"'\''"]*$//')
     case "$v" in
       ""|PROJECT_ID|YOUR_*|*__*|*"<"*|*">"*|*" "*) echo "Placeholder/invalid value, retry" >&2; continue ;;
     esac
@@ -380,12 +401,20 @@ enforce_iam_member() { # label policy-cmd... -- role member : poll read-back 120
   local n=$#
   local i=0; local cmd=()
   for a in "$@"; do i=$((i+1)); if [ "$i" -le $((n-2)) ]; then cmd+=("$a"); elif [ "$i" = $((n-1)) ]; then role="$a"; else member="$a"; fi; done
-  local start=""; start=$(date +%s); local pol=""; local errf=""; local rc=0; local regranted=0
+  local start=""; start=$(date +%s); local pol=""; local errf=""; local rc=0; local regranted=0; local perm_reads=0
   while :; do
     errf=$(mktemp); rc=0
     pol=$("${cmd[@]}" --format=json 2>"$errf") || rc=$?
     if [ "$rc" != 0 ]; then
       echo " $label read-back failed rc=$rc: $(cat "$errf" | tail -2)" >&2
+      if grep -qiE 'PERMISSION_DENIED|permission denied|does not have permission' "$errf"; then
+        perm_reads=$((perm_reads+1))
+        if [ "$perm_reads" -ge 3 ]; then
+          rm -f "$errf"
+          echo "WARN: $label policy is unreadable for this student account (PERMISSION_DENIED x$perm_reads); treating the grant as warn-and-prove: the deploy/translate steps below are the hard gate." >&2
+          return 0
+        fi
+      fi
     elif printf %s "$pol" | iam_member_present "$role" "$member"; then
       rm -f "$errf"; echo "$label: read-back OK ($role -> $member)"; return 0
     fi
@@ -712,7 +741,9 @@ main() {
   fi
   local start=""; start=$(date +%s)
   while :; do
-    if gcloud iam service-accounts describe "$SA" --format="value(email)" >/dev/null 2>&1; then echo "SA read-back OK"; break; fi
+    local sa_derr=""; sa_derr=$(mktemp)
+    if gcloud iam service-accounts describe "$SA" --format="value(email)" >/dev/null 2>"$sa_derr"; then rm -f "$sa_derr"; echo "SA read-back OK"; break; fi
+    echo " SA describe stderr: $(cat "$sa_derr" | tail -2)" >&2; rm -f "$sa_derr"
     local el=""; el=$(elapsed_since "$start"); echo " SA describe not ready elapsed=${el}s"
     [ "$el" -ge 120 ] && die "SA $SA not describable after 120s (propagation or create failure)"
     sleep 10
@@ -726,10 +757,17 @@ main() {
 
   # Task 1b: discover the REAL instance via REST list (guide example names are NOT trusted), poll provisioning + ACTIVE
   echo "Discovering Apigee instance via REST list GET /organizations/$PROJECT_ID/instances ..."
-  start=$(date +%s)
+  start=$(date +%s); local inst_strikes=0
   while :; do
     api_call GET "/organizations/$PROJECT_ID/instances"
     if [ "$API_CODE" = 401 ] || [ "$API_CODE" = 403 ]; then die "instance list http=$API_CODE (auth/IAM, not provisioning): $(printf %s "$API_BODY" | head -c 400)"; fi
+    if [ "$API_CODE" != 200 ]; then
+      inst_strikes=$((inst_strikes+1))
+      echo " instance list http=$API_CODE (transient strike $inst_strikes/8) body=$(printf %s "$API_BODY" | head -c 200)" >&2
+      [ "$inst_strikes" -ge 8 ] && die "instance list still http=$API_CODE after 8 strikes (not provisioning): $(printf %s "$API_BODY" | head -c 400)"
+      sleep 15; continue
+    fi
+    inst_strikes=0
     local perrf=""; perrf=$(mktemp); local prc=0
     INSTANCE_NAME=$(printf %s "$API_BODY" | pick_instance_name 2>"$perrf") || prc=$?
     if [ "$prc" != 0 ]; then
@@ -762,10 +800,16 @@ main() {
   done
 
   # environment eval: runtime list (both shapes), state ACTIVE poll, attachment poll
-  start=$(date +%s)
+  start=$(date +%s); local env_strikes=0
   while :; do
     api_call GET "/organizations/$PROJECT_ID/environments"
-    api_expect "list environments" 200 || die "environments list failed (above)"
+    if ! api_expect "list environments" 200; then
+      env_strikes=$((env_strikes+1))
+      [ "$env_strikes" -ge 6 ] && die "environments list failed 6 times (above)"
+      echo " environments list transient failure (strike $env_strikes/6); retrying" >&2
+      sleep 15; continue
+    fi
+    env_strikes=0
     local envs=""; local perrf3=""; perrf3=$(mktemp); local prc3=0
     envs=$(printf %s "$API_BODY" | parse_env_names 2>"$perrf3") || prc3=$?
     [ "$prc3" != 0 ] && { echo " env parse rc=$prc3: $(cat "$perrf3")" >&2; rm -f "$perrf3"; die "cannot parse environments list"; }
@@ -776,10 +820,15 @@ main() {
     [ "$el" -ge 600 ] && die "eval environment not in REST list after 600s: [$envs]"
     sleep 15
   done
-  start=$(date +%s)
+  start=$(date +%s); local envget_strikes=0
   while :; do
     api_call GET "/organizations/$PROJECT_ID/environments/$ENV_NAME"
-    api_expect "get environment" 200 || die "environment GET failed (above)"
+    if ! api_expect "get environment" 200; then
+      envget_strikes=$((envget_strikes+1))
+      [ "$envget_strikes" -ge 6 ] && die "environment GET failed 6 times (above)"
+      sleep 15; continue
+    fi
+    envget_strikes=0
     local estate=""; estate=$(printf %s "$API_BODY" | env_state_of) || die "cannot parse environment state: $(printf %s "$API_BODY" | head -c 300)"
     estate=$(normalize_state "$estate")
     el=$(elapsed_since "$start")
@@ -789,14 +838,27 @@ main() {
     [ "$el" -ge 600 ] && die "TIMEOUT environment ACTIVE after 600s (state=$estate)"
     sleep 15
   done
-  start=$(date +%s)
+  WORK=$(mktemp -d) || die "mktemp -d failed"
+  start=$(date +%s); local att_strikes=0; local att_posted=0
   while :; do
     api_call GET "/organizations/$PROJECT_ID/instances/$INSTANCE_NAME/attachments"
-    api_expect "list attachments" 200 || die "attachments list failed (above)"
+    if ! api_expect "list attachments" 200; then
+      att_strikes=$((att_strikes+1))
+      [ "$att_strikes" -ge 6 ] && die "attachments list failed 6 times (above)"
+      sleep 15; continue
+    fi
+    att_strikes=0
     local att=""; att=$(printf %s "$API_BODY" | attachment_envs) || die "cannot parse attachments: $(printf %s "$API_BODY" | head -c 300)"
     el=$(elapsed_since "$start")
     echo " attachments=[$att] elapsed=${el}s"
     if printf %s "$att" | grep -qw "$ENV_NAME"; then break; fi
+    if [ "$el" -ge 120 ] && [ "$att_posted" = 0 ]; then
+      att_posted=1
+      echo " corrective: $ENV_NAME not attached after 120s; POSTing the attachment once..."
+      python3 -c 'import json,sys; json.dump({"environment":"eval"}, open(sys.argv[1],"w"))' "$WORK/attach.json" && python3 -m json.tool "$WORK/attach.json" >/dev/null || die "attachment JSON build failed"
+      api_call POST "/organizations/$PROJECT_ID/instances/$INSTANCE_NAME/attachments" "$WORK/attach.json"
+      api_expect "create attachment (corrective)" 200 201 || echo "WARN: corrective attachment POST failed (above); poll continues to deadline" >&2
+    fi
     [ "$el" -ge 600 ] && die "TIMEOUT env attachment after 600s: [$att]"
     sleep 15
   done
@@ -826,7 +888,7 @@ main() {
   echo "***ORG IS READY TO USE***"
 
   # build + validate bundle (fresh every run; resume is keyed on live content markers below, not on presence alone)
-  WORK=$(mktemp -d) || die "mktemp -d failed"
+  [ -n "$WORK" ] || WORK=$(mktemp -d) || die "mktemp -d failed"
   echo "Bundle workdir: $WORK"
   build_bundle "$WORK"
   validate_bundle "$WORK"
@@ -836,7 +898,7 @@ main() {
   local NEED_POLICIES="AM-BuildTranslateRequest AM-BuildTranslateResponse AM-BuildLanguagesRequest JS-BuildLanguagesResponse VA-VerifyKey Q-EnforceQuota ML-LogTranslation AM-BuildErrorResponse"
   api_call GET "/organizations/$PROJECT_ID/apis/translate-v1"
   if [ "$API_CODE" = 200 ]; then
-    LATEST=$(printf %s "$API_BODY" | python3 -c "import json,sys; d=json.load(sys.stdin); r=d.get('revision',[]); print(r[-1] if r else '')" 2>/dev/null) || LATEST=""
+    LATEST=$(printf %s "$API_BODY" | python3 -c "import json,sys; d=json.load(sys.stdin); r=d.get('revision',[]); r=r if isinstance(r,list) else [r]; print(r[-1] if r else '')" 2>/dev/null) || LATEST=""
   else
     echo " translate-v1 GET http=$API_CODE (fresh import path)"
     LATEST=""
@@ -878,7 +940,7 @@ main() {
     # read-back gate: the imported revision must be readable with its policies before deploy
     api_call GET "/organizations/$PROJECT_ID/apis/translate-v1/revisions/$REV/policies"
     api_expect "read back imported policies" 200 || die "imported revision $REV not readable (above)"
-    local have=""; have=$(printf %s "$API_BODY" | parse_env_names) || have=""
+    local have=""; have=$(printf %s "$API_BODY" | parse_policy_names) || have=""
     local p2=""
     for p2 in $NEED_POLICIES; do
       printf %s "$have" | grep -qw "$p2" || die "imported revision $REV missing policy $p2 (policies=[$have])"
@@ -889,18 +951,32 @@ main() {
     api_call POST "/organizations/$PROJECT_ID/environments/$ENV_NAME/apis/translate-v1/revisions/$REV/deployments?override=true" "$WORK/deploy.json"
     api_expect "deploy revision" 200 201 || die "DEPLOY POST failed (above); not polling a deployment whose create failed"
     echo " deploy POST accepted: $(printf %s "$API_BODY" | head -c 300)"
-    start=$(date +%s)
+    start=$(date +%s); local dep_strikes=0; local dep_reposted=0
     while :; do
       api_call GET "/organizations/$PROJECT_ID/environments/$ENV_NAME/apis/translate-v1/revisions/$REV/deployments"
       if [ "$API_CODE" != 200 ]; then
         echo " deployment GET http=$API_CODE body=$(printf %s "$API_BODY" | head -c 300)" >&2
         [ "$API_CODE" = 404 ] && die "deployment GET 404 after accepted deploy POST (above)"
+        dep_strikes=$((dep_strikes+1))
+        [ "$dep_strikes" -ge 6 ] && die "deployment GET failed 6 times (last http=$API_CODE, body above)"
+        sleep 10; continue
       fi
+      dep_strikes=0
       verdict=$(printf %s "$API_BODY" | deployment_verdict) || verdict="PARSE_FAIL"
       el=$(elapsed_since "$start")
       echo " deployment verdict=$verdict elapsed=${el}s"
       [ "$verdict" = READY ] && break
       [ "$verdict" = ERROR ] && die "deployment entered ERROR: $(printf %s "$API_BODY" | head -c 600)"
+      if [ "$verdict" = PARSE_FAIL ]; then
+        dep_strikes=$((dep_strikes+1))
+        [ "$dep_strikes" -ge 3 ] && die "deployment response unparseable 3 times: $(printf %s "$API_BODY" | head -c 400)"
+      fi
+      if [ "$verdict" = EMPTY ] && [ "$el" -ge 180 ] && [ "$dep_reposted" = 0 ]; then
+        dep_reposted=1
+        echo " corrective: deployment still EMPTY after 180s; re-POSTing deploy once (override=true)..."
+        api_call POST "/organizations/$PROJECT_ID/environments/$ENV_NAME/apis/translate-v1/revisions/$REV/deployments?override=true" "$WORK/deploy.json"
+        api_expect "deploy revision (corrective re-POST)" 200 201 || echo "WARN: corrective deploy re-POST failed (above); poll continues to deadline" >&2
+      fi
       [ "$el" -ge 600 ] && die "TIMEOUT deployment READY after 600s. Last body: $(printf %s "$API_BODY" | head -c 600)"
       sleep 10
     done
@@ -1013,13 +1089,17 @@ print('NOTFOUND '+' '.join(names))
     gcloud compute instances start apigeex-test-vm --zone="$TEST_ZONE" || die "VM start failed (stderr above)"
     vmstatus="STAGING"
   fi
-  start=$(date +%s)
+  start=$(date +%s); local vm_restarted=0
   while [ "$vmstatus" != RUNNING ]; do
     local st=""; local sterr=""; sterr=$(mktemp); st=$(gcloud compute instances describe apigeex-test-vm --zone="$TEST_ZONE" --format="value(status)" 2>"$sterr") || { echo " vm describe stderr: $(cat "$sterr" | tail -2)" >&2; st=""; }; rm -f "$sterr"
     vmstatus=$(normalize_state "$st")
     el=$(elapsed_since "$start")
     echo " vm status=${vmstatus:-EMPTY} elapsed=${el}s"
     [ "$vmstatus" = RUNNING ] && break
+    if [ "$vmstatus" = TERMINATED ] && [ "$vm_restarted" = 0 ]; then
+      vm_restarted=1; echo " corrective: VM TERMINATED mid-poll; starting it once..."
+      gcloud compute instances start apigeex-test-vm --zone="$TEST_ZONE" || die "VM start (corrective) failed (stderr above)"
+    fi
     [ "$el" -ge 300 ] && die "TIMEOUT VM RUNNING after 300s (status=$vmstatus)"
     sleep 15
   done
@@ -1030,13 +1110,22 @@ print('NOTFOUND '+' '.join(names))
   if printf %s "$ssh_help" | flag_present "--tunnel-through-iap"; then SSH_FLAGS="--tunnel-through-iap"; else die "gcloud compute ssh lacks --tunnel-through-iap in this build; cannot reach the test VM via IAP"; fi
   if printf %s "$ssh_help" | flag_present "--force-key-file-overwrite"; then SSH_FLAGS="$SSH_FLAGS --force-key-file-overwrite"; echo "ssh route: IAP + --force-key-file-overwrite (both whole-token verified in help)"
   else echo "ssh route: IAP only (--force-key-file-overwrite absent in this gcloud build; dropped)"; fi
+  if printf %s "$ssh_help" | flag_present "--quiet"; then SSH_FLAGS="$SSH_FLAGS --quiet"; echo "ssh route: + --quiet (suppresses first-connect prompts that would hang the poll)"
+  else echo "ssh route: --quiet not listed in help; first IAP connect may prompt in Cloud Shell - answer it if the poll stalls"; fi
 
   # readiness: real route POST /translate/v1?lang=de with valid Key; lean 300s poll with corrective re-checks
   echo "Polling real route POST /translate/v1?lang=de on https://$HOSTNAME_EVAL with valid Key (300s cap)..."
-  start=$(date +%s); local iam_checked=0; local ssh_fails=0
+  start=$(date +%s); local iam_checked=0; local ssh_fails=0; local code500_strikes=0
   while :; do
     vm_http POST "/translate/v1?lang=de" 1 '{"text":"Hello world!"}'
     local cls=""; cls=$(classify_http "$VM_CODE" "$VM_BODY")
+    if [ "$VM_CODE" = 500 ]; then
+      code500_strikes=$((code500_strikes+1))
+      echo " target 500 strike $code500_strikes/5 (transient target errors retry; persistent 500 is a config fault)" >&2
+      [ "$code500_strikes" -ge 5 ] && die "persistent HTTP 500 from the proxy target (5 strikes): $(printf %s "$VM_BODY" | head -c 400)"
+    else
+      code500_strikes=0
+    fi
     el=$(elapsed_since "$start")
     echo " code=$VM_CODE class=$cls elapsed=${el}s body=$(printf %s "$VM_BODY" | head -c 160)"
     if [ "$VM_CODE" = 000 ]; then

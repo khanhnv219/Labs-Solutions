@@ -1,13 +1,13 @@
 #!/bin/bash
 # GSP330 Implement DevOps Workflows in Google Cloud: Challenge Lab - Part 1 (Tasks 1-3)
-# VERSION: fix3-2026-12-15
+# VERSION: fix4-2026-12-17
 # Aligned with focuses/13287 (Manual Last Updated November 20, 2026): dedicated Gitea
 # git-server VM (no GitHub account), manual Cloud Build triggers created via CLI.
 # fix3 audit patch: JSON verdicts + enforced read-backs, ALREADY_EXISTS resume,
 # stderr-honest polls, placeholder gate, Gitea API read-back, git SHA gates.
 set -uo pipefail
 
-VERSION_MARKER="fix3-2026-12-15"
+VERSION_MARKER="fix4-2026-12-17"
 log()  { echo "[gsp330-1] $*"; }
 warn() { echo "[gsp330-1][WARN] $*" >&2; }
 die()  { echo "[gsp330-1][ERROR] $*" >&2; exit 1; }
@@ -33,11 +33,12 @@ normalize_state() { # trim, uppercase, strip enum prefixes
   printf '%s' "$s"
 }
 
-prompt_required() { # VARNAME "prompt text"  (EOF dies, never falls through)
+prompt_required() { # VARNAME "prompt text"  (EOF dies; paste artefacts normalised, never falls through)
   local var="$1" text="$2" val=""
   if ! read -r -p "$text" val; then
     [ -n "$val" ] || die "Input EOF while waiting for: $text"
   fi
+  val="$(printf '%s' "$val" | sed -e 's/^[[:space:]`"'\''"]*//' -e 's/[[:space:]`"'\''"]*$//')"
   [ -n "$val" ] || die "Empty input for: $text"
   printf -v "$var" '%s' "$val"
 }
@@ -58,7 +59,7 @@ run_create_or_exists() { # label cmd...
   local label="$1"; shift
   run_capture "$@"
   if [ "$RC_CODE" -eq 0 ]; then log "$label: created."; return 0; fi
-  if is_already_exists "$RC_ERR"; then
+  if is_already_exists "$RC_ERR" || is_already_exists "$RC_OUT"; then
     log "$label: already exists (resume). gcloud said: $(printf '%s' "$RC_ERR" | head -n 1)"
     return 0
   fi
@@ -69,11 +70,12 @@ run_create_or_exists() { # label cmd...
 
 # Whole-token flag detection in help text. Plural forms are checked by
 # callers before singular ones (singular is a prefix of plural).
-has_flag() { # --flag cmd...
+has_flag() { # --flag cmd...  (ANSI colour codes stripped before matching: a bold flag is preceded by the letter m of ESC[1m)
   local flag="$1"; shift
   local help
   help="$("$@" --help 2>/dev/null || true)"
   [ -n "$help" ] || return 1
+  help="$(printf '%s' "$help" | sed $'s/\x1b\\[[0-9;]*m//g')"
   grep -qE "(^|[[:space:]])${flag}([[:space:]=]|$)" <<<"$help"
 }
 
@@ -99,7 +101,7 @@ http_code() { # url [curl args...] -> prints exactly one 3-digit code
   local url="$1"; shift
   local code
   code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 "$@" "$url" 2>/dev/null)" || code="000"
-  case "$code" in ''|*[!0-9]*) code="000" ;; esac
+  case "$code" in [0-9][0-9][0-9]) : ;; *) code="000" ;; esac
   printf '%s' "$code"
 }
 
@@ -226,7 +228,7 @@ fetch_json() { # cmd... -> FETCH_JSON FETCH_STATE (0 ok, 1 not-found, 2 error)
   run_capture "$@"
   if [ "$RC_CODE" -eq 0 ]; then FETCH_JSON="$RC_OUT"; FETCH_STATE=0; return 0; fi
   FETCH_JSON=""
-  if is_not_found "$RC_ERR"; then FETCH_STATE=1; return 1; fi
+  if is_not_found "$RC_ERR" || is_not_found "$RC_OUT"; then FETCH_STATE=1; return 1; fi
   FETCH_STATE=2
   warn "Command failed (rc=$RC_CODE): $*"
   printf '%s\n' "$RC_ERR" >&2
@@ -266,10 +268,21 @@ detect_region_zone() {
     rm -f "$tf"
   fi
   [ -n "$REGION" ] || { [ -n "$ZONE" ] && REGION="${ZONE%-*}"; }
-  [ -n "$REGION" ] || prompt_required REGION "Region not auto-detected. Copy the region from your lab panel/task text: "
-  [ -n "$ZONE" ] || prompt_required ZONE "Zone not auto-detected. Copy the zone from your lab panel/task text: "
-  [[ "$REGION" =~ ^[a-z]+-[a-z]+[0-9]+$ ]] || die "Invalid region: '$REGION'"
-  [[ "$ZONE" =~ ^[a-z]+-[a-z]+[0-9]+-[a-z]$ ]] || die "Invalid zone: '$ZONE'"
+  REGION="$(basename_loc "$REGION")"; ZONE="$(basename_loc "$ZONE")"
+  local attempt=0
+  while ! [[ "$REGION" =~ ^[a-z]+-[a-z]+[0-9]+$ ]]; do
+    attempt=$((attempt+1)); [ "$attempt" -le 3 ] || die "Invalid region: '$REGION'"
+    [ "$attempt" -gt 1 ] && warn "Region '$REGION' is not a bare region name (e.g. us-central1); retrying."
+    prompt_required REGION "Region not auto-detected. Copy the region from your lab panel/task text: "
+    REGION="$(basename_loc "$REGION")"
+  done
+  attempt=0
+  while ! [[ "$ZONE" =~ ^[a-z]+-[a-z]+[0-9]+-[a-z]$ ]]; do
+    attempt=$((attempt+1)); [ "$attempt" -le 3 ] || die "Invalid zone: '$ZONE'"
+    [ "$attempt" -gt 1 ] && warn "Zone '$ZONE' is not a bare zone name (e.g. us-central1-a); retrying."
+    prompt_required ZONE "Zone not auto-detected. Copy the zone from your lab panel/task text: "
+    ZONE="$(basename_loc "$ZONE")"
+  done
   export REGION ZONE
   gcloud config set compute/region "$REGION" >/dev/null 2>&1 || warn "Could not set compute/region"
   gcloud config set compute/zone "$ZONE" >/dev/null 2>&1 || warn "Could not set compute/zone"
@@ -376,7 +389,7 @@ ensure_iam_role() { # member role
 
 detect_git_server() {
   log "Runtime-validating pre-provisioned git-server VM"
-  local tf kv start deadline
+  local tf kv start deadline vm_started=0
   tf="$(mktemp)"; start=$SECONDS; deadline=$((SECONDS + 180))
   while :; do
     if fetch_json gcloud compute instances list --filter='name=git-server' --format=json; then
@@ -387,8 +400,16 @@ detect_git_server() {
         GIT_SERVER_IP="$(printf '%s\n' "$kv" | kv_get IP)"
         log "git-server: status=$st zone=$(printf '%s\n' "$kv" | kv_get ZONE) ip=${GIT_SERVER_IP:-none} (elapsed $((SECONDS - start))s)"
         if [ "$st" = "RUNNING" ] && [ -n "$GIT_SERVER_IP" ]; then break; fi
-        if [ "$st" = "TERMINATED" ] || [ "$st" = "STOPPING" ]; then
-          rm -f "$tf"; die "git-server VM is $st. Start it in the Console, then rerun."
+        if [ "$st" = "TERMINATED" ]; then
+          if [ "${vm_started:-0}" = "0" ]; then
+            vm_started=1
+            local gs_zone; gs_zone="$(printf '%s\n' "$kv" | kv_get ZONE)"
+            log "Corrective: git-server TERMINATED; starting it in $gs_zone..."
+            run_capture gcloud compute instances start git-server --zone="$gs_zone"
+            [ "$RC_CODE" -eq 0 ] || { printf '%s\n' "$RC_ERR" >&2; rm -f "$tf"; die "git-server start failed (stderr above). Start it in the Console, then rerun."; }
+          fi
+        elif [ "$st" = "STOPPING" ]; then
+          log "git-server STOPPING; waiting for it to settle..."
         fi
       else
         log "git-server not listed yet (elapsed $((SECONDS - start))s)..."
@@ -400,14 +421,17 @@ detect_git_server() {
   rm -f "$tf"
   export GIT_SERVER_IP
   # Gitea readiness: real API route, lean poll, corrective VM status midway.
-  start=$SECONDS; deadline=$((SECONDS + 180))
+  start=$SECONDS; deadline=$((SECONDS + 180)); local serial_dumped=0
   while :; do
     local code; code="$(http_code "http://${GIT_SERVER_IP}:3000/api/v1/version")"
     if [ "$code" = "200" ]; then log "Gitea API ready (HTTP 200 after $((SECONDS - start))s)"; break; fi
     log "Gitea not ready yet (HTTP $code, elapsed $((SECONDS - start))s)..."
-    if [ $((SECONDS - start)) -ge 90 ]; then
-      log "Corrective check: git-server VM status:"
+    if [ $((SECONDS - start)) -ge 90 ] && [ "${serial_dumped:-0}" = "0" ]; then
+      serial_dumped=1
+      log "Corrective check at 90s: git-server VM status + serial console tail (a failed startup script shows here):"
       gcloud compute instances list --filter='name=git-server' --format='table(name,zone,status)' 2>&1 | head -n 5 || true
+      local gs_zone2; gs_zone2="$(gcloud compute instances list --filter='name=git-server' --format='value(zone)' 2>/dev/null | head -n 1)"; gs_zone2="$(basename_loc "$gs_zone2")"
+      [ -n "$gs_zone2" ] && { gcloud compute instances get-serial-port-output git-server --zone="$gs_zone2" 2>&1 | tail -n 30 || true; }
     fi
     [ $SECONDS -lt $deadline ] || die "Gitea API did not become ready in 180s (last HTTP $code). Open http://${GIT_SERVER_IP}:3000 in a browser, confirm Gitea loads, then rerun."
     sleep 10
@@ -697,7 +721,8 @@ import re, sys
 path, version, region = sys.argv[1], sys.argv[2], sys.argv[3]
 text = open(path).read()
 ph = re.findall(r"<[^>\n]+>", text)
-print("PLACEHOLDERS=%s" % (",".join(sorted(set(ph))) if ph else ""))
+bare = re.findall(r"(?<![A-Za-z0-9_${])PROJECT_ID(?![A-Za-z0-9_}])|\bYOUR_[A-Z_]+\b", text)
+print("PLACEHOLDERS=%s" % (",".join(sorted(set(ph + bare))) if (ph or bare) else ""))
 print("HAS_VERSION=%s" % ("1" if version in text else "0"))
 try:
     import yaml
@@ -744,6 +769,14 @@ total = 0
 for pat, val in subs:
     text, n = re.subn(pat, val, text)
     if n: print("replaced %s x%d" % (pat, n)); total += n
+# Bare PROJECT_ID token (not the $PROJECT_ID / ${PROJECT_ID} Cloud Build built-in)
+text, n = re.subn(r"(?<![A-Za-z0-9_${])PROJECT_ID(?![A-Za-z0-9_}])", proj, text)
+if n: print("replaced bare PROJECT_ID x%d" % n); total += n
+# Stale project literal from a previous lab instance baked into the config
+def _stale(m):
+    return proj if m.group(0) != proj else m.group(0)
+text, n = re.subn(r"qwiklabs-gcp-[0-9]+-[a-f0-9]+", _stale, text)
+if n: print("normalised qwiklabs project literals x%d" % n); total += n
 open(path, "w").write(text)
 print("TOTAL_REPLACED=%d" % total)
 PYEOF
@@ -824,15 +857,22 @@ ensure_sample_code() {
 
 # ---------- git push ----------
 
-remote_sha() { # branch -> prints sha or empty (authenticated ls-remote)
-  local branch="$1"
-  git ls-remote "http://${GITEA_USER}:${GITEA_PASS}@${GIT_SERVER_IP}:3000/${GITEA_USER}/sample-app.git" "refs/heads/$branch" 2>/dev/null \
+gitea_askpass() { # prints path to a 700 askpass file (password never in argv/URL)
+  local ap; ap="$(mktemp)"; printf '#!/bin/sh\necho %s\n' "$GITEA_PASS" >"$ap"; chmod 700 "$ap"; printf '%s' "$ap"
+}
+
+remote_sha() { # branch -> prints sha or empty (authenticated ls-remote via askpass)
+  local branch="$1" ap; ap="$(gitea_askpass)"
+  GIT_ASKPASS="$ap" GIT_TERMINAL_PROMPT=0 git ls-remote "http://${GITEA_USER}@${GIT_SERVER_IP}:3000/${GITEA_USER}/sample-app.git" "refs/heads/$branch" 2>/dev/null \
     | awk -v ref="refs/heads/$branch" '$2 == ref {print $1}' | head -n 1
+  rm -f "$ap"
 }
 
 push_branch() { # branch
   local branch="$1"
-  run_capture env GIT_TERMINAL_PROMPT=0 git push -u "http://${GITEA_USER}:${GITEA_PASS}@${GIT_SERVER_IP}:3000/${GITEA_USER}/sample-app.git" "$branch"
+  local ap; ap="$(gitea_askpass)"
+  run_capture env GIT_ASKPASS="$ap" GIT_TERMINAL_PROMPT=0 git push -u "http://${GITEA_USER}@${GIT_SERVER_IP}:3000/${GITEA_USER}/sample-app.git" "$branch"
+  rm -f "$ap"
   if [ "$RC_CODE" -ne 0 ]; then
     printf '%s\n' "$RC_ERR" >&2
     if grep -qiE 'non-fast-forward|fetch first|rejected' <<<"$RC_ERR"; then
@@ -862,7 +902,8 @@ ensure_git_push() {
   fi
   # master: reuse existing, else rename current, else create (never rename dev away)
   if git show-ref --verify --quiet refs/heads/master; then
-    git checkout master >/dev/null 2>&1 || die "git checkout master failed"
+    run_capture git checkout master
+    [ "$RC_CODE" -eq 0 ] || { printf '%s\n' "$RC_ERR" >&2; die "git checkout master failed (stderr above)"; }
   elif git rev-parse --verify HEAD >/dev/null 2>&1; then
     git branch -m master || die "git branch -m master failed"
   else
@@ -952,7 +993,11 @@ req = urllib.request.Request(
 try:
     resp = urllib.request.urlopen(req).read().decode()
 except urllib.error.HTTPError as e:
-    print("HTTP %s: %s" % (e.code, e.read().decode()[:1000]), file=sys.stderr)
+    body = e.read().decode()
+    print("HTTP %s: %s" % (e.code, body[:1000]), file=sys.stderr)
+    if e.code == 409:
+        print("trigger already exists (409); the verdict gate decides")
+        sys.exit(0)
     sys.exit(3)
 data = json.loads(resp)
 if data.get("error"):
@@ -1034,6 +1079,10 @@ main() {
   ensure_api artifactregistry.googleapis.com
   ensure_service_identity cloudbuild.googleapis.com || true
   ensure_iam_role "${PROJECT_NUMBER}@cloudbuild.gserviceaccount.com" "roles/container.developer" || true
+  # The triggers run AS the compute default SA: grant it the build roles too
+  # (warn-and-prove; builds surface any real permission failure).
+  ensure_iam_role "$TRIGGER_SA_EMAIL" "roles/container.developer" || true
+  ensure_iam_role "$TRIGGER_SA_EMAIL" "roles/artifactregistry.writer" || true
 
   git config --global user.name "Student" || die "git config user.name failed"
   git config --global user.email "student@qwiklabs.net" || die "git config user.email failed"

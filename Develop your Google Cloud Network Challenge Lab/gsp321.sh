@@ -3,7 +3,7 @@
 # Course: Develop Your Google Cloud Network (course_templates/625)
 # Lab page: https://www.skills.google/focuses/10603
 #           (Manual Last Updated November 18, 2026; Lab Last Tested September 08, 2026)
-# Version marker: fix4-2026-12-17
+# Version marker: fix5-2026-12-17
 #
 # Task 1: griffin-dev-vpc + griffin-dev-wp 192.168.16.0/20 + griffin-dev-mgmt 192.168.32.0/20
 # Task 2: griffin-prod-vpc + griffin-prod-wp 192.168.48.0/20 + griffin-prod-mgmt 192.168.64.0/20
@@ -25,7 +25,7 @@
 # with read -p only when detection fails. Project ID is auto-detected and
 # printed. Reruns are resume-safe: finished tasks are verified and skipped.
 
-MARKER="fix4-2026-12-17"
+MARKER="fix5-2026-12-17"
 set -uo pipefail
 echo "=== GSP321 script marker: $MARKER ==="
 echo "ALIGN-ON-LAB-OPEN: SQL tier db-n1-standard-1 + MYSQL_8_0, bastion e2-medium, cluster 2 x e2-standard-4, uptime display name 'Wordpress Uptime' come from the lab text this solution was built against; if your panel differs, stop and align before running."
@@ -85,6 +85,11 @@ SERVICE_NAME="wordpress"
 PVC_NAME="wordpress-volumeclaim"
 APP_LABEL="app=wordpress"
 
+# Per-run temp dir: fixed "$RUN_TMPDIR"/* paths can carry stale state from a
+# previous lab project/run; every scratch file below lives under $RUN_TMPDIR.
+RUN_TMPDIR="$(mktemp -d "${TMPDIR:-/tmp}/gsp321-run.XXXXXX")" || { echo "mktemp failed" >&2; exit 1; }
+trap 'rm -rf "$RUN_TMPDIR"' EXIT
+
 log()  { echo "[gsp321 $MARKER] $*"; }
 warn() { echo "[gsp321 $MARKER] WARNING: $*" >&2; }
 die()  { echo "[gsp321 $MARKER] ERROR: $*" >&2; exit 1; }
@@ -99,7 +104,10 @@ have_subcommand() { # have_subcommand <gcloud words...>
 help_contains() { # help_contains <flag> <gcloud words...>
   local flag="$1"; shift
   # SIGPIPE-safe (sweep 2026-12-16): capture help first; '--help | grep -Eq' under pipefail false-negatives.
+  # ANSI strip: colour codes around a flag name defeat the anchored match
+  # (the byte before the flag is 'm' from ESC[1m, not a boundary).
   local help; help="$(gcloud "$@" --help 2>/dev/null)" || true
+  help="$(printf '%s' "$help" | sed 's/\x1b\[[0-9;]*m//g')"
   grep -Eq "(^|[^a-zA-Z0-9-])${flag}([^a-zA-Z0-9-]|\$)" <<<"$help"
 }
 
@@ -138,6 +146,22 @@ rest_ok() { # rest_ok <label>
   return 1
 }
 
+# normalize_prompt_value <raw>: strip backticks/quotes/whitespace a panel
+# copy-paste carries, so a correct value is never rejected for its wrapping.
+normalize_prompt_value() {
+  local v="$1"
+  v="${v//\`/}"; v="${v//\"/}"; v="${v//\'/}"
+  v="${v#"${v%%[![:space:]]*}"}"; v="${v%"${v##*[![:space:]]}"}"
+  printf '%s' "$v"
+}
+
+# normalize_email <raw>: panel/IAM copy-paste form -> bare lowercase email.
+normalize_email() {
+  local v; v="$(normalize_prompt_value "$1")"
+  v="${v#user:}"; v="${v#User:}"; v="${v#USER:}"
+  printf '%s' "$v" | tr '[:upper:]' '[:lower:]'
+}
+
 # prompt_required <varname> <prompt> <regex> <hint>: current-shell prompt via
 # printf -v; EOF dies immediately instead of spinning on empty reads.
 prompt_required() {
@@ -146,6 +170,8 @@ prompt_required() {
     if ! read -r -p "$prompt" value; then
       die "Input closed (EOF) while waiting for: $hint. Rerun interactively, or pre-set the value in the environment."
     fi
+    local raw="$value"; value="$(normalize_prompt_value "$value")"
+    [[ "$value" == "$raw" ]] || log "Normalised pasted value (stripped wrapping): $value"
     if [[ "$value" =~ $regex ]]; then
       printf -v "$varname" '%s' "$value"
       return 0
@@ -172,6 +198,20 @@ run_create_or_exists() {
   warn "$label failed (rc=$rc):"
   printf '%s\n' "$out" | tail -n 10 | sed 's/^/  /'
   return 1
+}
+
+# resource_exists <cmd...>: 0 = exists, 1 = absent (not-found in the
+# COMBINED stdout+stderr), 2 = other error (real error printed). A bare
+# `describe >/dev/null 2>&1` exit-code check misclassifies permission and
+# argument errors as "absent" and walks into a doomed create.
+resource_exists() {
+  local out rc
+  out="$("$@" 2>&1)"; rc=$?
+  [[ "$rc" == "0" ]] && return 0
+  if printf '%s' "$out" | grep -qi 'not found\|404\|notfound'; then return 1; fi
+  warn "Existence check failed (rc=$rc) for: $*"
+  printf '%s\n' "$out" | tail -n 3 | sed 's/^/  /'
+  return 2
 }
 
 # normalize_state <raw>: trim, uppercase, strip enum prefixes.
@@ -281,7 +321,7 @@ check_api() { # check_api <service>
 # Fetch helpers echo the normalized state, or FETCH_ERROR with the real
 # stderr in $FETCH_ERR_FILE. Swallowed stderr + a bare "UNKNOWN" once made
 # argument errors poll blind for the full timeout.
-FETCH_ERR_FILE="/tmp/gsp321-fetch-err"
+FETCH_ERR_FILE="$RUN_TMPDIR/fetch-err"
 fetch_instance_status() { # fetch_instance_status <name> <zone>
   local out rc
   out="$(gcloud compute instances describe "$1" --zone="$2" --project="$PROJECT_ID" \
@@ -357,7 +397,7 @@ poll_until() {
     if [[ "$a" == "--" ]]; then seen_sep=1; continue; fi
     if [[ "$seen_sep" == "1" ]]; then terminal+=("$a"); else success+=("$a"); fi
   done
-  local start now value fetch_failures=0
+  local start now value fetch_failures=0 notfound_failures=0
   start="$(date +%s)"
   while :; do
     value="$("$probe")"
@@ -378,6 +418,15 @@ poll_until() {
         warn "$label: probe failed with a CLI argument error: $(printf '%s' "$err" | tail -n 2 | tr '\n' ' ')"
         return 1
       fi
+      if printf '%s' "$err" | grep -qi 'not found\|404'; then
+        notfound_failures=$((notfound_failures+1))
+        if [[ "$notfound_failures" -ge 2 ]]; then
+          warn "$label: probe says NOT FOUND twice - the create was rejected or the resource is in another zone/project. Not polling a missing resource: $(printf '%s' "$err" | tail -n 2 | tr '\n' ' ')"
+          return 1
+        fi
+      else
+        notfound_failures=0
+      fi
       fetch_failures=$((fetch_failures+1))
       [[ "$fetch_failures" == "1" ]] && warn "$label: probe error (will retry): $(printf '%s' "$err" | tail -n 2 | tr '\n' ' ')"
       if [[ "$fetch_failures" -ge 6 ]]; then
@@ -385,7 +434,7 @@ poll_until() {
         return 1
       fi
     else
-      fetch_failures=0
+      fetch_failures=0; notfound_failures=0
     fi
     if [[ $((now-start)) -ge "$timeout" ]]; then
       warn "Timeout waiting for $label to reach: ${success[*]}"
@@ -396,7 +445,7 @@ poll_until() {
 }
 
 poll_bastion_ssh() {
-  local start now
+  local start now corrected=0
   start="$(date +%s)"
   while :; do
     if ssh_probe_bastion; then
@@ -405,6 +454,14 @@ poll_bastion_ssh() {
     fi
     now="$(date +%s)"
     warn "SSH to bastion not yet working (elapsed $((now-start))s / ${RUNNING_TIMEOUT}s). Last output: $(printf '%s' "$LAST_SSH_OUTPUT" | tail -n 3)"
+    if [[ $((now-start)) -ge 120 && "$corrected" == "0" ]]; then
+      corrected=1
+      warn "Mid-poll corrective: re-verifying the ssh tag and firewall rules SSH depends on..."
+      ensure_bastion_tag || warn "Corrective tag re-verify failed; polling continues."
+      ensure_fw_ssh "$FW_SSH_DEV" "$DEV_VPC" || warn "Corrective $FW_SSH_DEV re-verify failed; polling continues."
+      ensure_fw_ssh "$FW_SSH_PROD" "$PROD_VPC" || warn "Corrective $FW_SSH_PROD re-verify failed; polling continues."
+      now="$(date +%s)"
+    fi
     if [[ $((now-start)) -ge "$RUNNING_TIMEOUT" ]]; then
       warn "Diagnostics:"
       gcloud compute instances describe "$BASTION_NAME" --zone="$ZONE" --project="$PROJECT_ID" \
@@ -418,7 +475,7 @@ poll_bastion_ssh() {
 }
 
 poll_wordpress_http() { # poll_wordpress_http <ip>
-  local ip="$1" start now auth_strikes=0 wrong_strikes=0
+  local ip="$1" start now auth_strikes=0 wrong_strikes=0 nf_strikes=0
   start="$(date +%s)"
   while :; do
     http_probe "$ip"
@@ -442,8 +499,11 @@ poll_wordpress_http() { # poll_wordpress_http <ip>
       401|403) auth_strikes=$((auth_strikes+1)) ;;
       *) auth_strikes=0 ;;
     esac
-    if [[ "$auth_strikes" -ge 3 || "$wrong_strikes" -ge 6 ]]; then
-      warn "Stopping early: auth strikes=$auth_strikes, 200-without-WordPress strikes=$wrong_strikes. The service is answering but not serving WordPress. Diagnostics:"
+    # Persistent 404: a server answered but WordPress is not serving / -
+    # wrong route/docroot/entrypoint; polling cannot heal it.
+    if [[ "$LAST_HTTP_CODE" == "404" ]]; then nf_strikes=$((nf_strikes+1)); else nf_strikes=0; fi
+    if [[ "$auth_strikes" -ge 3 || "$wrong_strikes" -ge 6 || "$nf_strikes" -ge 6 ]]; then
+      warn "Stopping early: auth strikes=$auth_strikes, 200-without-WordPress strikes=$wrong_strikes, 404 strikes=$nf_strikes. The service is answering but not serving WordPress. Diagnostics:"
       warn "  last HTTP code: $LAST_HTTP_CODE; final URL: $LAST_HTTP_EFFECTIVE; body snippet: $(printf '%s' "$LAST_HTTP_BODY" | head -c 200)"
       kubectl get pods -o wide 2>/dev/null | sed 's/^/  /' || true
       kubectl logs -l "$APP_LABEL" -c wordpress --tail=20 2>/dev/null | sed 's/^/  wordpress log: /' || true
@@ -471,14 +531,15 @@ network_subnet_mode() { # network_subnet_mode <name> -> CUSTOM|AUTO|ABSENT|PARSE
   # the real field first, then a JSON describe parsed case-insensitively.
   # An empty parse is a parser failure, never a mode mismatch.
   local out rc
-  out="$(gcloud compute networks describe "$1" --project="$PROJECT_ID" --format='value(x_gcloud_subnet_mode)' 2>/tmp/gsp321-net.err)"; rc=$?
+  out="$(gcloud compute networks describe "$1" --project="$PROJECT_ID" --format='value(x_gcloud_subnet_mode)' 2>"$RUN_TMPDIR"/net.err)"; rc=$?
   if [[ "$rc" != "0" ]]; then
-    if grep -qi 'not found\|404' /tmp/gsp321-net.err 2>/dev/null; then echo "ABSENT"; else echo "PARSE_ERROR"; fi
+    # Combined-stream check: not-found can land on stdout, warnings on stderr.
+    if printf '%s %s' "$out" "$(cat "$RUN_TMPDIR"/net.err 2>/dev/null)" | grep -qi 'not found\|404'; then echo "ABSENT"; else echo "PARSE_ERROR"; fi
     return 0
   fi
   out="$(normalize_state "$out")"
   if [[ -z "$out" ]]; then
-    out="$(gcloud compute networks describe "$1" --project="$PROJECT_ID" --format=json 2>/tmp/gsp321-net.err | python3 -c '
+    out="$(gcloud compute networks describe "$1" --project="$PROJECT_ID" --format=json 2>"$RUN_TMPDIR"/net.err | python3 -c '
 import json,sys
 def find(o):
     if isinstance(o,dict):
@@ -525,7 +586,12 @@ ensure_network() { # ensure_network <name>
         || die "Failed to create network $name."
       ;;
     *)
-      die "Could not read network $name (mode=$mode). Describe error: $(tail -n 2 /tmp/gsp321-net.err 2>/dev/null | tr '\n' ' ')"
+      # Parser failure is not a mode mismatch: warn and try the create
+      # (ALREADY_EXISTS proves existence); the read-back + subnet gates
+      # below prove the shape. Dying here strands a healthy network.
+      warn "Network $name subnet mode unreadable (mode=$mode) - treating as parser failure, not a mismatch. Describe error: $(tail -n 2 "$RUN_TMPDIR"/net.err 2>/dev/null | tr '\n' ' ')"
+      run_create_or_exists "create network $name" gcloud compute networks create "$name" --project="$PROJECT_ID" --subnet-mode=custom \
+        || die "Failed to create network $name."
       ;;
   esac
   mode="$(network_subnet_mode "$name")"
@@ -545,11 +611,38 @@ ensure_network() { # ensure_network <name>
   esac
 }
 
+# subnet_field <name> <field>: value() first, JSON parse fallback; an empty
+# value() result is a parser failure until JSON agrees.
+subnet_field() {
+  local v
+  v="$(gcloud compute networks subnets describe "$1" --region="$REGION" --project="$PROJECT_ID" --format="value($2)" 2>/dev/null || true)"
+  if [[ -z "$v" ]]; then
+    v="$(gcloud compute networks subnets describe "$1" --region="$REGION" --project="$PROJECT_ID" --format=json 2>/dev/null \
+      | FIELD="$2" python3 -c '
+import json, os, sys
+try:
+    s = json.load(sys.stdin)
+except Exception:
+    print(""); sys.exit(0)
+f = os.environ["FIELD"]
+if f == "ipCidrRange":
+    print(s.get("ipCidrRange") or "")
+elif f == "network.basename()":
+    print((s.get("network") or "").rstrip("/").split("/")[-1])
+else:
+    print("")
+' 2>/dev/null || true)"
+  fi
+  printf '%s' "$v"
+}
+
 ensure_subnet() { # ensure_subnet <name> <network> <cidr>
-  local name="$1" network="$2" cidr="$3" existing_cidr existing_net
-  if gcloud compute networks subnets describe "$name" --region="$REGION" --project="$PROJECT_ID" >/dev/null 2>&1; then
-    existing_cidr="$(gcloud compute networks subnets describe "$name" --region="$REGION" --project="$PROJECT_ID" --format='value(ipCidrRange)' 2>/dev/null || true)"
-    existing_net="$(gcloud compute networks subnets describe "$name" --region="$REGION" --project="$PROJECT_ID" --format='value(network.basename())' 2>/dev/null || true)"
+  local name="$1" network="$2" cidr="$3" existing_cidr existing_net exists_rc
+  resource_exists gcloud compute networks subnets describe "$name" --region="$REGION" --project="$PROJECT_ID"; exists_rc=$?
+  [[ "$exists_rc" == "2" ]] && die "Could not determine whether subnet $name exists (see error above) - not walking into a blind create."
+  if [[ "$exists_rc" == "0" ]]; then
+    existing_cidr="$(subnet_field "$name" ipCidrRange)"
+    existing_net="$(subnet_field "$name" 'network.basename()')"
     if [[ "$existing_cidr" == "$cidr" && "$existing_net" == "$network" ]]; then
       log "Subnet $name already exists with the correct CIDR/network - skipping."
     else
@@ -562,8 +655,9 @@ ensure_subnet() { # ensure_subnet <name> <network> <cidr>
       || die "Failed to create subnet $name."
   fi
   local rb_cidr rb_net
-  rb_cidr="$(gcloud compute networks subnets describe "$name" --region="$REGION" --project="$PROJECT_ID" --format='value(ipCidrRange)' 2>/dev/null || true)"
-  rb_net="$(gcloud compute networks subnets describe "$name" --region="$REGION" --project="$PROJECT_ID" --format='value(network.basename())' 2>/dev/null || true)"
+  rb_cidr="$(subnet_field "$name" ipCidrRange)"
+  rb_net="$(subnet_field "$name" 'network.basename()')"
+  [[ -n "$rb_cidr" && -n "$rb_net" ]] || die "Read-back: subnet $name fields unreadable (CIDR='$rb_cidr' network='$rb_net') - parser failure on both value() and JSON reads; refusing to guess."
   if [[ "$rb_cidr" != "$cidr" || "$rb_net" != "$network" ]]; then
     die "Read-back: subnet $name is $rb_cidr on $rb_net; lab needs $cidr on $network. The checker would fail - fix the subnet and rerun."
   fi
@@ -592,9 +686,9 @@ task2_prod_vpc() {
 # mismatches recreate.
 fw_ssh_verdict() {
   local name="$1" network="$2" json rc
-  json="$(gcloud compute firewall-rules describe "$name" --project="$PROJECT_ID" --format=json 2>/tmp/gsp321-fw.err)"; rc=$?
+  json="$(gcloud compute firewall-rules describe "$name" --project="$PROJECT_ID" --format=json 2>"$RUN_TMPDIR"/fw.err)"; rc=$?
   if [[ "$rc" != "0" ]]; then
-    if grep -qi 'not found\|404' /tmp/gsp321-fw.err 2>/dev/null; then echo "ABSENT"; else echo "PARSE_ERROR"; fi
+    if printf '%s %s' "$json" "$(cat "$RUN_TMPDIR"/fw.err 2>/dev/null)" | grep -qi 'not found\|404'; then echo "ABSENT"; else echo "PARSE_ERROR"; fi
     return 0
   fi
   printf '%s' "$json" | NETWORK="$network" TAG="$BASTION_TAG" python3 -c '
@@ -650,7 +744,7 @@ ensure_fw_ssh() { # ensure_fw_ssh <name> <network>
       fw_ssh_create "$name" "$network" || die "Failed to recreate firewall rule $name."
       ;;
     *)
-      die "Could not read firewall rule $name (verdict=$verdict). Describe error: $(tail -n 2 /tmp/gsp321-fw.err 2>/dev/null | tr '\n' ' ')"
+      die "Could not read firewall rule $name (verdict=$verdict). Describe error: $(tail -n 2 "$RUN_TMPDIR"/fw.err 2>/dev/null | tr '\n' ' ')"
       ;;
   esac
   verdict="$(fw_ssh_verdict "$name" "$network")"
@@ -658,23 +752,96 @@ ensure_fw_ssh() { # ensure_fw_ssh <name> <network>
   log "Read-back verified: $name allows tcp:22 from 0.0.0.0/0 to tag $BASTION_TAG on $network (enabled)."
 }
 
+# list_contains <comma-list> <token>: capture-first exact-token match
+# in-shell; tr|sed|grep -qx pipelines under pipefail false-negative when
+# grep exits early and the producer dies on SIGPIPE.
+list_contains() {
+  local -a arr=(); local t
+  IFS=',' read -ra arr <<< "$1"
+  for t in "${arr[@]}"; do
+    t="${t#"${t%%[![:space:]]*}"}"; t="${t%"${t##*[![:space:]]}"}"
+    [[ "$t" == "$2" ]] && return 0
+  done
+  return 1
+}
+
+# bastion_subnets: value() list first, JSON NIC scan fallback.
+bastion_subnets() {
+  local v
+  v="$(gcloud compute instances describe "$BASTION_NAME" --zone="$ZONE" --project="$PROJECT_ID" \
+    --format='value(networkInterfaces[].subnetwork.basename().list())' 2>/dev/null || true)"
+  if [[ -z "$v" ]]; then
+    v="$(gcloud compute instances describe "$BASTION_NAME" --zone="$ZONE" --project="$PROJECT_ID" --format=json 2>/dev/null \
+      | python3 -c '
+import json, sys
+try:
+    inst = json.load(sys.stdin)
+except Exception:
+    print(""); sys.exit(0)
+print(",".join((nic.get("subnetwork") or "").rstrip("/").split("/")[-1] for nic in inst.get("networkInterfaces") or []))
+' 2>/dev/null || true)"
+  fi
+  printf '%s' "$v"
+}
+
+# bastion_machine_type: value() first, JSON fallback; empty = parser failure.
+bastion_machine_type() {
+  local v
+  v="$(gcloud compute instances describe "$BASTION_NAME" --zone="$ZONE" --project="$PROJECT_ID" \
+    --format='value(machineType.basename())' 2>/dev/null || true)"
+  if [[ -z "$v" ]]; then
+    v="$(gcloud compute instances describe "$BASTION_NAME" --zone="$ZONE" --project="$PROJECT_ID" --format=json 2>/dev/null \
+      | python3 -c '
+import json, sys
+try:
+    inst = json.load(sys.stdin)
+except Exception:
+    print(""); sys.exit(0)
+print((inst.get("machineType") or "").rstrip("/").split("/")[-1])
+' 2>/dev/null || true)"
+  fi
+  printf '%s' "$v"
+}
+
+# ensure_bastion_tag: add the ssh tag if missing, then HARD read-back.
+ensure_bastion_tag() {
+  local tags
+  tags="$(gcloud compute instances describe "$BASTION_NAME" --zone="$ZONE" --project="$PROJECT_ID" \
+    --format='value(tags.items.list())' 2>/dev/null || true)"
+  if list_contains "$tags" "$BASTION_TAG"; then
+    log "Bastion already carries tag $BASTION_TAG."
+  else
+    log "Adding tag $BASTION_TAG to bastion..."
+    gcloud compute instances add-tags "$BASTION_NAME" --zone="$ZONE" --project="$PROJECT_ID" --tags="$BASTION_TAG" \
+      || { warn "Failed to add tag $BASTION_TAG to bastion."; return 1; }
+  fi
+  tags="$(gcloud compute instances describe "$BASTION_NAME" --zone="$ZONE" --project="$PROJECT_ID" \
+    --format='value(tags.items.list())' 2>/dev/null || true)"
+  list_contains "$tags" "$BASTION_TAG" || { warn "Read-back: bastion still does not carry tag $BASTION_TAG (tags: $tags)."; return 1; }
+  log "Read-back verified: bastion carries tag $BASTION_TAG."
+}
+
 task3_bastion() {
   log "=== Task 3: create bastion host (two NICs) ==="
-  if gcloud compute instances describe "$BASTION_NAME" --zone="$ZONE" --project="$PROJECT_ID" >/dev/null 2>&1; then
+  local bastion_rc
+  resource_exists gcloud compute instances describe "$BASTION_NAME" --zone="$ZONE" --project="$PROJECT_ID"; bastion_rc=$?
+  [[ "$bastion_rc" == "2" ]] && die "Could not determine whether bastion exists (see error above)."
+  if [[ "$bastion_rc" == "0" ]]; then
     local subnets mt
-    subnets="$(gcloud compute instances describe "$BASTION_NAME" --zone="$ZONE" --project="$PROJECT_ID" \
-      --format='value(networkInterfaces[].subnetwork.basename().list())' 2>/dev/null || true)"
+    subnets="$(bastion_subnets)"
     log "Bastion already exists; its subnets: $subnets"
+    [[ -n "$subnets" ]] || die "Bastion exists but its subnets are unreadable (value() and JSON parses both empty) - parser failure, refusing to guess its NICs."
     # Exact-token match: a substring grep also matches griffin-dev-mgmt-2.
-    if printf '%s' "$subnets" | tr ',' '\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | grep -qx "$DEV_MGMT_SUBNET" \
-       && printf '%s' "$subnets" | tr ',' '\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | grep -qx "$PROD_MGMT_SUBNET"; then
+    if list_contains "$subnets" "$DEV_MGMT_SUBNET" && list_contains "$subnets" "$PROD_MGMT_SUBNET"; then
       log "Bastion already has both required NICs - skipping create."
     else
       die "Bastion exists but is not connected to both $DEV_MGMT_SUBNET and $PROD_MGMT_SUBNET (found: $subnets). NICs cannot be added to a running design here - delete the bastion in the Console and rerun."
     fi
-    mt="$(gcloud compute instances describe "$BASTION_NAME" --zone="$ZONE" --project="$PROJECT_ID" \
-      --format='value(machineType.basename())' 2>/dev/null || true)"
-    if [[ "$mt" != "$BASTION_MACHINE_TYPE" ]]; then
+    mt="$(bastion_machine_type)"
+    if [[ -z "$mt" ]]; then
+      # Never stop a healthy instance on a parser failure.
+      warn "Bastion machine type unreadable (value() and JSON parses both empty) - skipping the machine-type correction instead of stopping the instance on a parser failure."
+    elif [[ "$mt" != "$BASTION_MACHINE_TYPE" ]]; then
       warn "Bastion machine type is $mt; lab needs $BASTION_MACHINE_TYPE. Correcting (stop -> set-machine-type -> start)..."
       gcloud compute instances stop "$BASTION_NAME" --zone="$ZONE" --project="$PROJECT_ID" --quiet \
         || die "Could not stop bastion to change its machine type."
@@ -695,16 +862,7 @@ task3_bastion() {
       || die "Failed to create bastion."
   fi
   # The bastion must carry the ssh tag or fw-ssh-* never applies to it.
-  local bastion_tags
-  bastion_tags="$(gcloud compute instances describe "$BASTION_NAME" --zone="$ZONE" --project="$PROJECT_ID" \
-    --format='value(tags.items.list())' 2>/dev/null || true)"
-  if printf '%s' "$bastion_tags" | tr ',' '\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | grep -qx "$BASTION_TAG"; then
-    log "Bastion already carries tag $BASTION_TAG."
-  else
-    log "Adding tag $BASTION_TAG to bastion..."
-    gcloud compute instances add-tags "$BASTION_NAME" --zone="$ZONE" --project="$PROJECT_ID" --tags="$BASTION_TAG" \
-      || die "Failed to add tag $BASTION_TAG to bastion."
-  fi
+  ensure_bastion_tag || die "Bastion tag $BASTION_TAG could not be verified. Add it in Compute Engine > bastion > Edit > Network tags, then rerun."
   ensure_fw_ssh "$FW_SSH_DEV" "$DEV_VPC"
   ensure_fw_ssh "$FW_SSH_PROD" "$PROD_VPC"
   poll_until "bastion status" "$RUNNING_TIMEOUT" fetch_instance_status_bastion RUNNING -- TERMINATED STOPPED SUSPENDED \
@@ -716,21 +874,41 @@ task3_bastion() {
 
 fetch_instance_status_bastion() { fetch_instance_status "$BASTION_NAME" "$ZONE"; }
 
+# sql_connection_name: value() first, JSON fallback.
+sql_connection_name() {
+  local v
+  v="$(gcloud sql instances describe "$SQL_INSTANCE" --project="$PROJECT_ID" --format='value(connectionName)' 2>/dev/null || true)"
+  if [[ -z "$v" ]]; then
+    v="$(gcloud sql instances describe "$SQL_INSTANCE" --project="$PROJECT_ID" --format=json 2>/dev/null \
+      | python3 -c '
+import json, sys
+try:
+    print(json.load(sys.stdin).get("connectionName") or "")
+except Exception:
+    print("")
+' 2>/dev/null || true)"
+  fi
+  printf '%s' "$v"
+}
+
 # ---------- Task 4: Cloud SQL ----------
 task4_sql() {
   log "=== Task 4: create and configure Cloud SQL instance ==="
-  if gcloud sql instances describe "$SQL_INSTANCE" --project="$PROJECT_ID" >/dev/null 2>&1; then
+  local sql_rc
+  resource_exists gcloud sql instances describe "$SQL_INSTANCE" --project="$PROJECT_ID"; sql_rc=$?
+  [[ "$sql_rc" == "2" ]] && die "Could not determine whether Cloud SQL instance $SQL_INSTANCE exists (see error above)."
+  if [[ "$sql_rc" == "0" ]]; then
     log "Cloud SQL instance $SQL_INSTANCE already exists - skipping create."
   else
     log "Creating MySQL Cloud SQL instance $SQL_INSTANCE in $REGION..."
     if ! gcloud sql instances create "$SQL_INSTANCE" --project="$PROJECT_ID" \
         --database-version=MYSQL_8_0 --region="$REGION" --tier=db-n1-standard-1 \
-        --root-password="$SQL_PASSWORD" 2>/tmp/gsp321-sql-create.log; then
-      if grep -qi 'already exists\|ALREADY_EXISTS' /tmp/gsp321-sql-create.log; then
+        --root-password="$SQL_PASSWORD" 2>"$RUN_TMPDIR"/sql-create.log; then
+      if grep -qi 'already exists\|ALREADY_EXISTS' "$RUN_TMPDIR"/sql-create.log; then
         log "SQL create reported already-exists (race with the describe check) - continuing to the state poll."
       else
-        warn "Create with MYSQL_8_0 failed (see /tmp/gsp321-sql-create.log) - retrying with the default MySQL version..."
-        tail -n 5 /tmp/gsp321-sql-create.log | sed 's/^/  /' || true
+        warn "Create with MYSQL_8_0 failed (see "$RUN_TMPDIR"/sql-create.log) - retrying with the default MySQL version..."
+        tail -n 5 "$RUN_TMPDIR"/sql-create.log | sed 's/^/  /' || true
         gcloud sql instances create "$SQL_INSTANCE" --project="$PROJECT_ID" \
           --region="$REGION" --tier=db-n1-standard-1 --root-password="$SQL_PASSWORD" \
           || die "Failed to create Cloud SQL instance $SQL_INSTANCE."
@@ -743,12 +921,15 @@ task4_sql() {
     gcloud sql operations list --instance="$SQL_INSTANCE" --project="$PROJECT_ID" --limit=5 2>/dev/null | sed 's/^/  /' || true
     die "Cloud SQL instance did not reach RUNNABLE. See diagnostics above; rerun (resume-safe)."
   }
-  CONNECTION_NAME="$(gcloud sql instances describe "$SQL_INSTANCE" --project="$PROJECT_ID" --format='value(connectionName)' 2>/dev/null || true)"
+  CONNECTION_NAME="$(sql_connection_name)"
   [[ "$CONNECTION_NAME" =~ ^[a-z][a-z0-9-]*:[a-z0-9-]+:$SQL_INSTANCE$ ]] \
     || die "Could not read a valid connection name for $SQL_INSTANCE (got '$CONNECTION_NAME'). Task 7 needs it - check the instance in Cloud SQL and rerun."
   log "Cloud SQL connection name: $CONNECTION_NAME"
 
-  if gcloud sql databases describe "$SQL_DATABASE" --instance="$SQL_INSTANCE" --project="$PROJECT_ID" >/dev/null 2>&1; then
+  local db_rc
+  resource_exists gcloud sql databases describe "$SQL_DATABASE" --instance="$SQL_INSTANCE" --project="$PROJECT_ID"; db_rc=$?
+  [[ "$db_rc" == "2" ]] && die "Could not determine whether database $SQL_DATABASE exists (see error above)."
+  if [[ "$db_rc" == "0" ]]; then
     log "Database $SQL_DATABASE already exists - skipping create."
   else
     log "Creating database $SQL_DATABASE (equivalent of: CREATE DATABASE $SQL_DATABASE;)..."
@@ -760,8 +941,8 @@ task4_sql() {
   # existing only as wp_user@<specific-host> still needs wp_user@% for the
   # proxy connection WordPress uses.
   local users_json user_host
-  users_json="$(gcloud sql users list --instance="$SQL_INSTANCE" --project="$PROJECT_ID" --format=json 2>/tmp/gsp321-users.err)" \
-    || die "Could not list SQL users: $(tail -n 2 /tmp/gsp321-users.err 2>/dev/null | tr '\n' ' ')"
+  users_json="$(gcloud sql users list --instance="$SQL_INSTANCE" --project="$PROJECT_ID" --format=json 2>"$RUN_TMPDIR"/users.err)" \
+    || die "Could not list SQL users: $(tail -n 2 "$RUN_TMPDIR"/users.err 2>/dev/null | tr '\n' ' ')"
   user_host="$(printf '%s' "$users_json" | SQL_USER="$SQL_USER" python3 -c '
 import json, os, sys
 try:
@@ -788,6 +969,24 @@ print("%" if "%" in hosts else (hosts[0] if hosts else ""))
   log "Read-back - databases and users on $SQL_INSTANCE:"
   gcloud sql databases list --instance="$SQL_INSTANCE" --project="$PROJECT_ID" --format='value(name)' 2>/dev/null | sed 's/^/  database: /' || true
   gcloud sql users list --instance="$SQL_INSTANCE" --project="$PROJECT_ID" --format='value(name,host)' 2>/dev/null | sed 's/^/  user: /' || true
+  # Hard gates: exit code 0 from a create is not proof the checker-visible
+  # database/user exist.
+  local db_names user_rows
+  db_names="$(gcloud sql databases list --instance="$SQL_INSTANCE" --project="$PROJECT_ID" --format='value(name)' 2>/dev/null || true)"
+  printf '%s\n' "$db_names" | grep -qx "$SQL_DATABASE" \
+    || die "Read-back: database $SQL_DATABASE is not on $SQL_INSTANCE (found: $(printf '%s' "$db_names" | tr '\n' ' ')). The Task 4 checker would fail - create it in Cloud SQL and rerun."
+  user_rows="$(gcloud sql users list --instance="$SQL_INSTANCE" --project="$PROJECT_ID" --format=json 2>/dev/null \
+    | SQL_USER="$SQL_USER" python3 -c '
+import json, os, sys
+try:
+    users = json.load(sys.stdin)
+except Exception:
+    print("PARSE_ERROR"); sys.exit(0)
+print("FOUND" if any(x.get("name") == os.environ["SQL_USER"] and x.get("host") == "%" for x in users) else "MISSING")
+' 2>/dev/null || echo "PARSE_ERROR")"
+  [[ "$user_rows" == "FOUND" ]] \
+    || die "Read-back: SQL user $SQL_USER@% is not on $SQL_INSTANCE (verdict=$user_rows). The Task 4 checker would fail - create it in Cloud SQL > Users and rerun."
+  log "Read-back verified: database $SQL_DATABASE and user $SQL_USER@% exist on $SQL_INSTANCE."
 }
 
 # ---------- Task 5: GKE cluster ----------
@@ -795,9 +994,9 @@ print("%" if "%" in hosts else (hosts[0] if hosts else ""))
 # Checker attributes: network, subnetwork, node machine type, node count.
 cluster_verdict() {
   local json rc
-  json="$(gcloud container clusters describe "$CLUSTER_NAME" --location="$ZONE" --project="$PROJECT_ID" --format=json 2>/tmp/gsp321-cluster.err)"; rc=$?
+  json="$(gcloud container clusters describe "$CLUSTER_NAME" --location="$ZONE" --project="$PROJECT_ID" --format=json 2>"$RUN_TMPDIR"/cluster.err)"; rc=$?
   if [[ "$rc" != "0" ]]; then
-    if grep -qi 'not found\|404' /tmp/gsp321-cluster.err 2>/dev/null; then echo "ABSENT"; else echo "PARSE_ERROR"; fi
+    if printf '%s %s' "$json" "$(cat "$RUN_TMPDIR"/cluster.err 2>/dev/null)" | grep -qi 'not found\|404'; then echo "ABSENT"; else echo "PARSE_ERROR"; fi
     return 0
   fi
   printf '%s' "$json" | DEV_VPC="$DEV_VPC" DEV_WP_SUBNET="$DEV_WP_SUBNET" MT="$CLUSTER_MACHINE_TYPE" NODES="$CLUSTER_NODES" python3 -c '
@@ -845,7 +1044,7 @@ task5_cluster() {
       die "Cluster $CLUSTER_NAME exists but differs from the lab shape (${verdict#MISMATCH:}). Network/subnet/machine type cannot be changed in place - delete the cluster in Kubernetes Engine and rerun."
       ;;
     *)
-      die "Could not read cluster $CLUSTER_NAME (verdict=$verdict). Describe error: $(tail -n 2 /tmp/gsp321-cluster.err 2>/dev/null | tr '\n' ' ')"
+      die "Could not read cluster $CLUSTER_NAME (verdict=$verdict). Describe error: $(tail -n 2 "$RUN_TMPDIR"/cluster.err 2>/dev/null | tr '\n' ' ')"
       ;;
   esac
   poll_until "cluster $CLUSTER_NAME status" "$CLUSTER_TIMEOUT" fetch_cluster_status RUNNING -- ERROR STOPPING || {
@@ -932,12 +1131,34 @@ derive_k8s_names() {
   log "Derived from supplied YAML: deployment=$DEPLOYMENT_NAME service=$SERVICE_NAME pvc=$PVC_NAME selector=$APP_LABEL"
 }
 
+# workdir_needs_refresh <dir> <project>: 0 when the dir holds state from a
+# different lab project (or unmarked pre-guard state with files present).
+workdir_needs_refresh() {
+  local marker="$1/.gsp321-project"
+  if [[ -f "$marker" ]]; then
+    [[ "$(cat "$marker" 2>/dev/null)" != "$2" ]]
+    return $?
+  fi
+  # No marker: files present means pre-guard state of unknown project.
+  [[ -f "$1/wp-env.yaml" || -f "$1/wp-deployment.yaml" || -f "$1/wp-service.yaml" ]]
+}
+
+# wp_env_secret_name <file>: first Secret metadata.name in the YAML.
+wp_env_secret_name() {
+  awk '/^kind: Secret/{k=1} k&&/^  name:/{print $2; exit}' "$1" 2>/dev/null
+}
+
 # ---------- Task 6: prepare the cluster ----------
 task6_prepare() {
   log "=== Task 6: prepare the Kubernetes cluster ==="
   WORKDIR="$HOME/gsp321-wp-k8s"
   mkdir -p "$WORKDIR"
   log "Working directory: $WORKDIR"
+  if workdir_needs_refresh "$WORKDIR" "$PROJECT_ID"; then
+    warn "Working directory holds files from a different lab project (or unmarked state) - re-downloading fresh copies for $PROJECT_ID."
+    rm -f "$WORKDIR/wp-env.yaml" "$WORKDIR/wp-deployment.yaml" "$WORKDIR/wp-service.yaml" "$WORKDIR/key.json" "$WORKDIR/.secret.yaml"
+  fi
+  printf '%s' "$PROJECT_ID" > "$WORKDIR/.gsp321-project"
   if [[ -f "$WORKDIR/wp-env.yaml" && -f "$WORKDIR/wp-deployment.yaml" && -f "$WORKDIR/wp-service.yaml" ]]; then
     log "WordPress files already downloaded - skipping copy."
   else
@@ -974,6 +1195,15 @@ task6_prepare() {
   derive_k8s_names
   log "Applying wp-env.yaml (secrets + volume)..."
   kubectl apply -f "$WORKDIR/wp-env.yaml" || die "kubectl apply wp-env.yaml failed."
+  local env_secret
+  env_secret="$(wp_env_secret_name "$WORKDIR/wp-env.yaml")"
+  if [[ -n "$env_secret" ]]; then
+    kubectl get secret "$env_secret" >/dev/null 2>&1 \
+      || die "Read-back: secret $env_secret from wp-env.yaml is not in the cluster after apply. The WordPress pod would not start - inspect wp-env.yaml and rerun."
+    log "Read-back verified: secret $env_secret exists."
+  else
+    warn "No Secret kind found in wp-env.yaml - skipping the secret read-back gate."
+  fi
   log "Read-back - secrets and PVC:"
   kubectl get secrets 2>/dev/null | sed 's/^/  /' || true
   kubectl get pvc 2>/dev/null | sed 's/^/  /' || true
@@ -988,18 +1218,19 @@ task6_prepare() {
   if kubectl get secret cloudsql-instance-credentials >/dev/null 2>&1; then
     log "Secret cloudsql-instance-credentials already exists - skipping key creation."
   else
-    local sa_email="$SA_NAME@$PROJECT_ID.iam.gserviceaccount.com"
-    gcloud iam service-accounts describe "$sa_email" --project="$PROJECT_ID" >/dev/null 2>&1 \
-      || die "Service account $sa_email not found. The lab pre-creates it - check the project."
+    local sa_email="$SA_NAME@$PROJECT_ID.iam.gserviceaccount.com" sa_rc
+    resource_exists gcloud iam service-accounts describe "$sa_email" --project="$PROJECT_ID"; sa_rc=$?
+    [[ "$sa_rc" == "1" ]] && die "Service account $sa_email not found. The lab pre-creates it - check the project."
+    [[ "$sa_rc" == "2" ]] && die "Could not verify service account $sa_email (see error above)."
     log "Creating a key for $sa_email and storing it as secret cloudsql-instance-credentials..."
     gcloud iam service-accounts keys create "$WORKDIR/key.json" --iam-account="$sa_email" --project="$PROJECT_ID" \
       || die "Failed to create the service account key."
     chmod 600 "$WORKDIR/key.json" 2>/dev/null || true
     local secret_yaml="$WORKDIR/.secret.yaml"
     if ! kubectl create secret generic cloudsql-instance-credentials --from-file="key.json=$WORKDIR/key.json" \
-        --dry-run=client -o yaml > "$secret_yaml" 2>/tmp/gsp321-secret.err; then
+        --dry-run=client -o yaml > "$secret_yaml" 2>"$RUN_TMPDIR"/secret.err; then
       rm -f "$WORKDIR/key.json" "$secret_yaml"
-      die "Failed to render secret cloudsql-instance-credentials: $(tail -n 2 /tmp/gsp321-secret.err 2>/dev/null | tr '\n' ' ')"
+      die "Failed to render secret cloudsql-instance-credentials: $(tail -n 2 "$RUN_TMPDIR"/secret.err 2>/dev/null | tr '\n' ' ')"
     fi
     kubectl apply -f "$secret_yaml" || { rm -f "$WORKDIR/key.json" "$secret_yaml"; die "Failed to create secret cloudsql-instance-credentials."; }
     rm -f "$WORKDIR/key.json" "$secret_yaml"
@@ -1016,10 +1247,69 @@ task6_prepare() {
   log "Read-back verified: secret cloudsql-instance-credentials holds key.json (content not printed)."
 }
 
+# poll_rollout: 120 s rounds with pod diagnostics between them; terminal
+# pod states (CrashLoopBackOff, image pull errors, config errors) strike
+# out early instead of burning one passive 600 s rollout status.
+poll_rollout() {
+  local start now strikes=0 pods
+  start="$(date +%s)"
+  while :; do
+    if kubectl rollout status "deployment/$DEPLOYMENT_NAME" --timeout=120s; then
+      log "Rollout of $DEPLOYMENT_NAME complete (elapsed $(( $(date +%s) - start ))s)."
+      return 0
+    fi
+    now="$(date +%s)"
+    pods="$(kubectl get pods -o wide 2>/dev/null || true)"
+    warn "Rollout round incomplete (elapsed $((now-start))s / ${ROLLOUT_TIMEOUT}s). Pod state:"
+    printf '%s\n' "$pods" | sed 's/^/  /'
+    if printf '%s' "$pods" | grep -qE 'CrashLoopBackOff|ImagePullBackOff|ErrImagePull|CreateContainerConfigError|InvalidImageName'; then
+      strikes=$((strikes+1))
+      warn "Terminal pod state seen (strike $strikes/3) - diagnostics:"
+      kubectl describe pod -l "$APP_LABEL" 2>/dev/null | tail -n 40 | sed 's/^/  /' || true
+      kubectl logs -l "$APP_LABEL" -c cloudsql-proxy --tail=20 2>/dev/null | sed 's/^/  cloudsql-proxy log: /' || true
+      kubectl logs -l "$APP_LABEL" -c wordpress --tail=20 2>/dev/null | sed 's/^/  wordpress log: /' || true
+      [[ "$strikes" -ge 3 ]] && { warn "Rollout failing fast: terminal pod state persisted across 3 rounds."; return 1; }
+    else
+      strikes=0
+    fi
+    kubectl get pvc "$PVC_NAME" 2>/dev/null | sed 's/^/  /' || true
+    [[ $((now-start)) -lt "$ROLLOUT_TIMEOUT" ]] || { warn "Rollout did not complete in ${ROLLOUT_TIMEOUT}s."; return 1; }
+  done
+}
+
+# wait_lb_ip: LB provisioning rounds with service diagnostics; a service
+# that is not type LoadBalancer can never get an external IP - fail fast.
+wait_lb_ip() {
+  local start now svc_type last_diag=-1000000
+  start="$(date +%s)"
+  LB_IP=""
+  while [[ -z "$LB_IP" ]]; do
+    svc_type="$(kubectl get service "$SERVICE_NAME" -o jsonpath='{.spec.type}' 2>/dev/null || true)"
+    if [[ -n "$svc_type" && "$svc_type" != "LoadBalancer" ]]; then
+      warn "Service $SERVICE_NAME is type $svc_type, not LoadBalancer - it will never receive an external IP."
+      kubectl get service "$SERVICE_NAME" -o yaml 2>/dev/null | sed 's/^/  /' || true
+      return 1
+    fi
+    LB_IP="$(fetch_lb_ip)"
+    now="$(date +%s)"
+    [[ -n "$LB_IP" ]] && break
+    log "Waiting for the LoadBalancer IP (elapsed $((now-start))s / ${LB_TIMEOUT}s)..."
+    if [[ $((now-last_diag)) -ge 120 ]]; then
+      last_diag="$now"
+      warn "LB diagnostics at $((now-start))s:"
+      kubectl get service "$SERVICE_NAME" -o yaml 2>/dev/null | tail -n 30 | sed 's/^/  /' || true
+      kubectl get events --sort-by=.lastTimestamp 2>/dev/null | tail -n 10 | sed 's/^/  event: /' || true
+    fi
+    [[ $((now-start)) -lt "$LB_TIMEOUT" ]] || { kubectl get service "$SERVICE_NAME" -o yaml 2>/dev/null | sed 's/^/  /' || true; return 1; }
+    sleep "$POLL_INTERVAL"
+  done
+  log "WordPress LoadBalancer IP: $LB_IP"
+}
+
 # ---------- Task 7: WordPress deployment ----------
 task7_wordpress() {
   log "=== Task 7: create a WordPress deployment ==="
-  [[ -n "$CONNECTION_NAME" ]] || CONNECTION_NAME="$(gcloud sql instances describe "$SQL_INSTANCE" --project="$PROJECT_ID" --format='value(connectionName)' 2>/dev/null || true)"
+  [[ -n "$CONNECTION_NAME" ]] || CONNECTION_NAME="$(sql_connection_name)"
   [[ -n "$CONNECTION_NAME" ]] || die "Could not read the Cloud SQL connection name for $SQL_INSTANCE."
   # Canonicalise the connection name: replace the placeholder AND any stale
   # connection name from an earlier run (project:region:griffin-dev-db
@@ -1046,31 +1336,10 @@ PYEOF
   kubectl apply -f "$WORKDIR/wp-deployment.yaml" || die "kubectl apply wp-deployment.yaml failed."
   kubectl apply -f "$WORKDIR/wp-service.yaml" || die "kubectl apply wp-service.yaml failed."
 
-  log "Waiting for the $DEPLOYMENT_NAME rollout (timeout ${ROLLOUT_TIMEOUT}s)..."
-  if ! kubectl rollout status "deployment/$DEPLOYMENT_NAME" --timeout="${ROLLOUT_TIMEOUT}s"; then
-    warn "Rollout did not complete in time. Diagnostics:"
-    kubectl get pods -o wide 2>/dev/null | sed 's/^/  /' || true
-    kubectl get pvc "$PVC_NAME" 2>/dev/null | sed 's/^/  /' || true
-    kubectl describe pod -l "$APP_LABEL" 2>/dev/null | tail -n 40 | sed 's/^/  /' || true
-    kubectl logs -l "$APP_LABEL" -c cloudsql-proxy --tail=20 2>/dev/null | sed 's/^/  cloudsql-proxy log: /' || true
-    die "WordPress rollout failed. See diagnostics above; fix and rerun (resume-safe)."
-  fi
-
-  local start now
-  start="$(date +%s)"
-  LB_IP=""
-  while [[ -z "$LB_IP" ]]; do
-    LB_IP="$(fetch_lb_ip)"
-    now="$(date +%s)"
-    [[ -n "$LB_IP" ]] && break
-    log "Waiting for the LoadBalancer IP (elapsed $((now-start))s / ${LB_TIMEOUT}s)..."
-    if [[ $((now-start)) -ge "$LB_TIMEOUT" ]]; then
-      kubectl get service "$SERVICE_NAME" -o yaml 2>/dev/null | sed 's/^/  /' || true
-      die "LoadBalancer IP was not assigned in time. See the service state above; rerun (resume-safe)."
-    fi
-    sleep "$POLL_INTERVAL"
-  done
-  log "WordPress LoadBalancer IP: $LB_IP"
+  poll_rollout \
+    || die "WordPress rollout failed. See diagnostics above; fix and rerun (resume-safe)."
+  wait_lb_ip \
+    || die "LoadBalancer IP was not assigned in time. See the service state above; rerun (resume-safe)."
   poll_wordpress_http "$LB_IP" \
     || die "WordPress site is not serving yet. See diagnostics above; rerun (resume-safe)."
   log "Visit http://$LB_IP/ - you should see the WordPress installer. The dev team completes the install; do not install it yourself."
@@ -1121,12 +1390,12 @@ task8_uptime() {
     log "Trying the CLI route: gcloud monitoring uptime create \"$UPTIME_DISPLAY_NAME\" --resource-type=uptime-url ..."
     if gcloud monitoring uptime create "$UPTIME_DISPLAY_NAME" --project="$PROJECT_ID" \
         --resource-type=uptime-url --resource-labels="host=$LB_IP,project_id=$PROJECT_ID" \
-        --protocol=http --path="/" --port=80 2>/tmp/gsp321-uptime.log; then
+        --protocol=http --path="/" --port=80 2>"$RUN_TMPDIR"/uptime.log; then
       created=1
       log "Uptime check created via the CLI."
     else
       warn "CLI uptime create failed - falling back to the Monitoring REST API. CLI error:"
-      tail -n 5 /tmp/gsp321-uptime.log | sed 's/^/  /' || true
+      tail -n 5 "$RUN_TMPDIR"/uptime.log | sed 's/^/  /' || true
     fi
   else
     warn "gcloud monitoring uptime create not available - using the Monitoring REST API route."
@@ -1212,6 +1481,7 @@ for u in users:
       if ! read -r -p "Type the additional engineer's email (the second lab user, from the list above): " engineer; then
         die "Input closed (EOF) while choosing the additional engineer."
       fi
+      engineer="$(normalize_email "$engineer")"
       printf '%s\n' "$candidates" | grep -qx "$engineer" || { warn "'$engineer' is not in the candidate list."; engineer=""; }
       tries=$((tries+1))
     done
@@ -1270,6 +1540,12 @@ grant_engineer_role() { # grant_engineer_role <email>
   out="$(gcloud projects add-iam-policy-binding "$PROJECT_ID" \
     --member="user:$engineer" --role="$ENGINEER_ROLE" --condition=None 2>&1)"; rc=$?
   if [[ "$rc" == "0" ]]; then
+    return 0
+  fi
+  if printf '%s' "$out" | grep -qi 'permission_denied\|permission denied'; then
+    # Student accounts can lack setIamPolicy while the binding still lands
+    # (lab provisioning/propagation); warn and let the read-back poll decide.
+    warn "Grant returned PERMISSION_DENIED - treating as a warning; the read-back poll below decides: $(printf '%s' "$out" | tail -n 2 | tr '\n' ' ')"
     return 0
   fi
   if printf '%s' "$out" | grep -qi 'unrecognized arguments.*condition\|--condition'; then
