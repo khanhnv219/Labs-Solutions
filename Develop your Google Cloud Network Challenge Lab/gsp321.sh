@@ -3,7 +3,7 @@
 # Course: Develop Your Google Cloud Network (course_templates/625)
 # Lab page: https://www.skills.google/focuses/10603
 #           (Manual Last Updated November 18, 2026; Lab Last Tested September 08, 2026)
-# Version marker: fix5-2026-12-17
+# Version marker: fix6-2026-12-18
 #
 # Task 1: griffin-dev-vpc + griffin-dev-wp 192.168.16.0/20 + griffin-dev-mgmt 192.168.32.0/20
 # Task 2: griffin-prod-vpc + griffin-prod-wp 192.168.48.0/20 + griffin-prod-mgmt 192.168.64.0/20
@@ -25,7 +25,7 @@
 # with read -p only when detection fails. Project ID is auto-detected and
 # printed. Reruns are resume-safe: finished tasks are verified and skipped.
 
-MARKER="fix5-2026-12-17"
+MARKER="fix6-2026-12-18"
 set -uo pipefail
 echo "=== GSP321 script marker: $MARKER ==="
 echo "ALIGN-ON-LAB-OPEN: SQL tier db-n1-standard-1 + MYSQL_8_0, bastion e2-medium, cluster 2 x e2-standard-4, uptime display name 'Wordpress Uptime' come from the lab text this solution was built against; if your panel differs, stop and align before running."
@@ -622,6 +622,7 @@ subnet_field() {
 import json, os, sys
 try:
     s = json.load(sys.stdin)
+    s = s[0] if isinstance(s, list) and s else ({} if isinstance(s, list) else s)  # list-wrapped describe guard (GSP399 fix9 lesson)
 except Exception:
     print(""); sys.exit(0)
 f = os.environ["FIELD"]
@@ -695,6 +696,7 @@ fw_ssh_verdict() {
 import json, os, sys
 try:
     r = json.load(sys.stdin)
+    r = r[0] if isinstance(r, list) and r else ({} if isinstance(r, list) else r)  # list-wrapped describe guard (GSP399 fix9 lesson)
 except Exception:
     print("PARSE_ERROR"); sys.exit(0)
 mutable, recreate = [], []
@@ -776,6 +778,7 @@ bastion_subnets() {
 import json, sys
 try:
     inst = json.load(sys.stdin)
+    inst = inst[0] if isinstance(inst, list) and inst else ({} if isinstance(inst, list) else inst)  # list-wrapped describe guard (GSP399 fix9 lesson)
 except Exception:
     print(""); sys.exit(0)
 print(",".join((nic.get("subnetwork") or "").rstrip("/").split("/")[-1] for nic in inst.get("networkInterfaces") or []))
@@ -795,6 +798,7 @@ bastion_machine_type() {
 import json, sys
 try:
     inst = json.load(sys.stdin)
+    inst = inst[0] if isinstance(inst, list) and inst else ({} if isinstance(inst, list) else inst)  # list-wrapped describe guard (GSP399 fix9 lesson)
 except Exception:
     print(""); sys.exit(0)
 print((inst.get("machineType") or "").rstrip("/").split("/")[-1])
@@ -883,7 +887,7 @@ sql_connection_name() {
       | python3 -c '
 import json, sys
 try:
-    print(json.load(sys.stdin).get("connectionName") or "")
+    print((lambda o: o[0] if isinstance(o, list) and o else ({} if isinstance(o, list) else o))(json.load(sys.stdin)).get("connectionName") or "")
 except Exception:
     print("")
 ' 2>/dev/null || true)"
@@ -947,6 +951,7 @@ task4_sql() {
 import json, os, sys
 try:
     users = json.load(sys.stdin)
+    users = users if isinstance(users, list) else [users]  # list-shape guard
 except Exception:
     print("PARSE_ERROR"); sys.exit(0)
 u = os.environ["SQL_USER"]
@@ -980,6 +985,7 @@ print("%" if "%" in hosts else (hosts[0] if hosts else ""))
 import json, os, sys
 try:
     users = json.load(sys.stdin)
+    users = users if isinstance(users, list) else [users]  # list-shape guard
 except Exception:
     print("PARSE_ERROR"); sys.exit(0)
 print("FOUND" if any(x.get("name") == os.environ["SQL_USER"] and x.get("host") == "%" for x in users) else "MISSING")
@@ -1003,6 +1009,7 @@ cluster_verdict() {
 import json, os, sys
 try:
     c = json.load(sys.stdin)
+    c = c[0] if isinstance(c, list) and c else ({} if isinstance(c, list) else c)  # list-wrapped describe guard (GSP399 fix9 lesson)
 except Exception:
     print("PARSE_ERROR"); sys.exit(0)
 def base(u): return (u or "").rstrip("/").split("/")[-1]

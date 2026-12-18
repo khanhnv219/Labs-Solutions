@@ -2,7 +2,7 @@
 
 - Course: Develop Your Google Cloud Network — https://www.skills.google/course_templates/625 (course ID 625)
 - Challenge lab: https://www.skills.google/focuses/10603 — Manual Last Updated November 18, 2026; Lab Last Tested September 08, 2026
-- Script version marker: `fix5-2026-12-17`
+- Script version marker: `fix6-2026-12-18`
 
 This solution scripts **only the challenge lab** (GSP321) from course 625, not the guided labs in the course.
 
@@ -10,12 +10,12 @@ This solution scripts **only the challenge lab** (GSP321) from course 625, not t
 
 ```bash
 curl -LO "https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/main/Develop%20your%20Google%20Cloud%20Network%20Challenge%20Lab/gsp321.sh"
-grep -n "fix5-2026-12-17" gsp321.sh
+grep -n "fix6-2026-12-18" gsp321.sh
 chmod +x gsp321.sh
 ./gsp321.sh
 ```
 
-Do not run the script if the `grep` does not print the `fix5-2026-12-17` marker — that means you downloaded a stale or wrong copy. The commit-pinned URL plus the marker grep make sure a cached copy never runs.
+Do not run the script if the `grep` does not print the `fix6-2026-12-18` marker — that means you downloaded a stale or wrong copy. The commit-pinned URL plus the marker grep make sure a cached copy never runs.
 
 Optional: pre-set the per-instance region/zone to skip the prompt (copy them from your lab panel first):
 
@@ -116,12 +116,12 @@ The script prints the region/zone it will use and pauses briefly in the log — 
 - The `gcloud monitoring uptime create` CLI syntax in the lab's CLI version — the script falls back to REST automatically and prints the route used.
 - GKE secondary-range behaviour on `griffin-dev-wp` with `--enable-ip-alias` (GKE is expected to allocate ranges automatically).
 
-## fix5-2026-12-17 audit notes
+## fix6-2026-12-18 audit notes
 
 - Task 8 CLI route fixed to the reference syntax (`create <display-name> --resource-type=uptime-url --resource-labels=...`); WordPress probe follows redirects to the installer page.
 - Networks/firewall/cluster/bastion/SQL-user/IAM are verified by attribute verdicts with repairs (AUTO→CUSTOM conversion, cluster resize, unconditional IAM binding read-back), not existence. The SA key secret is no longer printed in read-back output.
 - Deployment/service/PVC names are derived from the downloaded YAML. Mock tests: 40/40. Not yet run live.
 
-## fix5-2026-12-17 (batch push 2026-12-18)
+## fix6-2026-12-18 (batch push 2026-12-18)
 
-Pushed in the single 2026-12-18 batch commit; guide URL tracks `main`, the run command's marker grep (`fix5-2026-12-17`) is the version guard.
+Pushed in the single 2026-12-18 batch commit; guide URL tracks `main`, the run command's marker grep (`fix6-2026-12-18`) is the version guard.

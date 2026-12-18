@@ -3,7 +3,7 @@
 # Course: Build a Secure Google Cloud Network (course_templates/654)
 # Lab page: https://www.skills.google/focuses/12068
 #           (Manual Last Updated November 7, 2026; Lab Last Tested November 7, 2026)
-# Version marker: fix4-2026-12-17
+# Version marker: fix5-2026-12-18
 #
 # Task 1: remove the overly permissive firewall rules on acme-vpc
 # Task 2: start the bastion host instance (it must have no public IP)
@@ -24,7 +24,7 @@
 # Reruns are resume-safe: existing correct rules/tags are verified and
 # skipped, mismatched rules are updated in place, nothing healthy is deleted.
 
-MARKER="fix4-2026-12-17"
+MARKER="fix5-2026-12-18"
 set -uo pipefail
 echo "=== GSP322 script marker: $MARKER ==="
 echo "ALIGN-ON-LAB-OPEN: rule names ssh-ingress/http-ingress/internal-ssh-ingress and priority 1000 come from the lab text this solution was built against; if your panel names different rules, stop and align before running."
@@ -239,6 +239,7 @@ instance_zone() { # instance_zone <name>
 import json, os, sys
 try:
     rows = json.load(sys.stdin)
+    rows = rows if isinstance(rows, list) else [rows]  # list-shape guard
 except Exception:
     print(""); sys.exit(0)
 for r in rows:
@@ -290,6 +291,7 @@ inventory() {
 import json, os, sys
 try:
     subs = json.load(sys.stdin)
+    subs = subs if isinstance(subs, list) else [subs]  # list-shape guard
 except Exception as e:
     print("PARSE_ERROR", e); sys.exit(2)
 vpc = os.environ["VPC"]
@@ -526,6 +528,7 @@ ssh_path_corrective() {
 poll_ssh_path() {
   local start now corrected=0
   start="$(date +%s)"
+  now="$start"  # init before first elapsed log (fix5: was unbound under set -u)
   while :; do
     if ssh_probe_bastion; then
       log "SSH via IAP to bastion works (elapsed $((now-start))s)."
@@ -608,6 +611,7 @@ permissive_rules() {
 import json, os, sys
 try:
     rules = json.load(sys.stdin)
+    rules = rules if isinstance(rules, list) else [rules]  # list-shape guard
 except Exception as e:
     print("PARSE_ERROR", e, file=sys.stderr); sys.exit(2)
 vpc = os.environ["VPC"]
@@ -693,6 +697,7 @@ bastion_access_configs() {
 import json, sys
 try:
     inst = json.load(sys.stdin)
+    inst = inst[0] if isinstance(inst, list) and inst else ({} if isinstance(inst, list) else inst)  # list-wrapped describe guard (GSP399 fix9 lesson)
 except Exception as e:
     print("PARSE_ERROR", e, file=sys.stderr); sys.exit(2)
 for nic in inst.get("networkInterfaces") or []:
@@ -722,6 +727,7 @@ fw_verdict() {
 import json, os, sys
 try:
     r = json.load(sys.stdin)
+    r = r[0] if isinstance(r, list) and r else ({} if isinstance(r, list) else r)  # list-wrapped describe guard (GSP399 fix9 lesson)
 except Exception:
     print("PARSE_ERROR"); sys.exit(0)
 proto, _, port = os.environ["ALLOW"].partition(":")
@@ -798,6 +804,7 @@ ensure_fw() { # ensure_fw <name> <allow> <source> <tag> <label>
         payload="$(printf '%s' "$REST_BODY" | ALLOW="$allow" SOURCE="$source" TAG="$tag" python3 -c '
 import json, os, sys
 r = json.load(sys.stdin)
+r = r[0] if isinstance(r, list) and r else ({} if isinstance(r, list) else r)  # list-wrapped describe guard (GSP399 fix9 lesson)
 proto, _, port = os.environ["ALLOW"].partition(":")
 print(json.dumps({
   "fingerprint": r.get("fingerprint", ""),
@@ -900,6 +907,7 @@ juice_external_ip() {
 import json, sys
 try:
     inst = json.load(sys.stdin)
+    inst = inst[0] if isinstance(inst, list) and inst else ({} if isinstance(inst, list) else inst)  # list-wrapped describe guard (GSP399 fix9 lesson)
 except Exception:
     print(""); sys.exit(0)
 for nic in inst.get("networkInterfaces") or []:
@@ -923,6 +931,7 @@ juice_existing_ssh_keys() {
 import json, sys
 try:
     inst = json.load(sys.stdin)
+    inst = inst[0] if isinstance(inst, list) and inst else ({} if isinstance(inst, list) else inst)  # list-wrapped describe guard (GSP399 fix9 lesson)
 except Exception:
     sys.exit(2)
 for item in ((inst.get("metadata") or {}).get("items") or []):
