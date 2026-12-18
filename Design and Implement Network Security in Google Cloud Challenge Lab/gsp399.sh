@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # GSP399 Design and Implement Network Security in Google Cloud: Challenge Lab (course 1736)
-# SCRIPT_MARKER=fix5-2026-12-18
+# SCRIPT_MARKER=fix6-2026-12-18
 set -uo pipefail
-MARKER="fix5-2026-12-18"
+MARKER="fix6-2026-12-18"
 echo "=== GSP399 marker=$MARKER ==="
 echo "ALIGN-ON-LAB-OPEN: policy unified-fw-policy, tag key vpc-tags, baseline *egress* rules kept (per lab text), containment-deny-http + allow-forensics-ssh at priority 1000, NAT remap to the private-instance subnet. If your panel differs, stop and align."
 echo "ALIGN-ON-LAB-OPEN: allow-forensics-ssh sources = bastion external /32 AND bastion internal /32 (intra-VPC traffic arrives from the internal IP; the lab panel names the external one)."
@@ -397,48 +397,85 @@ PY
     || warn "bind-tags-to-instances failed; direct bindings next"
   fi
   # Bind secure tags to VMs carrying matching legacy tags, then verify.
+  # fix6: a resource holds ONE tag value per tag key. A VM with several mapped
+  # legacy tags (live: compromised-vm carries ssh+web) gets exactly one binding:
+  # the mapped tag carried by the fewest VMs (its role tag), never the shared
+  # access tag. Bindings on instances are zonal: list/create/delete need
+  # --location=<zone> and the numeric instance ID in the parent; a failed list
+  # is an error to surface, never proof of "not bound" (fix5 read back empty
+  # because --location was missing and stderr was swallowed).
   gcloud compute instances list --format=json > /tmp/gsp399-vms.json 2>/tmp/gsp399-vms.err \
     || die "Could not list instances for tag binding: $(err_tail /tmp/gsp399-vms.err 8 | tr '\n' ' ')"
-  python3 - <<'PY' > /tmp/gsp399-bind.sh
+  python3 - <<'PY' > /tmp/gsp399-bind-plan.txt
 import json, sys
+from collections import Counter
 try:
     vms=json.load(open('/tmp/gsp399-vms.json'))
 except Exception as e:
     print("PARSE_ERROR", e, file=sys.stderr); sys.exit(2)
 tags=[t.strip() for t in open('/tmp/gsp399-tags.txt') if t.strip()]
+mapped={vm['name']:[t for t in (vm.get('tags',{}).get('items') or []) if t in tags] for vm in vms}
+counts=Counter(t for ts in mapped.values() for t in ts)
 for vm in vms:
-    zone=vm['zone'].split('/')[-1]; name=vm['name']
-    for t in (vm.get('tags',{}).get('items') or []):
-        if t in tags:
-            print(f'gcloud resource-manager tags bindings create --tag-value="$PROJECT_ID/vpc-tags/{t}" --parent="//compute.googleapis.com/projects/$PROJECT_ID/zones/{zone}/instances/{name}" >/dev/null 2>&1 || true')
+    ts=mapped[vm['name']]
+    if not ts: continue
+    intended=sorted(ts, key=lambda t:(counts[t], tags.index(t)))[0]
+    zone=vm['zone'].split('/')[-1]
+    print(f"{vm['name']}|{zone}|{vm['id']}|{intended}")
 PY
   [ $? -eq 0 ] || die "VM list JSON did not parse - refusing to guess tag bindings."
-  bash /tmp/gsp399-bind.sh
-  # Verify each expected binding reads back (create-or-exists alone proves nothing).
-  python3 - <<'PY' > /tmp/gsp399-bind-check.txt
-import json
-vms=json.load(open('/tmp/gsp399-vms.json')); tags=[t.strip() for t in open('/tmp/gsp399-tags.txt') if t.strip()]
-for vm in vms:
-    zone=vm['zone'].split('/')[-1]; name=vm['name']
-    for t in (vm.get('tags',{}).get('items') or []):
-        if t in tags:
-            print(f"{name}|{zone}|{t}")
-PY
-  while IFS='|' read -r VM ZONE_T TAG_T; do
+  echo "Intended secure-tag bindings (one value per key per VM):"; cat /tmp/gsp399-bind-plan.txt
+  list_bindings() { # $1=zone $2=instance-id ; prints tagValues lines; rc!=0 on list failure
+    local out rc
+    out="$(gcloud resource-manager tags bindings list --parent="//compute.googleapis.com/projects/$PROJECT_ID/zones/$1/instances/$2" --location="$1" --format="value(tagValue)" 2>/tmp/gsp399-bindlist.err)"; rc=$?
+    if [ $rc -ne 0 ]; then
+      sleep 10
+      out="$(gcloud resource-manager tags bindings list --parent="//compute.googleapis.com/projects/$PROJECT_ID/zones/$1/instances/$2" --location="$1" --format="value(tagValue)" 2>/tmp/gsp399-bindlist.err)"; rc=$?
+    fi
+    [ $rc -eq 0 ] || return 1
+    printf '%s\n' "$out"
+  }
+  while IFS='|' read -r VM ZONE_T VM_ID TAG_T; do
     [ -z "$VM" ] && continue
-    BINDINGS="$(gcloud resource-manager tags bindings list --parent="//compute.googleapis.com/projects/$PROJECT_ID/zones/$ZONE_T/instances/$VM" --format="value(tagValue)" 2>/dev/null || true)"
-    if case "$BINDINGS" in *"vpc-tags/$TAG_T"*|*"$TAG_T"*) true ;; *) false ;; esac; then
-      echo "binding verified: $TAG_T -> $VM"
+    PARENT="//compute.googleapis.com/projects/$PROJECT_ID/zones/$ZONE_T/instances/$VM_ID"
+    TV="$(gcloud resource-manager tags values describe "$PROJECT_ID/vpc-tags/$TAG_T" --format="value(name)" 2>/tmp/gsp399-tv.err)" \
+      || die "Could not resolve tag value vpc-tags/$TAG_T: $(err_tail /tmp/gsp399-tv.err 5 | tr '\n' ' ')"
+    [ -n "$TV" ] || die "Tag value vpc-tags/$TAG_T resolved empty - refusing to guess."
+    BINDINGS="$(list_bindings "$ZONE_T" "$VM_ID")" \
+      || die "Listing tag bindings for $VM failed (not the same as unbound): $(err_tail /tmp/gsp399-bindlist.err 5 | tr '\n' ' ')"
+    if has_line "$BINDINGS" "$TV"; then
+      echo "binding already present: $TAG_T ($TV) -> $VM"
     else
-      # Fall back to the numeric tagValue form via describe.
-      TV=$(gcloud resource-manager tags values describe "$PROJECT_ID/vpc-tags/$TAG_T" --format="value(name)" 2>/dev/null)
-      if [ -n "$TV" ] && has_line "$BINDINGS" "$TV"; then
-        echo "binding verified: $TAG_T ($TV) -> $VM"
-      else
-        die "Secure tag binding $TAG_T -> $VM does not read back. Bind it in IAM & Admin > Tags (or rerun after checking Tag User permissions)."
+      # Remove any other vpc-tags value bound to this VM (one value per key).
+      for OTHER in $BINDINGS; do
+        case "$OTHER" in tagValues/*)
+          echo "Removing conflicting binding $OTHER from $VM (one value per key; intended: $TAG_T)..."
+          gcloud resource-manager tags bindings delete --tag-value="$OTHER" --parent="$PARENT" --location="$ZONE_T" --quiet 2>/tmp/gsp399-binddel.err \
+            || die "Could not remove conflicting binding $OTHER from $VM: $(err_tail /tmp/gsp399-binddel.err 5 | tr '\n' ' ')"
+          ;;
+        esac
+      done
+      echo "Binding $TAG_T ($TV) -> $VM..."
+      if ! gcloud resource-manager tags bindings create --tag-value="$TV" --parent="$PARENT" --location="$ZONE_T" 2>/tmp/gsp399-bindcreate.err; then
+        if grep -qi "already exists" /tmp/gsp399-bindcreate.err; then
+          echo "create reported already-exists; verifying by read-back"
+        else
+          die "Binding $TAG_T -> $VM failed: $(err_tail /tmp/gsp399-bindcreate.err 5 | tr '\n' ' ')"
+        fi
       fi
     fi
-  done < /tmp/gsp399-bind-check.txt
+    # Verify by read-back with propagation poll (bounded, elapsed printed).
+    VERIFIED=0; ELAPSED=0
+    while [ $ELAPSED -lt 120 ]; do
+      BINDINGS="$(list_bindings "$ZONE_T" "$VM_ID")" \
+        || die "Listing tag bindings for $VM failed during verify: $(err_tail /tmp/gsp399-bindlist.err 5 | tr '\n' ' ')"
+      if has_line "$BINDINGS" "$TV"; then VERIFIED=1; break; fi
+      echo "waiting for binding $TAG_T -> $VM to read back (${ELAPSED}s)..."
+      sleep 10; ELAPSED=$((ELAPSED+10))
+    done
+    [ "$VERIFIED" = 1 ] || die "Secure tag binding $TAG_T ($TV) -> $VM still not readable after 120s. Current bindings: $(printf '%s' "$BINDINGS" | tr '\n' ' ')"
+    echo "binding verified: $TAG_T ($TV) -> $VM"
+  done < /tmp/gsp399-bind-plan.txt
   echo "Phase 2: migrate tagged rules with IAM tag mapping..."
   if [ -f /tmp/gsp399-tag-map.json ]; then
     gcloud beta compute firewall-rules migrate --source-network="$NETWORK" --target-firewall-policy="$POLICY" --force --tag-mapping-file=/tmp/gsp399-tag-map.json \
