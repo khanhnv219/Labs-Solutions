@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # GSP345 Build Infrastructure with Terraform on Google Cloud: Challenge Lab
-# marker: fix6-2026-12-18
+# marker: fix7-2026-12-18
 # fix5 (2026-12-18 sweep vs GSP399/GSP322 live error classes): describe
 # --format=json consumers (subnet, firewall) normalise list-wrapped
 # [{...}] payloads and report a non-empty verdict tail; the gsutil
@@ -26,7 +26,7 @@
 # terraform/state, e2-standard-2 (Task 4), firewall tf-firewall tcp/80.
 set -uo pipefail
 
-MARKER="fix6-2026-12-18"
+MARKER="fix7-2026-12-18"
 echo "=== GSP345 script marker: $MARKER ==="
 echo "ALIGN-ON-LAB-OPEN: provider ~> 6.0 + network module 10.0.0, bucket location US, backend prefix terraform/state, subnet-01 10.10.10.0/24, subnet-02 10.10.20.0/24, e2-standard-2, tf-firewall tcp/80 from 0.0.0.0/0 come from the lab text; if your panel differs, stop and align."
 echo "ALIGN-ON-LAB-OPEN: network module 10.0.0 declares google provider >= 3.83, < 7 (registry, checked 2026-12-15), so ~> 6.0 resolves; the script prints the resolved provider + module versions after every init and warns on drift."
@@ -656,10 +656,10 @@ tf_apply() {
   local label="$1" allow_destroy="${2:-0}"
   info "terraform plan ($label)..."
   terraform plan -input=false -detailed-exitcode -out=/tmp/gsp345.tfplan >/tmp/gsp345-plan.log 2>&1
+  local rc=$?  # capture FIRST: any command between plan and here overwrites $? (fix7: fix6's stub guard sat here and rc read 0, skipping apply)
   if grep -q 'developer.hashicorp.com/terraform/install' /tmp/gsp345-plan.log; then
     die "terraform plan hit the Cloud Shell stub (install-instructions banner), not a real plan. Install a real Terraform binary and rerun."
   fi
-  local rc=$?
   tail -30 /tmp/gsp345-plan.log
   if [ "$rc" = "1" ]; then die "terraform plan failed at $label. Full log: /tmp/gsp345-plan.log"; fi
   if [ "$rc" = "0" ]; then info "No changes needed at $label (already in desired state)."; return 0; fi
