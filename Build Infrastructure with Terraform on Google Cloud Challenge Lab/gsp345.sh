@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # GSP345 Build Infrastructure with Terraform on Google Cloud: Challenge Lab
-# marker: fix7-2026-12-18
+# marker: fix8-2026-12-18
 # fix5 (2026-12-18 sweep vs GSP399/GSP322 live error classes): describe
 # --format=json consumers (subnet, firewall) normalise list-wrapped
 # [{...}] payloads and report a non-empty verdict tail; the gsutil
@@ -26,7 +26,7 @@
 # terraform/state, e2-standard-2 (Task 4), firewall tf-firewall tcp/80.
 set -uo pipefail
 
-MARKER="fix7-2026-12-18"
+MARKER="fix8-2026-12-18"
 echo "=== GSP345 script marker: $MARKER ==="
 echo "ALIGN-ON-LAB-OPEN: provider ~> 6.0 + network module 10.0.0, bucket location US, backend prefix terraform/state, subnet-01 10.10.10.0/24, subnet-02 10.10.20.0/24, e2-standard-2, tf-firewall tcp/80 from 0.0.0.0/0 come from the lab text; if your panel differs, stop and align."
 echo "ALIGN-ON-LAB-OPEN: network module 10.0.0 declares google provider >= 3.83, < 7 (registry, checked 2026-12-15), so ~> 6.0 resolves; the script prints the resolved provider + module versions after every init and warns on drift."
@@ -742,6 +742,19 @@ if [ "$STAGE" -lt 1 ]; then
   terraform fmt -recursive >/dev/null 2>&1 || warn "terraform fmt reported issues (continuing)."
   tf_init
   save_stage 1
+fi
+
+# Stage-file trust guard (fix8): a stage file written while `terraform` was
+# the Cloud Shell stub claims the import stage done with an empty state -
+# stage 3 then tries to CREATE the pre-provisioned instances and dies 409
+# (live 2026-12-18). Verify the instances are really in state; if not,
+# rerun the import stage regardless of the stage file.
+if [ "$STAGE" -ge 2 ]; then
+  _st="$(terraform state list 2>/dev/null || true)"
+  if ! grep -q 'module.instances.google_compute_instance.tf-instance-1' <<<"$_st"; then
+    warn "Stage file says import done but tf-instance-1 is not in Terraform state - rerunning the import stage."
+    STAGE=1
+  fi
 fi
 
 # --- Stage 2: import existing instances (Task 2)
