@@ -1,12 +1,17 @@
 #!/bin/bash
 # GSP330 Implement DevOps Workflows in Google Cloud: Challenge Lab - Part 2 (Tasks 4-6)
-# VERSION: fix3-2026-12-17
+# VERSION: fix4-2026-12-18
 # Tasks 4-5: v1.0 then v2.0 to dev+prod via Cloud Build, verified on the real
 # routes (/blue 200 on v1 and v2, /red 404 on v1, /red 200 on v2).
 # Task 6 rollback prefers rollout undo / set image to the ORIGINAL v1 image
 # reference recorded in Task 4 over a fresh rebuild, verifies REAL state
 # (deployment image, rollout readiness, pod readiness, live /blue + /red,
 # latest build status) and exits successfully when that state is correct,
+# fix4 sweep (2026-12-18 live classes): list-wrapped JSON normalised in every
+# parser, parse failures carry stderr detail and strike-fail, flag help matching
+# is capture-first (no grep -q SIGPIPE), stdout error tails printed, artifact
+# read-back falls back to describe and signals via ARTIFACT_STATE (the old
+# log-grep could never match a tagged ref, so corrective resubmit was dead).
 # because the Task 6 checker is known to lag/flake even on a correct
 # rollback. At most one corrective rebuild runs, only when real state is
 # wrong. Lean polls (10s intervals, elapsed prints, corrective diagnostics),
@@ -14,7 +19,7 @@
 # attribute is read back and enforced.
 set -uo pipefail
 
-VERSION_MARKER="fix3-2026-12-17"
+VERSION_MARKER="fix4-2026-12-18"
 log()  { echo "[gsp330-2] $*"; }
 warn() { echo "[gsp330-2][WARN] $*" >&2; }
 die()  { echo "[gsp330-2][ERROR] $*" >&2; exit 1; }
@@ -29,6 +34,7 @@ COMMIT_CREATED=0; DEP_NAME=""; DEP_IMAGE=""; DEP_CONTAINER=""; DEP_JSON=""
 SVC_PORT=""; SVC_HOST=""; SVC_TYPE=""; SVC_JSON=""
 V1_PROD_REF=""; V1_PROD_IMAGE_ID=""; PROD_IMG_NAME=""; DEV_IMG_NAME=""
 ROLLBACK_ROUTE=""; ROLLBACK_VERDICT=""; ROLLBACK_REASONS=""
+ARTIFACT_STATE=""
 STATE_FILE="${GSP330_STATE_FILE:-$HOME/.gsp330-2-state}"
 WORK_TMP="${WORK_TMP:-$(mktemp -d)}"
 MANAGED_FILES="main.go cloudbuild.yaml cloudbuild-dev.yaml dev/deployment.yaml prod/deployment.yaml"
@@ -122,7 +128,14 @@ run_capture() {
 
 cap_stdout() { cat "$CAP_OUT" 2>/dev/null || true; }
 cap_stderr() { cat "$CAP_ERR" 2>/dev/null || true; }
-print_stderr_once() { local label="${1:-command}"; local e=""; e="$(cap_stderr)"; [ -n "$e" ] && warn "$label stderr: $e"; return 0; }
+print_stderr_once() { # stderr tail, else stdout tail (some tools report errors on stdout)
+  local label="${1:-command}" e=""
+  e="$(cap_stderr)"
+  if [ -n "$e" ]; then warn "$label stderr: $e"; return 0; fi
+  e="$(cap_stdout)"
+  [ -n "$e" ] && warn "$label stdout: $e"
+  return 0
+}
 
 is_arg_error() { grep -qiE 'unrecognized arguments|invalid choice|unknown flag|no such option' "$CAP_ERR" "$CAP_OUT" 2>/dev/null; }
 is_not_found() { grep -qiE 'not.?found|does not exist|no such' "$CAP_ERR" "$CAP_OUT" 2>/dev/null; }
@@ -131,9 +144,12 @@ is_already_exists() { grep -qiE 'alreadyexists|already exists' "$CAP_ERR" "$CAP_
 # flag_in_help HELPFILE FLAG -- whole-token match; callers check plural first.
 flag_in_help() {
   local helpfile="$1" flag="$2"
-  # Strip ANSI colour codes first: a bold flag is preceded by the letter m
-  # of ESC[1m, which defeats the whole-token boundary match.
-  sed $'s/\x1b\\[[0-9;]*m//g' "$helpfile" 2>/dev/null | grep -Eq "(^|[[:space:],])${flag}([=,[:space:]]|\$)"
+  # Capture-first: strip ANSI into a file, then grep the file directly.
+  # Piping sed into grep -q under pipefail SIGPIPEs the producer on large
+  # help text and the match reads as absent.
+  local stripped="$WORK_TMP/flag-help.txt"
+  sed $'s/\x1b\\[[0-9;]*m//g' "$helpfile" >"$stripped" 2>/dev/null || return 1
+  grep -Eq "(^|[[:space:],])${flag}([=,[:space:]]|\$)" "$stripped"
 }
 
 # json_get FILE PYEXPR -- print python-evaluated field from JSON file (data d).
@@ -145,9 +161,12 @@ try:
     d = json.load(open(sys.argv[1]))
 except Exception as e:
     print("PARSE_ERROR:%s" % e); sys.exit(0)
+if isinstance(d, list):
+    d = next((e for e in d if isinstance(e, dict)), {})
 try:
     v = eval(sys.argv[2], {"d": d})
-except Exception:
+except Exception as e:
+    print("json_get eval failed for %r: %s" % (sys.argv[2], e), file=sys.stderr)
     v = ""
 if v is None:
     v = ""
@@ -235,20 +254,30 @@ detect_region_zone() {
       pi_region="$(python3 - "$CAP_OUT" <<'PYEOF'
 import json, sys
 try:
-    items = ((json.load(open(sys.argv[1])).get("commonInstanceMetadata") or {}).get("items")) or []
+    d = json.load(open(sys.argv[1]))
+    if isinstance(d, list):
+        d = next((e for e in d if isinstance(e, dict)), {})
+    meta = d.get("commonInstanceMetadata") if isinstance(d, dict) else None
+    items = (meta.get("items") or []) if isinstance(meta, dict) else []
     m = {str(i.get("key", "")): str(i.get("value", "")) for i in items if isinstance(i, dict)}
     print(m.get("google-compute-default-region", ""))
-except Exception:
+except Exception as e:
+    print("project-info parse failed: %s" % e, file=sys.stderr)
     print("")
 PYEOF
 )"
       pi_zone="$(python3 - "$CAP_OUT" <<'PYEOF'
 import json, sys
 try:
-    items = ((json.load(open(sys.argv[1])).get("commonInstanceMetadata") or {}).get("items")) or []
+    d = json.load(open(sys.argv[1]))
+    if isinstance(d, list):
+        d = next((e for e in d if isinstance(e, dict)), {})
+    meta = d.get("commonInstanceMetadata") if isinstance(d, dict) else None
+    items = (meta.get("items") or []) if isinstance(meta, dict) else []
     m = {str(i.get("key", "")): str(i.get("value", "")) for i in items if isinstance(i, dict)}
     print(m.get("google-compute-default-zone", ""))
-except Exception:
+except Exception as e:
+    print("project-info parse failed: %s" % e, file=sys.stderr)
     print("")
 PYEOF
 )"
@@ -285,10 +314,17 @@ detect_git_server() {
   GIT_SERVER_IP="$(python3 - "$CAP_OUT" <<'PYEOF'
 import json, sys
 try:
-    items = json.load(open(sys.argv[1]))
-except Exception:
+    d = json.load(open(sys.argv[1]))
+except Exception as e:
+    print("instances list parse failed: %s" % e, file=sys.stderr)
+    d = []
+if isinstance(d, dict):
+    items = d.get("items") if isinstance(d.get("items"), list) else [d]
+elif isinstance(d, list):
+    items = d
+else:
     items = []
-for it in items:
+for it in [e for e in items if isinstance(e, dict)]:
     name = str(it.get("name", ""))
     if name.rsplit("/", 1)[-1] != "git-server":
         continue
@@ -335,10 +371,17 @@ get_cluster_credentials() {
   loc="$(python3 - "$CAP_OUT" <<'PYEOF'
 import json, sys
 try:
-    items = json.load(open(sys.argv[1]))
-except Exception:
+    d = json.load(open(sys.argv[1]))
+except Exception as e:
+    print("clusters list parse failed: %s" % e, file=sys.stderr)
+    d = []
+if isinstance(d, dict):
+    items = d.get("items") if isinstance(d.get("items"), list) else [d]
+elif isinstance(d, list):
+    items = d
+else:
     items = []
-for it in items:
+for it in [e for e in items if isinstance(e, dict)]:
     if str(it.get("name", "")).rsplit("/", 1)[-1] == "hello-cluster":
         print(str(it.get("location", "")).rsplit("/", 1)[-1]); sys.exit(0)
 print("")
@@ -388,11 +431,18 @@ ensure_build_sa() {
 import json, sys
 try:
     pol = json.load(open(sys.argv[1]))
-except Exception:
+except Exception as e:
+    print("iam policy parse failed: %s" % e, file=sys.stderr)
     print("PARSE_ERROR"); sys.exit(0)
+if isinstance(pol, list):
+    pol = next((e for e in pol if isinstance(e, dict)), {})
+if not isinstance(pol, dict):
+    pol = {}
 sas = {"serviceAccount:" + a for a in sys.argv[2:]}
 have = set()
 for b in pol.get("bindings", []) or []:
+    if not isinstance(b, dict):
+        continue
     members = set(b.get("members", []) or [])
     if members & sas:
         have.add(b.get("role", ""))
@@ -444,12 +494,17 @@ PYEOF
 import json, sys
 try:
     pol = json.load(open(sys.argv[1]))
-except Exception:
+except Exception as e:
+    print("iam policy parse failed: %s" % e, file=sys.stderr)
     print("PARSE_ERROR"); sys.exit(0)
+if isinstance(pol, list):
+    pol = next((e for e in pol if isinstance(e, dict)), {})
+if not isinstance(pol, dict):
+    pol = {}
 sas = {"serviceAccount:" + a for a in sys.argv[2:]}
 have = set()
 for b in pol.get("bindings", []) or []:
-    if set(b.get("members", []) or []) & sas:
+    if isinstance(b, dict) and set(b.get("members", []) or []) & sas:
         have.add(b.get("role", ""))
 need = ["roles/container.developer", "roles/artifactregistry.writer"]
 print("OK" if all(r in have for r in need) else "MISSING")
@@ -530,8 +585,19 @@ aggregate_builds() {
 import json, sys
 try:
     builds = json.load(open(sys.argv[1]))
-except Exception:
+except Exception as e:
+    print("builds list parse failed: %s" % e, file=sys.stderr)
     print("PARSE_ERROR\t"); sys.exit(0)
+if isinstance(builds, dict):
+    if isinstance(builds.get("builds"), list):
+        builds = builds["builds"]
+    elif any(k in builds for k in ("id", "name", "status", "images")):
+        builds = [builds]
+    else:
+        builds = []
+if not isinstance(builds, list):
+    builds = []
+builds = [b for b in builds if isinstance(b, dict)]
 img = sys.argv[2]
 def norm(s):
     s = "".join(str(s or "").split()).upper()
@@ -696,8 +762,19 @@ submit_build() {
 import json, sys
 try:
     builds = json.load(open(sys.argv[1]))
-except Exception:
+except Exception as e:
+    print("builds list parse failed: %s" % e, file=sys.stderr)
     print(""); sys.exit(0)
+if isinstance(builds, dict):
+    if isinstance(builds.get("builds"), list):
+        builds = builds["builds"]
+    elif any(k in builds for k in ("id", "name", "status", "images")):
+        builds = [builds]
+    else:
+        builds = []
+if not isinstance(builds, list):
+    builds = []
+builds = [b for b in builds if isinstance(b, dict)]
 img = sys.argv[2]
 def mentions(b):
     for im in b.get("images", []) or []:
@@ -723,14 +800,33 @@ PYEOF
 
 # verify_build_artifact IMG REF -- read back the pushed artifact (warn-level:
 # the deployment pull is the hard gate, but a missing tag must be visible).
+# Sets ARTIFACT_STATE (FOUND/MISSING/PARSE_ERROR/UNAVAILABLE) via plain call;
+# callers must not parse the log line (a tagged ref defeats [^:]+ greps).
 verify_build_artifact() {
   local img="$1" ref="$2"
+  ARTIFACT_STATE="UNAVAILABLE"
   case "$ref" in
     *-docker.pkg.dev/*)
       local repo="${ref%:*}"
       run_capture gcloud artifacts docker images list "$repo" --include-tags --format=json
       if [ "$CAP_RC" -ne 0 ]; then
         print_stderr_once "gcloud artifacts docker images list"
+        if is_arg_error; then
+          warn "Artifact list rejected an argument; falling back to describe $ref."
+          run_capture gcloud artifacts docker images describe "$ref" --format=json
+          if [ "$CAP_RC" -eq 0 ]; then
+            ARTIFACT_STATE="FOUND"
+            log "Artifact read-back for $ref: FOUND"
+            return 0
+          fi
+          print_stderr_once "gcloud artifacts docker images describe"
+          if is_not_found; then
+            ARTIFACT_STATE="MISSING"
+            log "Artifact read-back for $ref: MISSING"
+            warn "Tag $(tag_of_image "$ref") not listed in Artifact Registry yet; rollout will surface a pull failure if it stays missing."
+            return 0
+          fi
+        fi
         warn "Artifact read-back unavailable for $repo; deployment image gate will decide."
         return 0
       fi
@@ -738,12 +834,22 @@ verify_build_artifact() {
       found="$(python3 - "$CAP_OUT" "$(tag_of_image "$ref")" <<'PYEOF'
 import json, sys
 try:
-    items = json.load(open(sys.argv[1]))
-except Exception:
+    d = json.load(open(sys.argv[1]))
+except Exception as e:
+    print("artifact list parse failed: %s" % e, file=sys.stderr)
     print("PARSE_ERROR"); sys.exit(0)
+if isinstance(d, dict):
+    items = d.get("items") if isinstance(d.get("items"), list) else [d]
+elif isinstance(d, list):
+    items = d
+else:
+    items = []
 tag = sys.argv[2]
-for it in items:
-    for t in it.get("tags", []) or []:
+for it in [e for e in items if isinstance(e, dict)]:
+    tags = it.get("tags") or []
+    if isinstance(tags, str):
+        tags = [tags]
+    for t in tags:
         if str(t).rsplit(":", 1)[-1] == tag or str(t) == tag:
             print("FOUND"); sys.exit(0)
     if str(it.get("tag", "")).rsplit(":", 1)[-1] == tag:
@@ -751,6 +857,7 @@ for it in items:
 print("MISSING")
 PYEOF
 )"
+      ARTIFACT_STATE="$found"
       log "Artifact read-back for $ref: $found"
       if [ "$found" = "MISSING" ]; then warn "Tag $(tag_of_image "$ref") not listed in Artifact Registry yet; rollout will surface a pull failure if it stays missing."; fi
       ;;
@@ -777,8 +884,15 @@ discover_deployment() {
   DEP_NAME="$(python3 - "$CAP_OUT" "$expected" <<'PYEOF'
 import json, sys
 try:
-    items = (json.load(open(sys.argv[1])) or {}).get("items", []) or []
-except Exception:
+    d = json.load(open(sys.argv[1]))
+    if isinstance(d, list):
+        d = next((e for e in d if isinstance(e, dict)), {})
+    items = (d or {}).get("items", []) or []
+    if not items and isinstance(d, dict) and d.get("metadata"):
+        items = [d]
+    items = [e for e in items if isinstance(e, dict)]
+except Exception as e:
+    print("deployments list parse failed: %s" % e, file=sys.stderr)
     items = []
 names = [str((i.get("metadata", {}) or {}).get("name", "")) for i in items]
 exp = sys.argv[2]
@@ -815,7 +929,7 @@ read_deployment() {
 # terminal-failure detection. 10s intervals, elapsed prints, diagnostics at
 # 150s, hard cap TIMEOUT (default 300).
 rollout_poll() {
-  local ns="$1" dep="$2" timeout="${3:-300}" start=$SECONDS elapsed=0 dumped=0 bad_since=-1 read_strikes=0
+  local ns="$1" dep="$2" timeout="${3:-300}" start=$SECONDS elapsed=0 dumped=0 bad_since=-1 read_strikes=0 parse_strikes=0
   log "Waiting for rollout $ns/$dep (cap ${timeout}s)"
   while [ $((SECONDS - start)) -lt "$timeout" ]; do
     elapsed=$((SECONDS - start))
@@ -837,8 +951,13 @@ rollout_poll() {
 import json, sys
 try:
     d = json.load(open(sys.argv[1]))
-except Exception:
+except Exception as e:
+    print("deployment parse failed: %s" % e, file=sys.stderr)
     print("PARSE_ERROR"); sys.exit(0)
+if isinstance(d, list):
+    d = next((e for e in d if isinstance(e, dict)), {})
+if not isinstance(d, dict):
+    d = {}
 spec = d.get("spec", {}) or {}
 status = d.get("status", {}) or {}
 replicas = spec.get("replicas", 1)
@@ -861,8 +980,15 @@ PYEOF
       podinfo="$(python3 - "$CAP_OUT" <<'PYEOF'
 import json, sys
 try:
-    items = (json.load(open(sys.argv[1])) or {}).get("items", []) or []
-except Exception:
+    d = json.load(open(sys.argv[1]))
+    if isinstance(d, list):
+        d = next((e for e in d if isinstance(e, dict)), {})
+    items = (d or {}).get("items", []) or []
+    if not items and isinstance(d, dict) and d.get("metadata"):
+        items = [d]
+    items = [e for e in items if isinstance(e, dict)]
+except Exception as e:
+    print("pods parse failed: %s" % e, file=sys.stderr)
     print("pods:parse-error"); sys.exit(0)
 total = 0; ready = 0; bad = []
 for p in items:
@@ -887,10 +1013,19 @@ PYEOF
     log "Rollout $ns/$dep: $verdict $podinfo (elapsed ${elapsed}s)"
     case "$verdict" in
       READY) return 0 ;;
+      PARSE_ERROR*)
+        parse_strikes=$((parse_strikes+1))
+        warn "Deployment JSON parse failed (strike $parse_strikes/3, elapsed ${elapsed}s); detail on stderr above."
+        if [ "$parse_strikes" -ge 3 ]; then
+          rollout_diagnostics "$ns" "$dep"
+          return 1
+        fi
+        ;;
       TERMINAL:*)
         warn "Rollout $ns/$dep terminal: $verdict"
         rollout_diagnostics "$ns" "$dep"
         return 1 ;;
+      *) parse_strikes=0 ;;
     esac
     case "$podinfo" in
       *BAD:*)
@@ -939,8 +1074,13 @@ svc_info() {
 import json, sys
 try:
     d = json.load(open(sys.argv[1]))
-except Exception:
+except Exception as e:
+    print("service parse failed: %s" % e, file=sys.stderr)
     print(""); sys.exit(0)
+if isinstance(d, list):
+    d = next((e for e in d if isinstance(e, dict)), {})
+if not isinstance(d, dict):
+    d = {}
 ing = ((d.get("status", {}) or {}).get("loadBalancer", {}) or {}).get("ingress", []) or []
 for e in ing:
     if e.get("ip"):
@@ -966,8 +1106,13 @@ svc_verdict() {
 import json, sys
 try:
     s = json.load(open(sys.argv[1]))
-except Exception:
+except Exception as e:
+    print("service parse failed: %s" % e, file=sys.stderr)
     print("PARSE_ERROR"); sys.exit(0)
+if isinstance(s, list):
+    s = next((e for e in s if isinstance(e, dict)), {})
+if not isinstance(s, dict):
+    s = {}
 spec = s.get("spec", {}) or {}
 ports = spec.get("ports", []) or []
 tp = sys.argv[3]
@@ -984,6 +1129,10 @@ if ports:
 # selector must match the deployment pod labels when both are readable
 try:
     dep = json.load(open(sys.argv[2])) if sys.argv[2] else {}
+    if isinstance(dep, list):
+        dep = next((e for e in dep if isinstance(e, dict)), {})
+    if not isinstance(dep, dict):
+        dep = {}
     labels = (((dep.get("spec", {}) or {}).get("template", {}) or {}).get("metadata", {}) or {}).get("labels", {}) or {}
     sel = spec.get("selector", {}) or {}
     if labels and sel:
@@ -1555,8 +1704,15 @@ record_v1_prod() {
     V1_PROD_IMAGE_ID="$(python3 - "$CAP_OUT" "$ref" <<'PYEOF'
 import json, sys
 try:
-    items = (json.load(open(sys.argv[1])) or {}).get("items", []) or []
-except Exception:
+    d = json.load(open(sys.argv[1]))
+    if isinstance(d, list):
+        d = next((e for e in d if isinstance(e, dict)), {})
+    items = (d or {}).get("items", []) or []
+    if not items and isinstance(d, dict) and d.get("metadata"):
+        items = [d]
+    items = [e for e in items if isinstance(e, dict)]
+except Exception as e:
+    print("pods parse failed: %s" % e, file=sys.stderr)
     print(""); sys.exit(0)
 ref = sys.argv[2]
 base = ref.split("@")[0].rsplit("/", 1)[-1].split(":")[0]
@@ -1612,7 +1768,8 @@ deploy_phase() {
     # One corrective resubmit when the artifact tag is genuinely missing
     # (a resume would otherwise skip the build forever on the same failure).
     local art_found=""
-    art_found="$(verify_build_artifact "$img" "$ref" 2>&1 | grep -oE 'Artifact read-back for [^:]+: [A-Z_]+' | tail -n 1)"
+    verify_build_artifact "$img" "$ref"
+    art_found="$ARTIFACT_STATE"
     case "$art_found" in
       *MISSING*)
         warn "Rollout failed and the artifact tag is MISSING; resubmitting the build once."
@@ -1645,8 +1802,15 @@ pod_readiness() {
   python3 - "$CAP_OUT" <<'PYEOF'
 import json, sys
 try:
-    items = (json.load(open(sys.argv[1])) or {}).get("items", []) or []
-except Exception:
+    d = json.load(open(sys.argv[1]))
+    if isinstance(d, list):
+        d = next((e for e in d if isinstance(e, dict)), {})
+    items = (d or {}).get("items", []) or []
+    if not items and isinstance(d, dict) and d.get("metadata"):
+        items = [d]
+    items = [e for e in items if isinstance(e, dict)]
+except Exception as e:
+    print("pods parse failed: %s" % e, file=sys.stderr)
     print("PARSE_ERROR"); sys.exit(0)
 total = 0; ready = 0; bad = []; images = []
 for p in items:
@@ -1786,8 +1950,15 @@ find_v1_revision() {
   python3 - "$CAP_OUT" "$dep" "${V1_PROD_REF:-}" <<'PYEOF'
 import json, sys
 try:
-    items = (json.load(open(sys.argv[1])) or {}).get("items", []) or []
-except Exception:
+    d = json.load(open(sys.argv[1]))
+    if isinstance(d, list):
+        d = next((e for e in d if isinstance(e, dict)), {})
+    items = (d or {}).get("items", []) or []
+    if not items and isinstance(d, dict) and d.get("metadata"):
+        items = [d]
+    items = [e for e in items if isinstance(e, dict)]
+except Exception as e:
+    print("replicasets parse failed: %s" % e, file=sys.stderr)
     print(""); sys.exit(0)
 dep, v1ref = sys.argv[2], sys.argv[3]
 def tag(ref):

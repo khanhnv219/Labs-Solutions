@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
 # GSP345 Build Infrastructure with Terraform on Google Cloud: Challenge Lab
-# marker: fix4-2026-12-17
+# marker: fix5-2026-12-18
+# fix5 (2026-12-18 sweep vs GSP399/GSP322 live error classes): describe
+# --format=json consumers (subnet, firewall) normalise list-wrapped
+# [{...}] payloads and report a non-empty verdict tail; the gsutil
+# fallback promised since fix4 now exists (storage_ls/bucket_location),
+# with tool failure distinguished from an empty listing; the REST
+# instance parser tolerates rows with missing keys instead of KeyError.
 # fix4 (audit 2026-12-17): top-level `local` removed (set -u landmine at
 # stage 5), stage-5 destroy confirmation requires a successful instance
 # list, stage-3 resume-after-migration guard, workdir project guard
@@ -20,7 +26,7 @@
 # terraform/state, e2-standard-2 (Task 4), firewall tf-firewall tcp/80.
 set -uo pipefail
 
-MARKER="fix4-2026-12-17"
+MARKER="fix5-2026-12-18"
 echo "=== GSP345 script marker: $MARKER ==="
 echo "ALIGN-ON-LAB-OPEN: provider ~> 6.0 + network module 10.0.0, bucket location US, backend prefix terraform/state, subnet-01 10.10.10.0/24, subnet-02 10.10.20.0/24, e2-standard-2, tf-firewall tcp/80 from 0.0.0.0/0 come from the lab text; if your panel differs, stop and align."
 echo "ALIGN-ON-LAB-OPEN: network module 10.0.0 declares google provider >= 3.83, < 7 (registry, checked 2026-12-15), so ~> 6.0 resolves; the script prints the resolved provider + module versions after every init and warns on drift."
@@ -52,8 +58,30 @@ else
   warn "gcloud compute instances unavailable; falling back to Compute REST API."
   USE_REST=1
 fi
-gcloud storage ls --help >/dev/null 2>&1 && info "CLI route: gcloud storage" \
-  || warn "gcloud storage not found; will try gsutil for backend verification."
+STORAGE_CLI=""
+if gcloud storage ls --help >/dev/null 2>&1; then
+  STORAGE_CLI="gcloud"; info "CLI route: gcloud storage"
+elif command -v gsutil >/dev/null 2>&1; then
+  STORAGE_CLI="gsutil"; info "CLI route: gsutil (gcloud storage absent in this build)"
+else
+  warn "Neither gcloud storage nor gsutil found; backend-state verification will fail loudly at stage 3."
+fi
+
+storage_ls() { # gs://bucket/prefix/ -> listing on stdout; rc 127 only when no listing tool exists (an empty prefix is a normal empty listing, not a tool failure)
+  case "$STORAGE_CLI" in
+    gcloud) gcloud storage ls "$1" --project "$PROJECT_ID" 2>/dev/null ;;
+    gsutil) gsutil ls "$1" 2>/dev/null || true ;; # gsutil exits 1 on an empty prefix; that is an empty listing, not a tool failure
+    *) return 127 ;;
+  esac
+}
+
+bucket_location() { # -> location string on stdout; rc 127 when no storage tool exists
+  case "$STORAGE_CLI" in
+    gcloud) gcloud storage buckets describe "gs://$BUCKET_NAME" --project "$PROJECT_ID" --format='value(location)' 2>/dev/null ;;
+    gsutil) gsutil ls -L -b "gs://$BUCKET_NAME" 2>/dev/null | sed -n 's/^[[:space:]]*Location constraint:[[:space:]]*//p' | head -1 ;;
+    *) return 127 ;;
+  esac
+}
 
 list_instances() {
   if [ "$USE_REST" = "0" ]; then
@@ -78,11 +106,16 @@ try:
     d=json.load(sys.stdin)
 except Exception as e:
     print("PARSE_ERROR", e, file=sys.stderr); sys.exit(2)
+if isinstance(d,list): d=d[0] if d and isinstance(d[0],dict) else {}
+if not isinstance(d,dict):
+    print("PARSE_ERROR top-level is not an object", file=sys.stderr); sys.exit(2)
 if "error" in d:
     print("API_ERROR", d["error"], file=sys.stderr); sys.exit(3)
-for scope,v in d.get("items",{}).items():
-  for i in v.get("instances",[]):
-    print(i["name"], i["zone"].rsplit("/",1)[-1], i["machineType"].rsplit("/",1)[-1], i["id"], i["status"])'
+for scope,v in (d.get("items") or {}).items():
+  if not isinstance(v,dict): continue
+  for i in v.get("instances",[]) or []:
+    if not isinstance(i,dict) or not i.get("name"): continue
+    print(i.get("name",""), str(i.get("zone","")).rsplit("/",1)[-1], str(i.get("machineType","")).rsplit("/",1)[-1], i.get("id",""), i.get("status",""))'
   fi
 }
 
@@ -216,7 +249,7 @@ prompt_value() { # varname label pattern-hint
   local var="$1" label="$2" hint="$3" val="" tries=0
   val="$(printf '%s' "${!var:-}")"
   if [ -n "$val" ]; then
-    echo "$val" | grep -Eq '^[a-z0-9][a-z0-9._-]{1,61}[a-z0-9]$' || die "Pre-set $var='$val' is not a valid Google Cloud name."
+    grep -Eq '^[a-z0-9][a-z0-9._-]{1,61}[a-z0-9]$' <<<"$val" || die "Pre-set $var='$val' is not a valid Google Cloud name."
     info "Using pre-set $var: $val"
     return 0
   fi
@@ -225,7 +258,7 @@ prompt_value() { # varname label pattern-hint
       die "Input closed (EOF) while waiting for $label. Rerun interactively, or export $var first."
     fi
     val="$(echo "$val" | tr -d '[:space:]')"
-    if echo "$val" | grep -Eq '^[a-z0-9][a-z0-9._-]{1,61}[a-z0-9]$'; then
+    if grep -Eq '^[a-z0-9][a-z0-9._-]{1,61}[a-z0-9]$' <<<"$val"; then
       printf -v "$var" '%s' "$val"
       return 0
     fi
@@ -666,6 +699,8 @@ try:
     s = json.load(sys.stdin)
 except Exception:
     print("PARSE_ERROR"); sys.exit(0)
+if isinstance(s,list): s=s[0] if s and isinstance(s[0],dict) else {}
+if not isinstance(s,dict): print("PARSE_ERROR top-level is not an object"); sys.exit(0)
 net = (s.get("network") or "").rstrip("/").split("/")[-1]
 if net != os.environ["VPC"]: print("MISMATCH network=" + (net or "?"))
 elif s.get("ipCidrRange") != os.environ["CIDR"]: print("MISMATCH cidr=" + str(s.get("ipCidrRange")))
@@ -673,7 +708,8 @@ else: print("MATCH")
 ' > /tmp/gsp345-subnet.verdict 2>/dev/null || true
   local verdict
   verdict="$(cat /tmp/gsp345-subnet.verdict 2>/dev/null)"
-  [ "$verdict" = "MATCH" ] || die "Subnet $name verdict: $verdict (lab needs $cidr on $VPC_NAME). The Task 6 checker would fail - inspect the subnet and rerun."
+  [ -n "$verdict" ] || verdict="EMPTY(no verdict printed)"
+  [ "$verdict" = "MATCH" ] || die "Subnet $name verdict: $verdict (lab needs $cidr on $VPC_NAME). Describe head: $(printf '%s' "$json" | head -c 200). The Task 6 checker would fail - inspect the subnet and rerun."
   info "Read-back verified: $name = $cidr on $VPC_NAME."
 }
 
@@ -728,7 +764,7 @@ if [ "$STAGE" -lt 3 ]; then
   # but died before save_stage 3, rewriting main.tf WITHOUT the backend and
   # running plain init would fail on the backend change. Detect the remote
   # state object first and take the verify-only path.
-  _pre_ls="$(gcloud storage ls "gs://$BUCKET_NAME/terraform/state/" --project "$PROJECT_ID" 2>/dev/null)" || true
+  _pre_ls="$(storage_ls "gs://$BUCKET_NAME/terraform/state/")" || true
   if grep -q tfstate <<<"$_pre_ls"; then
     info "Remote state already exists in gs://$BUCKET_NAME/terraform/state/ (previous run migrated). Verifying instead of re-migrating."
     write_storage_tf 1
@@ -748,8 +784,8 @@ if [ "$STAGE" -lt 3 ]; then
   tf_apply "Task 3 create backend bucket"
   info "Bucket check:"
   bucket_loc=""
-  bucket_loc="$(gcloud storage buckets describe "gs://$BUCKET_NAME" --project "$PROJECT_ID" --format='value(location)' 2>/dev/null || true)"
-  [ -n "$bucket_loc" ] || die "Bucket gs://$BUCKET_NAME not readable after apply. Check Cloud Storage in the Console, then rerun."
+  bucket_loc="$(bucket_location)" || bucket_loc=""
+  [ -n "$bucket_loc" ] || die "Bucket gs://$BUCKET_NAME not readable after apply (storage CLI route: ${STORAGE_CLI:-none}). Check Cloud Storage in the Console, then rerun."
   info "Bucket gs://$BUCKET_NAME location: $bucket_loc (lab text: US)"
   [ "$bucket_loc" = "US" ] || warn "Bucket location is $bucket_loc, lab text says US - the checker may inspect it."
   write_main_tf 1 0 0 "$MT1" "\"$NET0\"" "\"$SUB1\"" "\"$SUB2\"" "$MT2"
@@ -757,11 +793,14 @@ if [ "$STAGE" -lt 3 ]; then
   terraform init -migrate-state -force-copy -input=false \
     || die "State migration failed. If prompted interactively in your session, rerun: terraform init -migrate-state and answer yes."
   # SIGPIPE-safe (sweep 2026-12-16): capture listings first; 'ls | grep -q' under pipefail false-negatives.
-  state_ls="$(gcloud storage ls "gs://$BUCKET_NAME/terraform/state/" --project "$PROJECT_ID" 2>/dev/null)" || true
+  state_ls=""; state_ls_rc=0
+  state_ls="$(storage_ls "gs://$BUCKET_NAME/terraform/state/")" || state_ls_rc=$?
   if grep -q tfstate <<<"$state_ls"; then
     info "Remote state object confirmed in gs://$BUCKET_NAME/terraform/state/."
+  elif [ "$state_ls_rc" = "127" ]; then
+    die "No storage listing tool (gcloud storage / gsutil) to verify the migrated state. Install one or verify manually in Cloud Storage; do not continue on unverified state."
   else
-    die "State object not found in gs://$BUCKET_NAME/terraform/state/ after migration. Verify with: gcloud storage ls gs://$BUCKET_NAME/terraform/state/ - do not continue on local state."
+    die "State object not found in gs://$BUCKET_NAME/terraform/state/ after migration (listing was empty). Verify in Cloud Storage - do not continue on local state."
   fi
   remote_state="$(terraform state list 2>/dev/null)" || true
   grep -q 'module.instances.google_compute_instance.tf-instance-1' <<<"$remote_state" \
@@ -869,26 +908,37 @@ check_instance() { # name subnet
 }
 check_instance tf-instance-1 subnet-01
 check_instance tf-instance-2 subnet-02
-FW_JSON="$(gcloud compute firewall-rules describe tf-firewall --project "$PROJECT_ID" --format=json 2>/dev/null || true)"
-FW_VERDICT="$(printf '%s' "$FW_JSON" | VPC="$VPC_NAME" python3 -c '
+fw_verdict() { # stdin: firewall-rules describe JSON -> MATCH/MISMATCH/PARSE_ERROR (list-wrapped [{...}] normalised)
+  VPC="$VPC_NAME" python3 -c '
 import json, os, sys
 try:
     r = json.load(sys.stdin)
 except Exception:
     print("PARSE_ERROR"); sys.exit(0)
+if isinstance(r,list): r=r[0] if r and isinstance(r[0],dict) else {}
+if not isinstance(r,dict): print("PARSE_ERROR top-level is not an object"); sys.exit(0)
 net = (r.get("network") or "").rstrip("/").split("/")[-1]
 allowed = r.get("allowed") or []
 ok = net == os.environ["VPC"] and not r.get("disabled") and not r.get("denied") \
   and sorted(r.get("sourceRanges") or []) == ["0.0.0.0/0"] \
-  and len(allowed) == 1 and (allowed[0].get("IPProtocol") or "").lower() == "tcp" \
+  and len(allowed) == 1 and isinstance(allowed[0],dict) and (allowed[0].get("IPProtocol") or "").lower() == "tcp" \
   and [str(p) for p in (allowed[0].get("ports") or [])] == ["80"]
 print("MATCH" if ok else "MISMATCH")
-' 2>/dev/null)"
+'
+}
+FW_JSON="$(gcloud compute firewall-rules describe tf-firewall --project "$PROJECT_ID" --format=json 2>/tmp/gsp345-fw.err || true)"
+FW_VERDICT="$(printf '%s' "$FW_JSON" | fw_verdict 2>/dev/null)"
+[ -n "$FW_VERDICT" ] || FW_VERDICT="EMPTY(no verdict printed)"
 echo "--- tf-firewall verdict: $FW_VERDICT"
-[ "$FW_VERDICT" = "MATCH" ] || FAILURES="$FAILURES firewall=$FW_VERDICT"
-final_state_ls="$(gcloud storage ls "gs://$BUCKET_NAME/terraform/state/" --project "$PROJECT_ID" 2>/dev/null)" || true
-grep -q tfstate <<<"$final_state_ls" \
-  || FAILURES="$FAILURES remote-state-missing"
+[ "$FW_VERDICT" = "MATCH" ] || FAILURES="$FAILURES firewall=$FW_VERDICT(describe-stderr: $(tail -n 1 /tmp/gsp345-fw.err 2>/dev/null | tr '\n' ' ' | head -c 120))"
+final_state_ls=""; final_ls_rc=0
+final_state_ls="$(storage_ls "gs://$BUCKET_NAME/terraform/state/")" || final_ls_rc=$?
+if [ "$final_ls_rc" = "127" ]; then
+  FAILURES="$FAILURES remote-state-unverifiable(no storage listing tool)"
+else
+  grep -q tfstate <<<"$final_state_ls" \
+    || FAILURES="$FAILURES remote-state-missing"
+fi
 IP1="$(describe_field tf-instance-1 "$ZONE" 'networkInterfaces[0].networkIP')"
 IP2="$(describe_field tf-instance-2 "$ZONE" 'networkInterfaces[0].networkIP')"
 info "Internal IPs: tf-instance-1=$IP1 tf-instance-2=$IP2 (firewall allows tcp/80 from 0.0.0.0/0 on $VPC_NAME)."

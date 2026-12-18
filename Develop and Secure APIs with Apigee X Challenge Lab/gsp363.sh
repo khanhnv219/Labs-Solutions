@@ -1,8 +1,14 @@
 #!/usr/bin/env bash
 # GSP363 Develop and Secure APIs with Apigee X: Challenge Lab (course 714)
-# SCRIPT_MARKER=fix4-2026-12-17
+# SCRIPT_MARKER=fix5-2026-12-18
+# fix5 (2026-12-18 sweep vs GSP399/GSP322 live error classes): every JSON
+# consumer normalises list-wrapped payloads ([{...}]); the prompted Project
+# ID is persisted into gcloud config (the CLI ignores GOOGLE_CLOUD_PROJECT,
+# so the prompt path ran later gcloud calls against an unset project);
+# ssh gets a gated ConnectTimeout and the remote curl a -m cap so a hung
+# connect fails into the poll counters instead of stalling the poll.
 set -u
-MARKER="fix4-2026-12-17"
+MARKER="fix5-2026-12-18"
 
 # ---------- globals (initialised before first use; set -u safe) ----------
 PROJECT_ID=""; PROJECT_NUMBER=""; INSTANCE_NAME=""; ENV_NAME="eval"; SA=""
@@ -45,6 +51,7 @@ raw=sys.stdin.read()
 try: d=json.loads(raw)
 except Exception as e: print("PARSE_FAIL "+str(e),file=sys.stderr); sys.exit(2)
 if isinstance(d,dict) and "error" in d: print("ERROR_OBJ "+json.dumps(d["error"])[:300],file=sys.stderr); sys.exit(3)
+if isinstance(d,list): d=d[0] if d and isinstance(d[0],dict) and "instances" in d[0] else {"instances":d}
 insts=d.get("instances",[]) if isinstance(d,dict) else []
 cands=[]
 for i in insts:
@@ -67,6 +74,7 @@ raw=sys.stdin.read()
 try: d=json.loads(raw)
 except Exception as e: print("PARSE_FAIL "+str(e),file=sys.stderr); sys.exit(2)
 if isinstance(d,dict) and "error" in d: print("ERROR_OBJ "+json.dumps(d["error"])[:300],file=sys.stderr); sys.exit(3)
+if isinstance(d,list): d=d[0] if d and isinstance(d[0],dict) else {}
 st=str(d.get("state","")).strip().upper().replace("STATE_","")
 print((st or "EMPTY")+" "+str(d.get("location","")))
 '
@@ -79,6 +87,7 @@ raw=sys.stdin.read()
 try: d=json.loads(raw)
 except Exception as e: print("PARSE_FAIL "+str(e),file=sys.stderr); sys.exit(2)
 if isinstance(d,dict) and "error" in d: print("ERROR_OBJ "+json.dumps(d["error"])[:300],file=sys.stderr); sys.exit(3)
+if isinstance(d,list) and d and isinstance(d[0],dict) and "environments" in d[0]: d=d[0]
 items=d if isinstance(d,list) else (d.get("environments",[]) if isinstance(d,dict) else [])
 names=[]
 for it in items:
@@ -97,6 +106,7 @@ raw=sys.stdin.read()
 try: d=json.loads(raw)
 except Exception as e: print("PARSE_FAIL "+str(e),file=sys.stderr); sys.exit(2)
 if isinstance(d,dict) and "error" in d: print("ERROR_OBJ "+json.dumps(d["error"])[:300],file=sys.stderr); sys.exit(3)
+if isinstance(d,list) and d and isinstance(d[0],dict) and ("policy" in d[0] or "policies" in d[0]): d=d[0]
 if isinstance(d,list): items=d
 elif isinstance(d,dict): items=d.get("policy") or d.get("policies") or []
 else: items=[]
@@ -117,6 +127,7 @@ raw=sys.stdin.read()
 try: d=json.loads(raw)
 except Exception as e: print("PARSE_FAIL "+str(e),file=sys.stderr); sys.exit(2)
 if isinstance(d,dict) and "error" in d: print("ERROR_OBJ "+json.dumps(d["error"])[:300],file=sys.stderr); sys.exit(3)
+if isinstance(d,list): d=d[0] if d and isinstance(d[0],dict) else {}
 st=str(d.get("state","")).strip().upper().replace("STATE_","")
 print(st or "EMPTY")
 '
@@ -129,6 +140,7 @@ raw=sys.stdin.read()
 try: d=json.loads(raw)
 except Exception as e: print("PARSE_FAIL "+str(e),file=sys.stderr); sys.exit(2)
 if isinstance(d,dict) and "error" in d: print("ERROR_OBJ "+json.dumps(d["error"])[:300],file=sys.stderr); sys.exit(3)
+if isinstance(d,list) and d and isinstance(d[0],dict) and "environmentGroups" in d[0]: d=d[0]
 if isinstance(d,dict) and "hostnames" in d: groups=[d]
 elif isinstance(d,dict): groups=d.get("environmentGroups",[])
 elif isinstance(d,list): groups=d
@@ -155,6 +167,7 @@ raw=sys.stdin.read()
 try: d=json.loads(raw)
 except Exception as e: print("PARSE_FAIL "+str(e),file=sys.stderr); sys.exit(2)
 if isinstance(d,dict) and "error" in d: print("ERROR_OBJ "+json.dumps(d["error"])[:300],file=sys.stderr); sys.exit(3)
+if isinstance(d,list): d=d[0] if d and isinstance(d[0],dict) and "attachments" in d[0] else {"attachments":d}
 atts=d.get("attachments",[]) if isinstance(d,dict) else []
 names=[]
 for a in atts:
@@ -172,6 +185,7 @@ raw=sys.stdin.read()
 try: d=json.loads(raw)
 except Exception as e: print("PARSE_FAIL"); sys.exit(2)
 if isinstance(d,dict) and "error" in d: print("ERROR_OBJ"); sys.exit(0)
+if isinstance(d,list) and d and isinstance(d[0],dict) and "deployments" in d[0]: d=d[0]
 def norm(s):
     s=str(s).strip().upper().replace("STATE_","").replace("JOB_STATE_","")
     return s
@@ -197,6 +211,7 @@ raw=sys.stdin.read()
 try: d=json.loads(raw)
 except Exception: sys.exit(2)
 if isinstance(d,dict) and "error" in d: sys.exit(3)
+if isinstance(d,list): d=d[0] if d and isinstance(d[0],dict) else {}
 for c in d.get("credentials",[]) if isinstance(d,dict) else []:
     if not isinstance(c,dict): continue
     if str(c.get("status","approved")).strip().lower() not in ("approved",""): continue
@@ -217,6 +232,7 @@ raw=sys.stdin.read()
 try: d=json.loads(raw)
 except Exception as e: print("MISMATCH unparseable: "+str(e)); sys.exit(1)
 if isinstance(d,dict) and "error" in d: print("MISMATCH error object: "+json.dumps(d["error"])[:200]); sys.exit(1)
+if isinstance(d,list): d=d[0] if d and isinstance(d[0],dict) else {}
 bad=[]
 def chk(cond,msg):
     if not cond: bad.append(msg)
@@ -252,8 +268,9 @@ import json,sys
 role, member = sys.argv[1], sys.argv[2]
 try: d=json.load(sys.stdin)
 except Exception: sys.exit(2)
-for b in d.get("bindings",[]):
-    if b.get("role")==role and member in (b.get("members") or []): sys.exit(0)
+if isinstance(d,list): d=d[0] if d and isinstance(d[0],dict) else {}
+for b in d.get("bindings",[]) if isinstance(d,dict) else []:
+    if isinstance(b,dict) and b.get("role")==role and member in (b.get("members") or []): sys.exit(0)
 sys.exit(1)
 ' "$role" "$member"
 }
@@ -276,9 +293,14 @@ import json,sys
 raw=sys.stdin.read()
 try: d=json.loads(raw)
 except Exception: sys.exit(0)
+if isinstance(d,list): d=d[0] if d and isinstance(d[0],dict) else {}
 if isinstance(d,dict) and isinstance(d.get("error"),dict):
     e=d["error"]; print(str(e.get("code",""))+" "+str(e.get("message",""))[:300])
 '
+}
+
+set_gcloud_project() { # the gcloud CLI reads its config project, NOT GOOGLE_CLOUD_PROJECT; without this the prompt path leaves every later gcloud call without --project running against an unset project
+  gcloud config set project "$PROJECT_ID" >/dev/null 2>&1 || die "cannot set gcloud config project to $PROJECT_ID; later gcloud calls without --project would run against the wrong/unset project"
 }
 
 prompt_project_id() { # validated prompt; EOF dies; diagnostics to stderr, value to stdout
@@ -662,7 +684,7 @@ SSH_FLAGS=""
 vm_http() { # $1=method $2=path+query $3=use-key(0/1) $4=json-body-or-empty ; sets VM_CODE/VM_BODY/VM_ERR/VM_RC
   local method="$1"; local pathq="$2"; local usekey="$3"; local jbody="${4:-}"
   VM_CODE="000"; VM_BODY=""; VM_ERR=""; VM_RC=0
-  local remote="curl -s -k -w '\n__HTTP__%{http_code}' -X $method 'https://${HOSTNAME_EVAL}${pathq}'"
+  local remote="curl -s -k -m 20 -w '\n__HTTP__%{http_code}' -X $method 'https://${HOSTNAME_EVAL}${pathq}'"
   if [ -n "$jbody" ]; then remote="$remote -H 'Content-Type: application/json' --data-binary '$jbody'"; fi
   if [ "$usekey" = 1 ]; then remote="$remote -H 'Key: $KEY'"; fi
   local outf=""; local errf=""; outf=$(mktemp); errf=$(mktemp)
@@ -673,6 +695,18 @@ vm_http() { # $1=method $2=path+query $3=use-key(0/1) $4=json-body-or-empty ; se
   VM_CODE=$(printf %s "$out" | sed -n 's/^__HTTP__//p' | tail -1)
   if [ -n "$VM_CODE" ]; then VM_BODY=$(printf %s "$out" | sed '$d'); else VM_CODE="000"; VM_BODY="$out"; fi
   return 0
+}
+
+build_ssh_flags() { # sets SSH_FLAGS from whole-token help checks; dies if IAP is unavailable in this gcloud build
+  local ssh_help=""; ssh_help=$(gcloud compute ssh --help 2>&1) || ssh_help=""
+  SSH_FLAGS=""
+  if printf %s "$ssh_help" | flag_present "--tunnel-through-iap"; then SSH_FLAGS="--tunnel-through-iap"; else die "gcloud compute ssh lacks --tunnel-through-iap in this build; cannot reach the test VM via IAP"; fi
+  if printf %s "$ssh_help" | flag_present "--force-key-file-overwrite"; then SSH_FLAGS="$SSH_FLAGS --force-key-file-overwrite"; echo "ssh route: IAP + --force-key-file-overwrite (both whole-token verified in help)"
+  else echo "ssh route: IAP only (--force-key-file-overwrite absent in this gcloud build; dropped)"; fi
+  if printf %s "$ssh_help" | flag_present "--quiet"; then SSH_FLAGS="$SSH_FLAGS --quiet"; echo "ssh route: + --quiet (suppresses first-connect prompts that would hang the poll)"
+  else echo "ssh route: --quiet not listed in help; first IAP connect may prompt in Cloud Shell - answer it if the poll stalls"; fi
+  if printf %s "$ssh_help" | flag_present "--ssh-flag"; then SSH_FLAGS="$SSH_FLAGS --ssh-flag=-oConnectTimeout=15"; echo "ssh route: + ConnectTimeout=15 (a hung connect fails into the ssh_fails counter instead of stalling the poll)"
+  else echo "ssh route: --ssh-flag not listed in help; connect hangs rely on the remote curl -m 20 cap"; fi
 }
 
 vm_http_expect() { # label method pathq usekey jbody expect-code body-must-contain(F fixed, may be empty)
@@ -705,6 +739,7 @@ main() {
     PROJECT_ID=$(prompt_project_id) || die "Project ID prompt failed (EOF or invalid input)"
   fi
   export PROJECT_ID GOOGLE_CLOUD_PROJECT="$PROJECT_ID"
+  set_gcloud_project
   echo "PROJECT_ID=$PROJECT_ID"
   local perr=""; perr=$(mktemp)
   PROJECT_NUMBER=$(gcloud projects describe "$PROJECT_ID" --format="value(projectNumber)" 2>"$perr") || PROJECT_NUMBER=""
@@ -898,7 +933,7 @@ main() {
   local NEED_POLICIES="AM-BuildTranslateRequest AM-BuildTranslateResponse AM-BuildLanguagesRequest JS-BuildLanguagesResponse VA-VerifyKey Q-EnforceQuota ML-LogTranslation AM-BuildErrorResponse"
   api_call GET "/organizations/$PROJECT_ID/apis/translate-v1"
   if [ "$API_CODE" = 200 ]; then
-    LATEST=$(printf %s "$API_BODY" | python3 -c "import json,sys; d=json.load(sys.stdin); r=d.get('revision',[]); r=r if isinstance(r,list) else [r]; print(r[-1] if r else '')" 2>/dev/null) || LATEST=""
+    LATEST=$(printf %s "$API_BODY" | python3 -c "import json,sys; d=json.load(sys.stdin); d=d[0] if isinstance(d,list) and d and isinstance(d[0],dict) else d; r=d.get('revision',[]) if isinstance(d,dict) else []; r=r if isinstance(r,list) else [r]; print(r[-1] if r else '')" 2>/dev/null) || LATEST=""
   else
     echo " translate-v1 GET http=$API_CODE (fresh import path)"
     LATEST=""
@@ -934,7 +969,7 @@ main() {
       api_call POST "/organizations/$PROJECT_ID/apis?action=import&name=translate-v1" "$WORK/bundle.zip" "application/octet-stream"
       api_expect "import bundle (octet-stream retry)" 200 201 || die "IMPORT FAILED (both content types; bodies above)"
     fi
-    REV=$(printf %s "$API_BODY" | python3 -c "import json,sys; print(json.load(sys.stdin).get('revision',''))" 2>/dev/null) || REV=""
+    REV=$(printf %s "$API_BODY" | python3 -c "import json,sys; d=json.load(sys.stdin); d=d[0] if isinstance(d,list) and d and isinstance(d[0],dict) else d; print(d.get('revision','') if isinstance(d,dict) else '')" 2>/dev/null) || REV=""
     [ -z "$REV" ] && die "IMPORT returned no revision: $(printf %s "$API_BODY" | head -c 400)"
     echo "Imported revision=$REV"
     # read-back gate: the imported revision must be readable with its policies before deploy
@@ -1029,6 +1064,7 @@ main() {
   printf %s "$API_BODY" | python3 -c "
 import json,sys
 d=json.load(sys.stdin)
+if isinstance(d,list): d=d[0] if d and isinstance(d[0],dict) else {}
 assert d.get('email')=='joe@example.com' and d.get('firstName')=='Joe' and d.get('lastName')=='Example', d
 print('developer read-back OK')
 " || die "developer read-back field mismatch: $(printf %s "$API_BODY" | head -c 400)"
@@ -1072,8 +1108,11 @@ print('developer read-back OK')
   vmline=$(printf %s "$vms" | python3 -c "
 import json,sys
 d=json.load(sys.stdin)
+if isinstance(d,dict): d=d.get('items',[])
+if not isinstance(d,list): d=[]
 names=[]
 for i in d:
+    if not isinstance(i,dict): continue
     names.append(i.get('name',''))
     if i.get('name')=='apigeex-test-vm':
         print(i.get('zone','')+' '+i.get('status','')); sys.exit(0)
@@ -1105,13 +1144,7 @@ print('NOTFOUND '+' '.join(names))
   done
 
   # ssh flag capability (whole-token help check; print the route used)
-  local ssh_help=""; ssh_help=$(gcloud compute ssh --help 2>&1) || ssh_help=""
-  SSH_FLAGS=""
-  if printf %s "$ssh_help" | flag_present "--tunnel-through-iap"; then SSH_FLAGS="--tunnel-through-iap"; else die "gcloud compute ssh lacks --tunnel-through-iap in this build; cannot reach the test VM via IAP"; fi
-  if printf %s "$ssh_help" | flag_present "--force-key-file-overwrite"; then SSH_FLAGS="$SSH_FLAGS --force-key-file-overwrite"; echo "ssh route: IAP + --force-key-file-overwrite (both whole-token verified in help)"
-  else echo "ssh route: IAP only (--force-key-file-overwrite absent in this gcloud build; dropped)"; fi
-  if printf %s "$ssh_help" | flag_present "--quiet"; then SSH_FLAGS="$SSH_FLAGS --quiet"; echo "ssh route: + --quiet (suppresses first-connect prompts that would hang the poll)"
-  else echo "ssh route: --quiet not listed in help; first IAP connect may prompt in Cloud Shell - answer it if the poll stalls"; fi
+  build_ssh_flags
 
   # readiness: real route POST /translate/v1?lang=de with valid Key; lean 300s poll with corrective re-checks
   echo "Polling real route POST /translate/v1?lang=de on https://$HOSTNAME_EVAL with valid Key (300s cap)..."
@@ -1164,6 +1197,7 @@ print('NOTFOUND '+' '.join(names))
   printf %s "$VM_BODY" | python3 -c "
 import json,sys
 d=json.load(sys.stdin)
+if isinstance(d,list): d=d[0] if d and isinstance(d[0],dict) else {}
 t=d.get('translated','')
 assert t and t!='Hello world!', d
 print('de translation OK:', t)
@@ -1182,6 +1216,7 @@ print('languages JSON array OK, entries:', len(d))
   printf %s "$VM_BODY" | python3 -c "
 import json,sys
 d=json.load(sys.stdin)
+if isinstance(d,list): d=d[0] if d and isinstance(d[0],dict) else {}
 t=d.get('translated','')
 assert t and t!='Hello world!', d
 print('default (es) translation OK:', t)
@@ -1207,7 +1242,9 @@ print('default (es) translation OK:', t)
 import json,sys
 try: d=json.load(sys.stdin)
 except Exception: sys.exit(1)
-for e in d if isinstance(d,list) else []:
+entries=d if isinstance(d,list) else (d.get('entries',[]) if isinstance(d,dict) else [])
+for e in entries:
+    if not isinstance(e,dict): continue
     tp=str(e.get('textPayload',''))
     if '|Hello world!|' in tp: print('log entry OK:', tp[:120]); sys.exit(0)
 sys.exit(1)

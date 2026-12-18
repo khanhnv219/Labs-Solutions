@@ -1,13 +1,17 @@
 #!/bin/bash
 # GSP330 Implement DevOps Workflows in Google Cloud: Challenge Lab - Part 1 (Tasks 1-3)
-# VERSION: fix4-2026-12-17
+# VERSION: fix5-2026-12-18
 # Aligned with focuses/13287 (Manual Last Updated November 20, 2026): dedicated Gitea
 # git-server VM (no GitHub account), manual Cloud Build triggers created via CLI.
 # fix3 audit patch: JSON verdicts + enforced read-backs, ALREADY_EXISTS resume,
 # stderr-honest polls, placeholder gate, Gitea API read-back, git SHA gates.
+# fix5 sweep (2026-12-18 live classes): list-wrapped describe JSON normalised in
+# every verdict, parse failures strike/die with tail (never a destructive
+# repair), trigger scope/flag variants fall back (global create, delete-recreate),
+# autoscaling repair carries --node-pool, stdout error tails printed.
 set -uo pipefail
 
-VERSION_MARKER="fix4-2026-12-17"
+VERSION_MARKER="fix5-2026-12-18"
 log()  { echo "[gsp330-1] $*"; }
 warn() { echo "[gsp330-1][WARN] $*" >&2; }
 die()  { echo "[gsp330-1][ERROR] $*" >&2; exit 1; }
@@ -43,6 +47,11 @@ prompt_required() { # VARNAME "prompt text"  (EOF dies; paste artefacts normalis
   printf -v "$var" '%s' "$val"
 }
 
+rc_tail() { # print the captured error tail: stderr, else stdout (gcloud sometimes reports on stdout)
+  if [ -n "$RC_ERR" ]; then printf '%s\n' "$RC_ERR" >&2
+  elif [ -n "$RC_OUT" ]; then printf '%s\n' "$RC_OUT" >&2; fi
+}
+
 run_capture() { # cmd...  -> RC_OUT RC_ERR RC_CODE (plain call only)
   local of ef
   of="$(mktemp)"; ef="$(mktemp)"
@@ -60,11 +69,11 @@ run_create_or_exists() { # label cmd...
   run_capture "$@"
   if [ "$RC_CODE" -eq 0 ]; then log "$label: created."; return 0; fi
   if is_already_exists "$RC_ERR" || is_already_exists "$RC_OUT"; then
-    log "$label: already exists (resume). gcloud said: $(printf '%s' "$RC_ERR" | head -n 1)"
+    log "$label: already exists (resume). gcloud said: $(printf '%s' "${RC_ERR:-$RC_OUT}" | head -n 1)"
     return 0
   fi
   warn "$label: create FAILED (rc=$RC_CODE). stderr:"
-  printf '%s\n' "$RC_ERR" >&2
+  rc_tail
   die "$label create failed"
 }
 
@@ -120,100 +129,131 @@ except Exception as e:
 
 def out(k, v): print("%s=%s" % (k, v))
 
-if name == "cluster":
-    st = str(data.get("status", "")).strip().upper()
-    loc = str(data.get("location", "")).rsplit("/", 1)[-1]
-    chan = str((data.get("releaseChannel") or {}).get("channel", "")).strip().upper()
-    pools = data.get("nodePools") or []
-    pool = pools[0] if pools else {}
-    auto = pool.get("autoscaling") or {}
-    enabled = bool(auto.get("enabled"))
-    mn = auto.get("minNodeCount", auto.get("min_node_count", ""))
-    mx = auto.get("maxNodeCount", auto.get("max_node_count", ""))
-    # total-min/max variants
-    if mn == "": mn = auto.get("totalMinNodeCount", "")
-    if mx == "": mx = auto.get("totalMaxNodeCount", "")
-    initial = 0; have_initial = False
-    for p in pools:
-        if isinstance(p.get("initialNodeCount"), int):
-            initial += p["initialNodeCount"]; have_initial = True
-    current = data.get("currentNodeCount", "")
-    out("STATUS", st); out("LOCATION", loc); out("CHANNEL", chan)
-    out("AUTOSCALING", "enabled" if enabled else "disabled")
-    out("MIN_NODES", mn); out("MAX_NODES", mx)
-    out("INITIAL_NODES", initial if have_initial else "")
-    out("CURRENT_NODES", current)
-    auto_ok = enabled and str(mn) == "2" and str(mx) == "6"
-    chan_ok = chan in ("REGULAR",)
-    out("AUTO_OK", "1" if auto_ok else "0")
-    out("CHAN_OK", "1" if chan_ok else "0")
-elif name == "ar_repo":
-    region = args[0] if args else ""
-    full = str(data.get("name", ""))
-    parts = full.split("/")
-    loc = ""
-    if "locations" in parts:
-        i = parts.index("locations")
-        if i + 1 < len(parts): loc = parts[i + 1]
-    fmt = str(data.get("format", "")).strip().upper()
-    desc = str(data.get("description", ""))
-    out("FORMAT", fmt); out("LOCATION", loc); out("DESCRIPTION", desc)
-    out("FORMAT_OK", "1" if fmt == "DOCKER" else "0")
-    out("LOC_OK", "1" if loc == region else "0")
-    out("DESC_OK", "1" if desc == "Awesome Lab" else "0")
-elif name == "trigger":
-    sa_email = args[0] if args else ""
-    want_steps = args[1] if len(args) > 1 else ""
-    nm = str(data.get("name", ""))
-    sa = str(data.get("serviceAccount", ""))
-    build = data.get("build") or {}
-    steps = build.get("steps") or []
-    out("NAME", nm); out("SA", sa); out("STEPS", len(steps))
-    out("SA_OK", "1" if (sa_email and sa.endswith(sa_email)) else "0")
-    out("STEPS_OK", "1" if (want_steps == "" or str(len(steps)) == str(want_steps)) else "0")
-    out("HAS_BUILD", "1" if steps else "0")
-elif name == "iam":
-    member, role = args[0], args[1]
-    has = "0"; cond = "none"
-    for b in data.get("bindings", []) or []:
-        if b.get("role") == role and member in (b.get("members") or []):
-            has = "1"
-            cond = "conditional" if b.get("condition") else "none"
-    out("HAS", has); out("CONDITION", cond)
-elif name == "api":
-    api = args[0]
-    en = "0"
-    rows = data if isinstance(data, list) else data.get("services", [])
-    for r in rows or []:
-        nm = str(r.get("name", ""))
-        st = str(r.get("state", "")).strip().upper()
-        if nm == api or nm.endswith("/" + api) or nm.endswith("services/" + api):
-            en = "1" if st in ("ENABLED", "") else "0"
-    out("ENABLED", en)
-elif name == "project_defaults":
-    items = ((data.get("commonInstanceMetadata") or {}).get("items")) or []
-    m = {str(i.get("key", "")): str(i.get("value", "")) for i in items if isinstance(i, dict)}
-    out("REGION", m.get("google-compute-default-region", ""))
-    out("ZONE", m.get("google-compute-default-zone", ""))
-elif name == "gitea_repo":
-    fn = str(data.get("full_name", ""))
-    out("FULL_NAME", fn)
-    out("OK", "1" if fn.lower() == "giteaadmin/sample-app" else "0")
-elif name == "git_server":
-    rows = data if isinstance(data, list) else []
-    found = "0"
-    for r in rows:
-        if str(r.get("name", "")) == "git-server":
-            found = "1"
-            out("STATUS", str(r.get("status", "")).strip().upper())
-            out("ZONE", str(r.get("zone", "")).rsplit("/", 1)[-1])
-            ip = ""
-            for ni in r.get("networkInterfaces") or []:
-                for ac in ni.get("accessConfigs") or []:
-                    if ac.get("natIP"): ip = ac["natIP"]
-            out("IP", ip)
-    out("FOUND", found)
+def first_dict(x):
+    # GSP399 lesson: describe --format=json may wrap the object in a list.
+    if isinstance(x, list):
+        for e in x:
+            if isinstance(e, dict):
+                return e
+        return {}
+    return x if isinstance(x, dict) else {}
+
+def dict_rows(x, *keys):
+    if isinstance(x, list):
+        return [e for e in x if isinstance(e, dict)]
+    if isinstance(x, dict):
+        for k in keys:
+            if isinstance(x.get(k), list):
+                return [e for e in x[k] if isinstance(e, dict)]
+        return [x]
+    return []
+
+try:
+    if name == "cluster":
+        data = first_dict(data)
+        st = str(data.get("status", "")).strip().upper()
+        loc = str(data.get("location", "")).rsplit("/", 1)[-1]
+        chan = str((data.get("releaseChannel") or {}).get("channel", "")).strip().upper() if isinstance(data.get("releaseChannel"), dict) else ""
+        pools = [pp for pp in (data.get("nodePools") or []) if isinstance(pp, dict)]
+        pool = pools[0] if pools else {}
+        auto = pool.get("autoscaling") or {}
+        if not isinstance(auto, dict): auto = {}
+        enabled = bool(auto.get("enabled"))
+        mn = auto.get("minNodeCount", auto.get("min_node_count", ""))
+        mx = auto.get("maxNodeCount", auto.get("max_node_count", ""))
+        if mn == "": mn = auto.get("totalMinNodeCount", "")
+        if mx == "": mx = auto.get("totalMaxNodeCount", "")
+        initial = 0; have_initial = False
+        for pp in pools:
+            if isinstance(pp.get("initialNodeCount"), int):
+                initial += pp["initialNodeCount"]; have_initial = True
+        current = data.get("currentNodeCount", "")
+        out("STATUS", st); out("LOCATION", loc); out("CHANNEL", chan)
+        out("POOL", str(pool.get("name", "")))
+        out("AUTOSCALING", "enabled" if enabled else "disabled")
+        out("MIN_NODES", mn); out("MAX_NODES", mx)
+        out("INITIAL_NODES", initial if have_initial else "")
+        out("CURRENT_NODES", current)
+        auto_ok = enabled and str(mn) == "2" and str(mx) == "6"
+        chan_ok = chan in ("REGULAR",)
+        out("AUTO_OK", "1" if auto_ok else "0")
+        out("CHAN_OK", "1" if chan_ok else "0")
+    elif name == "ar_repo":
+        data = first_dict(data)
+        region = args[0] if args else ""
+        full = str(data.get("name", ""))
+        parts = full.split("/")
+        loc = ""
+        if "locations" in parts:
+            i = parts.index("locations")
+            if i + 1 < len(parts): loc = parts[i + 1]
+        fmt = str(data.get("format", "")).strip().upper()
+        desc = str(data.get("description", ""))
+        out("FORMAT", fmt); out("LOCATION", loc); out("DESCRIPTION", desc)
+        out("FORMAT_OK", "1" if fmt == "DOCKER" else "0")
+        out("LOC_OK", "1" if loc == region else "0")
+        out("DESC_OK", "1" if desc == "Awesome Lab" else "0")
+    elif name == "trigger":
+        data = first_dict(data)
+        sa_email = args[0] if args else ""
+        want_steps = args[1] if len(args) > 1 else ""
+        nm = str(data.get("name", ""))
+        sa = str(data.get("serviceAccount", ""))
+        build = data.get("build") or {}
+        if not isinstance(build, dict): build = {}
+        steps = build.get("steps") or []
+        if not isinstance(steps, list): steps = []
+        out("NAME", nm); out("SA", sa); out("STEPS", len(steps))
+        out("SA_OK", "1" if (sa_email and sa.endswith(sa_email)) else "0")
+        out("STEPS_OK", "1" if (want_steps == "" or str(len(steps)) == str(want_steps)) else "0")
+        out("HAS_BUILD", "1" if steps else "0")
+    elif name == "iam":
+        data = first_dict(data)
+        member, role = args[0], args[1]
+        has = "0"; cond = "none"
+        for b in data.get("bindings", []) or []:
+            if isinstance(b, dict) and b.get("role") == role and member in (b.get("members") or []):
+                has = "1"
+                cond = "conditional" if b.get("condition") else "none"
+        out("HAS", has); out("CONDITION", cond)
+    elif name == "api":
+        api = args[0]
+        en = "0"
+        for r in dict_rows(data, "services"):
+            nm = str(r.get("name", ""))
+            st = str(r.get("state", "")).strip().upper()
+            if nm == api or nm.endswith("/" + api) or nm.endswith("services/" + api):
+                en = "1" if st in ("ENABLED", "") else "0"
+        out("ENABLED", en)
+    elif name == "project_defaults":
+        data = first_dict(data)
+        items = ((data.get("commonInstanceMetadata") or {}).get("items")) or [] if isinstance(data.get("commonInstanceMetadata"), dict) else []
+        m = {str(i.get("key", "")): str(i.get("value", "")) for i in items if isinstance(i, dict)}
+        out("REGION", m.get("google-compute-default-region", ""))
+        out("ZONE", m.get("google-compute-default-zone", ""))
+    elif name == "gitea_repo":
+        data = first_dict(data)
+        fn = str(data.get("full_name", ""))
+        out("FULL_NAME", fn)
+        out("OK", "1" if fn.lower() == "giteaadmin/sample-app" else "0")
+    elif name == "git_server":
+        found = "0"
+        for r in dict_rows(data, "items"):
+            if str(r.get("name", "")).rsplit("/", 1)[-1] == "git-server":
+                found = "1"
+                out("STATUS", str(r.get("status", "")).strip().upper())
+                out("ZONE", str(r.get("zone", "")).rsplit("/", 1)[-1])
+                ip = ""
+                for ni in r.get("networkInterfaces") or []:
+                    if not isinstance(ni, dict): continue
+                    for ac in ni.get("accessConfigs") or []:
+                        if isinstance(ac, dict) and ac.get("natIP"): ip = ac["natIP"]
+                out("IP", ip)
+        out("FOUND", found)
+except Exception as e:
+    print("PARSE=error"); print("PARSE_ERR=shape:%s" % e)
 PYEOF
+
 }
 
 kv_get() { # key ; reads k=v lines on stdin
@@ -224,6 +264,13 @@ kv_get() { # key ; reads k=v lines on stdin
   printf ''
 }
 
+verdict_parse_failed() { # kv -> 0 if the verdict JSON failed to parse (tail printed)
+  local kv="$1"
+  [ "$(printf '%s\n' "$kv" | kv_get PARSE)" = "error" ] || return 1
+  warn "JSON parse failed: $(printf '%s\n' "$kv" | kv_get PARSE_ERR)"
+  return 0
+}
+
 fetch_json() { # cmd... -> FETCH_JSON FETCH_STATE (0 ok, 1 not-found, 2 error)
   run_capture "$@"
   if [ "$RC_CODE" -eq 0 ]; then FETCH_JSON="$RC_OUT"; FETCH_STATE=0; return 0; fi
@@ -231,7 +278,7 @@ fetch_json() { # cmd... -> FETCH_JSON FETCH_STATE (0 ok, 1 not-found, 2 error)
   if is_not_found "$RC_ERR" || is_not_found "$RC_OUT"; then FETCH_STATE=1; return 1; fi
   FETCH_STATE=2
   warn "Command failed (rc=$RC_CODE): $*"
-  printf '%s\n' "$RC_ERR" >&2
+  rc_tail
   return 2
 }
 
@@ -246,7 +293,7 @@ detect_project() {
   run_capture gcloud projects describe "$PROJECT_ID" --format='value(projectNumber)'
   PROJECT_NUMBER="$(printf '%s' "$RC_OUT" | tr -d '[:space:]')"
   if [ "$RC_CODE" -ne 0 ] || [ -z "$PROJECT_NUMBER" ]; then
-    warn "projects describe stderr:"; printf '%s\n' "$RC_ERR" >&2
+    warn "projects describe stderr:"; rc_tail
     die "Could not read projectNumber for $PROJECT_ID (needed for service-account names). Fix project access, then rerun."
   fi
   export PROJECT_NUMBER
@@ -262,6 +309,7 @@ detect_region_zone() {
     if fetch_json gcloud compute project-info describe --format=json; then
       printf '%s' "$FETCH_JSON" >"$tf"
       local kv; kv="$(py_verdict project_defaults "$tf")"
+      verdict_parse_failed "$kv" || true
       [ -n "$REGION" ] || REGION="$(printf '%s\n' "$kv" | kv_get REGION)"
       [ -n "$ZONE" ] || ZONE="$(printf '%s\n' "$kv" | kv_get ZONE)"
     fi
@@ -295,13 +343,14 @@ ensure_api() { # api
   if fetch_json gcloud services list --enabled --format=json; then
     printf '%s' "$FETCH_JSON" >"$tf"
     kv="$(py_verdict api "$tf" "$api")"; en="$(printf '%s\n' "$kv" | kv_get ENABLED)"
+    verdict_parse_failed "$kv" || true
     if [ "$en" = "1" ]; then log "API already enabled: $api"; rm -f "$tf"; return 0; fi
   fi
   log "Enabling API: $api"
   run_capture gcloud services enable "$api"
   if [ "$RC_CODE" -ne 0 ]; then
     warn "services enable $api failed (rc=$RC_CODE). stderr:"
-    printf '%s\n' "$RC_ERR" >&2
+    rc_tail
     warn "Continuing to read-back; downstream calls will surface a real error if the API is unusable."
   fi
   local start=$SECONDS deadline=$((SECONDS + 120))
@@ -309,6 +358,7 @@ ensure_api() { # api
     if fetch_json gcloud services list --enabled --format=json; then
       printf '%s' "$FETCH_JSON" >"$tf"
       kv="$(py_verdict api "$tf" "$api")"; en="$(printf '%s\n' "$kv" | kv_get ENABLED)"
+    verdict_parse_failed "$kv" || true
       if [ "$en" = "1" ]; then
         log "API enabled (read back after $((SECONDS - start))s): $api"; rm -f "$tf"; return 0
       fi
@@ -332,7 +382,7 @@ ensure_service_identity() { # service
     if is_already_exists "$RC_ERR"; then log "Service identity already exists for $svc (track: ${track:-GA})."; return 0; fi
     if is_arg_error "$RC_ERR"; then log "Track ${track:-GA} lacks 'services identity create'; trying next track..."; continue; fi
     warn "services identity create $svc failed on track ${track:-GA}. stderr:"
-    printf '%s\n' "$RC_ERR" >&2
+    rc_tail
     return 1
   done
   warn "No gcloud track offered 'services identity create' for $svc. Continuing; IAM read-back will catch a missing agent."
@@ -349,7 +399,7 @@ grant_with_condition_fallback() { # label command...
     if [ "$RC_CODE" -eq 0 ]; then log "$label: granted (fallback route without --condition)."; return 0; fi
   fi
   warn "$label: grant FAILED (rc=$RC_CODE). gcloud stderr:"
-  printf '%s\n' "$RC_ERR" >&2
+  rc_tail
   return 1
 }
 
@@ -359,6 +409,7 @@ iam_has_role() { # member role -> 0 yes, 1 no, 2 error
   if fetch_json gcloud projects get-iam-policy "$PROJECT_ID" --format=json; then
     printf '%s' "$FETCH_JSON" >"$tf"
     kv="$(py_verdict iam "$tf" "serviceAccount:$member" "$role")"
+    if verdict_parse_failed "$kv"; then rm -f "$tf"; return 2; fi
     rm -f "$tf"
     [ "$(printf '%s\n' "$kv" | kv_get HAS)" = "1" ] && return 0
     return 1
@@ -395,6 +446,7 @@ detect_git_server() {
     if fetch_json gcloud compute instances list --filter='name=git-server' --format=json; then
       printf '%s' "$FETCH_JSON" >"$tf"
       kv="$(py_verdict git_server "$tf")"
+      verdict_parse_failed "$kv" || true
       if [ "$(printf '%s\n' "$kv" | kv_get FOUND)" = "1" ]; then
         local st; st="$(printf '%s\n' "$kv" | kv_get STATUS)"
         GIT_SERVER_IP="$(printf '%s\n' "$kv" | kv_get IP)"
@@ -406,7 +458,7 @@ detect_git_server() {
             local gs_zone; gs_zone="$(printf '%s\n' "$kv" | kv_get ZONE)"
             log "Corrective: git-server TERMINATED; starting it in $gs_zone..."
             run_capture gcloud compute instances start git-server --zone="$gs_zone"
-            [ "$RC_CODE" -eq 0 ] || { printf '%s\n' "$RC_ERR" >&2; rm -f "$tf"; die "git-server start failed (stderr above). Start it in the Console, then rerun."; }
+            [ "$RC_CODE" -eq 0 ] || { rc_tail; rm -f "$tf"; die "git-server start failed (stderr above). Start it in the Console, then rerun."; }
           fi
         elif [ "$st" = "STOPPING" ]; then
           log "git-server STOPPING; waiting for it to settle..."
@@ -448,9 +500,14 @@ gitea_repo_ok() { # authenticated API read-back; 0 ok, 1 absent, 2 error
   case "$code" in
     200)
       local kv; kv="$(py_verdict gitea_repo "$tf")"
+      if verdict_parse_failed "$kv"; then
+        warn "Gitea repo GET 200 body head:"; head -c 300 "$tf" >&2; echo >&2
+        rm -f "$tf"; return 2
+      fi
+      [ "$(printf '%s\n' "$kv" | kv_get OK)" = "1" ] && { rm -f "$tf"; return 0; }
+      warn "Gitea repo GET returned 200 but unexpected body (full_name mismatch). Body head:"
+      head -c 300 "$tf" >&2; echo >&2
       rm -f "$tf"
-      [ "$(printf '%s\n' "$kv" | kv_get OK)" = "1" ] && return 0
-      warn "Gitea repo GET returned 200 but unexpected body (full_name mismatch)."
       return 2 ;;
     404) rm -f "$tf"; return 1 ;;
     401|403)
@@ -503,12 +560,16 @@ ensure_ar_repo() {
   if fetch_json gcloud artifacts repositories describe my-repository --location="$REGION" --format=json; then
     printf '%s' "$FETCH_JSON" >"$tf"
     kv="$(py_verdict ar_repo "$tf" "$REGION")"
+    if verdict_parse_failed "$kv"; then
+      warn "AR describe raw head:"; head -c 300 "$tf" >&2; echo >&2; rm -f "$tf"
+      die "AR repo describe JSON parse failed (see above); refusing to treat it as wrong format/location"
+    fi
     log "AR repo my-repository: format=$(printf '%s\n' "$kv" | kv_get FORMAT) location=$(printf '%s\n' "$kv" | kv_get LOCATION) description='$(printf '%s\n' "$kv" | kv_get DESCRIPTION)'"
     if [ "$(printf '%s\n' "$kv" | kv_get FORMAT_OK)" != "1" ] || [ "$(printf '%s\n' "$kv" | kv_get LOC_OK)" != "1" ]; then
       warn "AR repo has wrong format/location; checking whether it is empty before recreating..."
       run_capture gcloud artifacts docker images list "${REGION}-docker.pkg.dev/${PROJECT_ID}/my-repository" --format='value(IMAGE)'
       if [ "$RC_CODE" -ne 0 ]; then
-        printf '%s\n' "$RC_ERR" >&2; rm -f "$tf"
+        rc_tail; rm -f "$tf"
         die "Cannot confirm AR repo emptiness; fix my-repository manually (docker format, $REGION), then rerun."
       fi
       if [ -n "$(printf '%s' "$RC_OUT" | tr -d '[:space:]')" ]; then
@@ -516,7 +577,7 @@ ensure_ar_repo() {
       fi
       log "AR repo empty; deleting and recreating in correct form..."
       run_capture gcloud artifacts repositories delete my-repository --location="$REGION" --quiet
-      [ "$RC_CODE" -eq 0 ] || { printf '%s\n' "$RC_ERR" >&2; rm -f "$tf"; die "AR repo delete failed"; }
+      [ "$RC_CODE" -eq 0 ] || { rc_tail; rm -f "$tf"; die "AR repo delete failed"; }
       run_create_or_exists "Artifact Registry repo my-repository" \
         gcloud artifacts repositories create my-repository \
         --repository-format=docker --location="$REGION" --description="Awesome Lab"
@@ -527,7 +588,7 @@ ensure_ar_repo() {
       else
         run_capture gcloud beta artifacts repositories update my-repository --location="$REGION" --description="Awesome Lab"
       fi
-      [ "$RC_CODE" -eq 0 ] || { printf '%s\n' "$RC_ERR" >&2; warn "AR description update failed; continuing to read-back."; }
+      [ "$RC_CODE" -eq 0 ] || { rc_tail; warn "AR description update failed; continuing to read-back."; }
     else
       log "Resume: AR repo my-repository already correct"
     fi
@@ -542,7 +603,12 @@ ensure_ar_repo() {
   fetch_json gcloud artifacts repositories describe my-repository --location="$REGION" --format=json \
     || { rm -f "$tf"; die "AR repo my-repository not readable after create/repair"; }
   printf '%s' "$FETCH_JSON" >"$tf"
-  kv="$(py_verdict ar_repo "$tf" "$REGION")"; rm -f "$tf"
+  kv="$(py_verdict ar_repo "$tf" "$REGION")"
+  if verdict_parse_failed "$kv"; then
+    warn "AR describe raw head:"; head -c 300 "$tf" >&2; echo >&2; rm -f "$tf"
+    die "AR repo read-back JSON parse failed (see above)"
+  fi
+  rm -f "$tf"
   [ "$(printf '%s\n' "$kv" | kv_get FORMAT_OK)" = "1" ] || die "AR repo format is not DOCKER after repair"
   [ "$(printf '%s\n' "$kv" | kv_get LOC_OK)" = "1" ] || die "AR repo location is not $REGION after repair"
   [ "$(printf '%s\n' "$kv" | kv_get DESC_OK)" = "1" ] || warn "AR repo description still differs from 'Awesome Lab' (checker may or may not inspect it)"
@@ -571,13 +637,21 @@ poll_cluster() { # timeout_s
   local timeout="${1:-900}"
   local start=$SECONDS
   local deadline=$((SECONDS + timeout))
-  local strikes=0 status="" tf kv midway=0
+  local strikes=0 parse_strikes=0 status="" tf kv midway=0
   tf="$(mktemp)"
   while [ $SECONDS -lt $deadline ]; do
     if fetch_json gcloud container clusters describe hello-cluster "$(cluster_loc_args)" --format=json; then
       strikes=0
       printf '%s' "$FETCH_JSON" >"$tf"
       kv="$(py_verdict cluster "$tf")"
+      if verdict_parse_failed "$kv"; then
+        parse_strikes=$((parse_strikes + 1))
+        warn "Cluster describe JSON parse failed (strike $parse_strikes/3, elapsed $((SECONDS - start))s); raw head:"
+        head -c 300 "$tf" >&2; echo >&2
+        [ "$parse_strikes" -ge 3 ] && { rm -f "$tf"; die "Cluster describe JSON parse failed 3 times in a row; stopping instead of polling blind."; }
+        sleep 15; continue
+      fi
+      parse_strikes=0
       status="$(normalize_state "$(printf '%s\n' "$kv" | kv_get STATUS)")"
       log "Cluster hello-cluster status: ${status:-EMPTY} (elapsed $((SECONDS - start))s)"
       case "$status" in
@@ -614,7 +688,8 @@ poll_cluster() { # timeout_s
 }
 
 ensure_cluster() {
-  local rc tf kv
+  local rc tf kv pool
+  local pool_args=()
   tf="$(mktemp)"
   discover_cluster; rc=$?
   if [ "$rc" -eq 2 ]; then rm -f "$tf"; die "Cluster describe failed for a non-not-found reason (see stderr above)"; fi
@@ -635,39 +710,60 @@ ensure_cluster() {
     || { rm -f "$tf"; die "Cluster not readable for attribute verdict"; }
   printf '%s' "$FETCH_JSON" >"$tf"
   kv="$(py_verdict cluster "$tf")"
+  if verdict_parse_failed "$kv"; then
+    warn "Cluster describe raw head:"; head -c 300 "$tf" >&2; echo >&2; rm -f "$tf"
+    die "Cluster describe JSON parse failed (see above)"
+  fi
   log "Cluster verdict: status=$(printf '%s\n' "$kv" | kv_get STATUS) location=$(printf '%s\n' "$kv" | kv_get LOCATION) channel=$(printf '%s\n' "$kv" | kv_get CHANNEL) autoscaling=$(printf '%s\n' "$kv" | kv_get AUTOSCALING) min=$(printf '%s\n' "$kv" | kv_get MIN_NODES) max=$(printf '%s\n' "$kv" | kv_get MAX_NODES) initial=$(printf '%s\n' "$kv" | kv_get INITIAL_NODES) current=$(printf '%s\n' "$kv" | kv_get CURRENT_NODES)"
   if [ "$(printf '%s\n' "$kv" | kv_get LOCATION)" != "$ZONE" ]; then
     warn "Cluster location is $(printf '%s\n' "$kv" | kv_get LOCATION), lab zone is $ZONE. Continuing (checker may accept regional); align with your lab text if Task 1 fails."
   fi
+  pool="$(printf '%s\n' "$kv" | kv_get POOL)"
+  if [ -n "$pool" ] && has_flag --node-pool gcloud container clusters update; then
+    pool_args=(--node-pool="$pool")
+    log "Node pool for autoscaling/resize repairs: $pool"
+  fi
   if [ "$(printf '%s\n' "$kv" | kv_get AUTO_OK)" != "1" ]; then
     log "Repairing cluster autoscaling to min=2 max=6..."
-    run_capture gcloud container clusters update hello-cluster "$(cluster_loc_args)" \
+    run_capture gcloud container clusters update hello-cluster "$(cluster_loc_args)" ${pool_args[@]+"${pool_args[@]}"} \
       --enable-autoscaling --min-nodes=2 --max-nodes=6
-    [ "$RC_CODE" -eq 0 ] || { printf '%s\n' "$RC_ERR" >&2; rm -f "$tf"; die "Cluster autoscaling repair failed"; }
+    [ "$RC_CODE" -eq 0 ] || { rc_tail; rm -f "$tf"; die "Cluster autoscaling repair failed"; }
     poll_cluster 600 || { rm -f "$tf"; die "Cluster not RUNNING after autoscaling repair"; }
   fi
   fetch_json gcloud container clusters describe hello-cluster "$(cluster_loc_args)" --format=json \
     || { rm -f "$tf"; die "Cluster not readable after repairs"; }
   printf '%s' "$FETCH_JSON" >"$tf"; kv="$(py_verdict cluster "$tf")"
+  if verdict_parse_failed "$kv"; then
+    warn "Cluster describe raw head:"; head -c 300 "$tf" >&2; echo >&2; rm -f "$tf"
+    die "Cluster describe JSON parse failed (see above)"
+  fi
   if [ "$(printf '%s\n' "$kv" | kv_get CHAN_OK)" != "1" ]; then
     log "Repairing release channel to regular..."
     run_capture gcloud container clusters update hello-cluster "$(cluster_loc_args)" --release-channel=regular
-    [ "$RC_CODE" -eq 0 ] || { printf '%s\n' "$RC_ERR" >&2; rm -f "$tf"; die "Cluster release-channel repair failed"; }
+    [ "$RC_CODE" -eq 0 ] || { rc_tail; rm -f "$tf"; die "Cluster release-channel repair failed"; }
     poll_cluster 600 || { rm -f "$tf"; die "Cluster not RUNNING after channel repair"; }
     fetch_json gcloud container clusters describe hello-cluster "$(cluster_loc_args)" --format=json \
       || { rm -f "$tf"; die "Cluster not readable after channel repair"; }
     printf '%s' "$FETCH_JSON" >"$tf"; kv="$(py_verdict cluster "$tf")"
+  if verdict_parse_failed "$kv"; then
+    warn "Cluster describe raw head:"; head -c 300 "$tf" >&2; echo >&2; rm -f "$tf"
+    die "Cluster describe JSON parse failed (see above)"
+  fi
   fi
   local initial current
   initial="$(printf '%s\n' "$kv" | kv_get INITIAL_NODES)"; current="$(printf '%s\n' "$kv" | kv_get CURRENT_NODES)"
   if [ -n "$initial" ] && [ "$initial" != "3" ] && [ -n "$current" ] && [ "$current" != "3" ]; then
     log "Resizing cluster to 3 nodes (initial=$initial current=$current)..."
-    run_capture gcloud container clusters resize hello-cluster "$(cluster_loc_args)" --num-nodes=3 --quiet
-    [ "$RC_CODE" -eq 0 ] || { printf '%s\n' "$RC_ERR" >&2; warn "Cluster resize failed; continuing (autoscaling bounds are the enforced attributes)."; }
+    run_capture gcloud container clusters resize hello-cluster "$(cluster_loc_args)" ${pool_args[@]+"${pool_args[@]}"} --num-nodes=3 --quiet
+    [ "$RC_CODE" -eq 0 ] || { rc_tail; warn "Cluster resize failed; continuing (autoscaling bounds are the enforced attributes)."; }
     poll_cluster 600 || { rm -f "$tf"; die "Cluster not RUNNING after resize"; }
     fetch_json gcloud container clusters describe hello-cluster "$(cluster_loc_args)" --format=json \
       || { rm -f "$tf"; die "Cluster not readable after resize"; }
     printf '%s' "$FETCH_JSON" >"$tf"; kv="$(py_verdict cluster "$tf")"
+  if verdict_parse_failed "$kv"; then
+    warn "Cluster describe raw head:"; head -c 300 "$tf" >&2; echo >&2; rm -f "$tf"
+    die "Cluster describe JSON parse failed (see above)"
+  fi
   elif [ -n "$current" ] && [ "$current" != "3" ]; then
     warn "Cluster current node count is $current (initial ${initial:-unknown}); autoscaler drift is expected, not resizing."
   fi
@@ -678,11 +774,11 @@ ensure_cluster() {
   # Credentials + namespaces
   run_capture gcloud container clusters get-credentials hello-cluster "$(cluster_loc_args)"
   if [ "$RC_CODE" -ne 0 ]; then
-    printf '%s\n' "$RC_ERR" >&2
+    rc_tail
     if is_arg_error "$RC_ERR"; then
       log "get-credentials rejected $(cluster_loc_args); retrying with --location=$CLUSTER_LOC_VAL..."
       run_capture gcloud container clusters get-credentials hello-cluster --location="$CLUSTER_LOC_VAL"
-      [ "$RC_CODE" -eq 0 ] || { printf '%s\n' "$RC_ERR" >&2; die "get-credentials failed"; }
+      [ "$RC_CODE" -eq 0 ] || { rc_tail; die "get-credentials failed"; }
     else
       die "get-credentials failed"
     fi
@@ -691,10 +787,10 @@ ensure_cluster() {
   local ns
   for ns in prod dev; do
     run_capture kubectl create namespace "$ns" --dry-run=client -o yaml
-    [ "$RC_CODE" -eq 0 ] || { printf '%s\n' "$RC_ERR" >&2; die "Namespace manifest render failed: $ns"; }
+    [ "$RC_CODE" -eq 0 ] || { rc_tail; die "Namespace manifest render failed: $ns"; }
     local manifest="$RC_OUT"
     run_capture kubectl apply -f - <<<"$manifest"
-    [ "$RC_CODE" -eq 0 ] || { printf '%s\n' "$RC_ERR" >&2; die "Namespace apply failed: $ns"; }
+    [ "$RC_CODE" -eq 0 ] || { rc_tail; die "Namespace apply failed: $ns"; }
     local start=$SECONDS deadline=$((SECONDS + 120)) phase=""
     while [ $SECONDS -lt $deadline ]; do
       run_capture kubectl get namespace "$ns" -o jsonpath='{.status.phase}'
@@ -702,7 +798,7 @@ ensure_cluster() {
         phase="$(normalize_state "$RC_OUT")"
         [ "$phase" = "ACTIVE" ] && break
       else
-        warn "kubectl get namespace $ns failed: $(printf '%s' "$RC_ERR" | head -n 1)"
+        warn "kubectl get namespace $ns failed: $(printf '%s' "${RC_ERR:-$RC_OUT}" | head -n 1)"
       fi
       log "Waiting for namespace $ns Active (phase=${phase:-unknown}, elapsed $((SECONDS - start))s)..."
       sleep 10
@@ -797,11 +893,11 @@ ensure_sample_code() {
     if has_cmd gcloud storage cp; then
       log "Storage route: CLI 'gcloud storage cp'"
       run_capture gcloud storage cp -r "gs://spls/gsp330/sample-app/*" "$tmp/"
-      [ "$RC_CODE" -eq 0 ] || { printf '%s\n' "$RC_ERR" >&2; rm -rf "$tmp"; die "Sample code copy failed (gcloud storage)"; }
+      [ "$RC_CODE" -eq 0 ] || { rc_tail; rm -rf "$tmp"; die "Sample code copy failed (gcloud storage)"; }
     elif command -v gsutil >/dev/null 2>&1; then
       log "Storage route: gsutil fallback"
       run_capture gsutil cp -r "gs://spls/gsp330/sample-app/*" "$tmp/"
-      [ "$RC_CODE" -eq 0 ] || { printf '%s\n' "$RC_ERR" >&2; rm -rf "$tmp"; die "Sample code copy failed (gsutil)"; }
+      [ "$RC_CODE" -eq 0 ] || { rc_tail; rm -rf "$tmp"; die "Sample code copy failed (gsutil)"; }
     else
       rm -rf "$tmp"; die "Neither 'gcloud storage' nor gsutil is available to fetch sample code"
     fi
@@ -874,7 +970,7 @@ push_branch() { # branch
   run_capture env GIT_ASKPASS="$ap" GIT_TERMINAL_PROMPT=0 git push -u "http://${GITEA_USER}@${GIT_SERVER_IP}:3000/${GITEA_USER}/sample-app.git" "$branch"
   rm -f "$ap"
   if [ "$RC_CODE" -ne 0 ]; then
-    printf '%s\n' "$RC_ERR" >&2
+    rc_tail
     if grep -qiE 'non-fast-forward|fetch first|rejected' <<<"$RC_ERR"; then
       die "git push $branch rejected as non-fast-forward: the Gitea branch diverged. Inspect the repo in the Gitea UI; do not force-push blindly."
     fi
@@ -903,7 +999,7 @@ ensure_git_push() {
   # master: reuse existing, else rename current, else create (never rename dev away)
   if git show-ref --verify --quiet refs/heads/master; then
     run_capture git checkout master
-    [ "$RC_CODE" -eq 0 ] || { printf '%s\n' "$RC_ERR" >&2; die "git checkout master failed (stderr above)"; }
+    [ "$RC_CODE" -eq 0 ] || { rc_tail; die "git checkout master failed (stderr above)"; }
   elif git rev-parse --verify HEAD >/dev/null 2>&1; then
     git branch -m master || die "git branch -m master failed"
   else
@@ -942,7 +1038,11 @@ trigger_fetch() { # name -> FETCH_JSON + TRIGGER_REGION_USED; 0 ok 1 absent 2 er
   if fetch_json gcloud builds triggers describe "$name" --region="$REGION" --format=json; then
     TRIGGER_REGION_USED="$REGION"; return 0
   fi
-  [ "$FETCH_STATE" -eq 1 ] || return 2
+  if [ "$FETCH_STATE" -eq 2 ] && { is_arg_error "$RC_ERR" || is_arg_error "$RC_OUT"; }; then
+    warn "Trigger describe rejected --region; trying the global region..."
+  else
+    [ "$FETCH_STATE" -eq 1 ] || return 2
+  fi
   if fetch_json gcloud builds triggers describe "$name" --format=json; then
     TRIGGER_REGION_USED="global"
     warn "Trigger $name found in global region (script creates regional in $REGION); verifying attributes."
@@ -958,7 +1058,11 @@ trigger_verdict_ok() { # name cfg -> 0 ok, 1 bad/absent (prints reasons)
   steps="$(yaml_config_check "$cfg" | kv_get STEPS)"
   if ! trigger_fetch "$name"; then rm -f "$tf"; return 1; fi
   printf '%s' "$FETCH_JSON" >"$tf"
-  kv="$(py_verdict trigger "$tf" "$TRIGGER_SA_EMAIL" "$steps")"; rm -f "$tf"
+  kv="$(py_verdict trigger "$tf" "$TRIGGER_SA_EMAIL" "$steps")"
+  if verdict_parse_failed "$kv"; then
+    warn "Trigger describe raw head:"; head -c 300 "$tf" >&2; echo >&2; rm -f "$tf"; return 1
+  fi
+  rm -f "$tf"
   log "Trigger $name: region=$TRIGGER_REGION_USED sa=$(printf '%s\n' "$kv" | kv_get SA) steps=$(printf '%s\n' "$kv" | kv_get STEPS) (config steps=${steps:-unknown})"
   [ "$(printf '%s\n' "$kv" | kv_get HAS_BUILD)" = "1" ] || { warn "Trigger $name has no inline build steps"; return 1; }
   [ "$(printf '%s\n' "$kv" | kv_get SA_OK)" = "1" ] || { warn "Trigger $name service account mismatch (want $TRIGGER_SA_EMAIL)"; return 1; }
@@ -1000,6 +1104,11 @@ except urllib.error.HTTPError as e:
         sys.exit(0)
     sys.exit(3)
 data = json.loads(resp)
+if isinstance(data, list):
+    data = next((e for e in data if isinstance(e, dict)), {})
+if not isinstance(data, dict):
+    print("unexpected trigger create response shape: %s" % str(data)[:500], file=sys.stderr)
+    sys.exit(3)
 if data.get("error"):
     print("API error: %s" % json.dumps(data["error"])[:1000], file=sys.stderr)
     sys.exit(3)
@@ -1012,7 +1121,7 @@ ensure_trigger() { # name cfg
   # Trigger SA must exist before create (PROJECT_NUMBER sanity)
   run_capture gcloud iam service-accounts describe "$TRIGGER_SA_EMAIL" --format='value(email)'
   if [ "$RC_CODE" -ne 0 ]; then
-    printf '%s\n' "$RC_ERR" >&2
+    rc_tail
     die "Trigger service account $TRIGGER_SA_EMAIL not found; PROJECT_NUMBER may be wrong."
   fi
   trigger_fetch "$name"; rc=$?
@@ -1026,11 +1135,20 @@ ensure_trigger() { # name cfg
       run_capture gcloud builds triggers update manual "$name" ${region_args[@]+"${region_args[@]}"} \
         --inline-config="$cfg" \
         --service-account="projects/${PROJECT_ID}/serviceAccounts/${TRIGGER_SA_EMAIL}"
-      [ "$RC_CODE" -eq 0 ] || { printf '%s\n' "$RC_ERR" >&2; die "Trigger update failed: $name"; }
+      if [ "$RC_CODE" -ne 0 ]; then
+        if is_arg_error "$RC_ERR" || is_arg_error "$RC_OUT"; then
+          warn "Trigger update rejected an argument (stderr above); deleting and recreating $name..."
+          run_capture gcloud builds triggers delete "$name" ${region_args[@]+"${region_args[@]}"} --quiet
+          [ "$RC_CODE" -eq 0 ] || { rc_tail; die "Trigger delete failed: $name"; }
+          rc=1
+        else
+          rc_tail; die "Trigger update failed: $name"
+        fi
+      fi
     else
       log "No trigger update route; deleting and recreating $name..."
       run_capture gcloud builds triggers delete "$name" ${region_args[@]+"${region_args[@]}"} --quiet
-      [ "$RC_CODE" -eq 0 ] || { printf '%s\n' "$RC_ERR" >&2; die "Trigger delete failed: $name"; }
+      [ "$RC_CODE" -eq 0 ] || { rc_tail; die "Trigger delete failed: $name"; }
       rc=1
     fi
     if [ "$rc" -eq 0 ]; then
@@ -1043,12 +1161,30 @@ ensure_trigger() { # name cfg
   # Create path
   if has_flag --inline-config gcloud builds triggers create manual; then
     log "Trigger route: CLI 'gcloud builds triggers create manual --inline-config'"
-    run_create_or_exists "Trigger $name" \
-      gcloud builds triggers create manual \
-      --name="$name" \
-      --inline-config="$cfg" \
-      --service-account="projects/${PROJECT_ID}/serviceAccounts/${TRIGGER_SA_EMAIL}" \
-      --region="$REGION"
+    local create_args=(gcloud builds triggers create manual
+      --name="$name"
+      --inline-config="$cfg"
+      --service-account="projects/${PROJECT_ID}/serviceAccounts/${TRIGGER_SA_EMAIL}")
+    if has_flag --region gcloud builds triggers create manual; then
+      run_capture "${create_args[@]}" --region="$REGION"
+      if [ "$RC_CODE" -ne 0 ] && ! is_already_exists "$RC_ERR" && ! is_already_exists "$RC_OUT" \
+         && { is_arg_error "$RC_ERR" || is_arg_error "$RC_OUT"; }; then
+        warn "Trigger create rejected --region (stderr above); retrying in the global region..."
+        run_capture "${create_args[@]}"
+      fi
+    else
+      log "Trigger create help has no --region token; creating in the global region."
+      run_capture "${create_args[@]}"
+    fi
+    if [ "$RC_CODE" -eq 0 ]; then
+      log "Trigger $name: created."
+    elif is_already_exists "$RC_ERR" || is_already_exists "$RC_OUT"; then
+      log "Trigger $name: already exists (resume)."
+    else
+      warn "Trigger $name: create FAILED (rc=$RC_CODE). stderr:"
+      rc_tail
+      die "Trigger $name create failed"
+    fi
   else
     warn "CLI lacks 'triggers create manual --inline-config'."
     rest_create_trigger "$name" "$cfg" \

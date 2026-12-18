@@ -1,12 +1,12 @@
 # Develop and Secure APIs with Apigee X: Challenge Lab || GSP363 (course 714)
 
-Marker: `fix4-2026-12-17` · Script commit: `83229c4d933af8026964c7c6d8c211715d0aedc8`
+Marker: `fix5-2026-12-18` · Script commit: `__SCRIPT_COMMIT__`
 
 ## Run (Cloud Shell)
 
 ```bash
-curl -LO https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/main/Develop%20and%20Secure%20APIs%20with%20Apigee%20X%20Challenge%20Lab/gsp363.sh
-grep -q 'SCRIPT_MARKER=fix4-2026-12-17' gsp363.sh && echo MARKER_OK || { echo STALE_STOP; exit 1; }
+curl -LO https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/__SCRIPT_COMMIT__/Develop%20and%20Secure%20APIs%20with%20Apigee%20X%20Challenge%20Lab/gsp363.sh
+grep -q 'SCRIPT_MARKER=fix5-2026-12-18' gsp363.sh && echo MARKER_OK || { echo STALE_STOP; exit 1; }
 chmod +x gsp363.sh
 ./gsp363.sh
 ```
@@ -28,9 +28,9 @@ No panel values to copy in the normal path: Project ID auto-detected and printed
 
 None expected. If the IAP SSH to `apigeex-test-vm` asks to Authorize in Cloud Shell, click Authorize once and re-run (resume-safe). After the script prints DONE, click **Check my progress** for Tasks 1–5.
 
-## Diff vs previous repo solution (fix2)
+## Diff vs previous repo solution (fix3)
 
-fix2 trusted REST calls without checking HTTP status or error bodies (curl exits 0 on HTTP 400, so a rejected create polled as phantom success), printed IAM/product read-backs without enforcing them, passed deployment on any single READY entry, exited immediately when no instance was listed yet, swallowed ssh/poll stderr (bare `Unknown`, 600 s blind polls), never validated the envgroup hostname, and printed DONE even when the no-key/languages/invalid-lang checks failed. fix3 checks status+body on every REST call with read-back gates, enforces every checker attribute, aggregates deployment states, polls provisioning with elapsed prints, discovers instance/env/envgroup/VM at runtime, builds all JSON with a real encoder, and enforces the Task 2/3/4/5 behaviours before DONE.
+fix5 (2026-12-18 sweep against the GSP399/GSP322 live error classes) normalises list-wrapped JSON ([{...}]) in every parser and inline consumer (the GSP399 describe shape crashed or silently emptied them), persists the prompted Project ID into gcloud config (the CLI ignores GOOGLE_CLOUD_PROJECT, so the prompt path left later gcloud calls on an unset project), and caps ssh/remote-curl hangs with a gated ConnectTimeout plus curl -m 20. fix4 (2026-12-17 re-audit for the 18-19/12 runs) hardens fix3 against the error classes proven live on 16-17/12: ANSI-stripped help matching (a bold flag defeats whole-token grep), a dedicated policies-list parser (the wrapped {"policy":[...]} shape read as empty and would false-die after a good import), prompt normalisation (backticks/spaces from the lab panel), IAM read-back PERMISSION_DENIED treated as warn-and-prove instead of a 120s death, transient-strike retries on instance/environment/attachment/deployment polls, corrective actions mid-poll (attachment POST at 120s, deploy re-POST when the deployment stays EMPTY at 180s, VM restart on TERMINATED), HTTP 500 as retry-with-strikes in readiness, SA-describe stderr printed, and ssh --quiet detected from help. fix2 trusted REST calls without checking HTTP status or error bodies (curl exits 0 on HTTP 400, so a rejected create polled as phantom success), printed IAM/product read-backs without enforcing them, passed deployment on any single READY entry, exited immediately when no instance was listed yet, swallowed ssh/poll stderr (bare `Unknown`, 600 s blind polls), never validated the envgroup hostname, and printed DONE even when the no-key/languages/invalid-lang checks failed. fix3 checks status+body on every REST call with read-back gates, enforces every checker attribute, aggregates deployment states, polls provisioning with elapsed prints, discovers instance/env/envgroup/VM at runtime, builds all JSON with a real encoder, and enforces the Task 2/3/4/5 behaviours before DONE.
 
 ## Unverified (not run in a live lab)
 
@@ -38,7 +38,3 @@ fix2 trusted REST calls without checking HTTP status or error bodies (curl exits
 - Whether the checker expects the Task 1 check to pass before Task 3 policies exist (script deploys all tasks at once; final state satisfies every task text).
 - Import content type (`application/zip` first, `application/octet-stream` retry), discovered-hostname reachability, and log ingestion delay in the live session.
 - Lab manual last updated 2026-12-04 / last tested 2026-08-12 (focuses/32171, read 2026-12-14).
-
-## fix4-2026-12-17 (batch push 2026-12-18)
-
-Pushed in the single 2026-12-18 batch commit; guide URL tracks `main`, the run command's marker grep (`fix4-2026-12-17`) is the version guard.
