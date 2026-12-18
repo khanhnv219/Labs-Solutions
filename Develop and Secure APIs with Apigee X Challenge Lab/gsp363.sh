@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # GSP363 Develop and Secure APIs with Apigee X: Challenge Lab (course 714)
-# SCRIPT_MARKER=fix9-2026-12-18
+# SCRIPT_MARKER=fix10-2026-12-18
 # fix5 (2026-12-18 sweep vs GSP399/GSP322 live error classes): every JSON
 # consumer normalises list-wrapped payloads ([{...}]); the prompted Project
 # ID is persisted into gcloud config (the CLI ignores GOOGLE_CLOUD_PROJECT,
@@ -8,7 +8,7 @@
 # ssh gets a gated ConnectTimeout and the remote curl a -m cap so a hung
 # connect fails into the poll counters instead of stalling the poll.
 set -u
-MARKER="fix9-2026-12-18"
+MARKER="fix10-2026-12-18"
 
 # ---------- globals (initialised before first use; set -u safe) ----------
 PROJECT_ID=""; PROJECT_NUMBER=""; INSTANCE_NAME=""; ENV_NAME="eval"; SA=""
@@ -693,6 +693,10 @@ vm_http() { # $1=method $2=path+query $3=use-key(0/1) $4=json-body-or-empty ; se
   local out=""; out=$(cat "$outf"); rm -f "$outf" "$errf"
   VM_CODE=$(printf %s "$out" | sed -n 's/^__HTTP__//p' | tail -1)
   if [ -n "$VM_CODE" ]; then VM_BODY=$(printf %s "$out" | sed '$d'); else VM_CODE="000"; VM_BODY="$out"; fi
+  # First IAP connect prints ssh-keygen banner lines into stdout ahead of the
+  # curl body (live 2026-12-18: JSON parse died on "Generating public/private
+  # rsa key pair"). Trim to the JSON body when one is present.
+  if printf %s "$VM_BODY" | grep -q '^[\[{]'; then VM_BODY=$(printf %s "$VM_BODY" | sed -n '/^[{[]/,$p'); fi
   return 0
 }
 
