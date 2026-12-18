@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # GSP399 Design and Implement Network Security in Google Cloud: Challenge Lab (course 1736)
-# SCRIPT_MARKER=fix8-2026-12-18
+# SCRIPT_MARKER=fix9-2026-12-18
 set -uo pipefail
-MARKER="fix8-2026-12-18"
+MARKER="fix9-2026-12-18"
 echo "=== GSP399 marker=$MARKER ==="
 echo "ALIGN-ON-LAB-OPEN: policy unified-fw-policy, tag key vpc-tags, baseline *egress* rules kept (per lab text), containment-deny-http + allow-forensics-ssh at priority 1000, NAT remap to the private-instance subnet. If your panel differs, stop and align."
 echo "ALIGN-ON-LAB-OPEN: allow-forensics-ssh sources = bastion external /32 AND bastion internal /32 (intra-VPC traffic arrives from the internal IP; the lab panel names the external one)."
@@ -108,6 +108,7 @@ fw399_verdict() {
 import json, os, sys
 try:
     r = json.load(sys.stdin)
+    if isinstance(r, list): r = r[0] if r else {}
 except Exception:
     print("PARSE_ERROR"); sys.exit(0)
 bad = []
@@ -234,6 +235,7 @@ print_policy_rules() {
 import json,sys
 try: d=json.load(sys.stdin)
 except Exception: print("(policy JSON did not parse)"); sys.exit(0)
+if isinstance(d, list): d = d[0] if d else {}
 for r in sorted(d.get("rules") or [], key=lambda x: x.get("priority",0)):
     m=r.get("match") or {}
     l4=",".join("%s:%s"%(c.get("ipProtocol",""),"/".join(str(p) for p in (c.get("ports") or []))) for c in (m.get("layer4Configs") or []))
@@ -356,6 +358,7 @@ policy_rule_count() {
 import json,sys
 try: d=json.load(sys.stdin)
 except Exception: print(-1); sys.exit(0)
+if isinstance(d, list): d = d[0] if d else {}
 print(len(d.get("rules") or []))
 ' 2>/dev/null)"
   case "$n" in ''|*[!0-9-]*) printf '%s' "-1";; *) printf '%s' "$n";; esac
@@ -367,6 +370,7 @@ policy_associated() {
 import json,os,sys
 try: d=json.load(sys.stdin)
 except Exception: sys.exit(1)
+if isinstance(d, list): d = d[0] if d else {}
 net=os.environ["NETWORK"]
 for a in d.get("associations") or []:
     if (a.get("attachmentTarget") or "").endswith("/networks/"+net): sys.exit(0)
@@ -570,7 +574,7 @@ PY
       run_create_or_exists "create policy association (retry)" gcloud compute network-firewall-policies associations create --firewall-policy="$POLICY" --network="$NETWORK" $NFP_GLOBAL_ASSOC || true
       ASSOC_RETRIED=1
     fi
-    [ "$ELAPSED" -ge 180 ] && { policy_describe_json | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("associations"))' 2>/dev/null || true; die "Association did not read back in 180s."; }
+    [ "$ELAPSED" -ge 180 ] && { policy_describe_json | python3 -c 'import json,sys; d=json.load(sys.stdin); d=d[0] if isinstance(d,list) and d else (d if isinstance(d,dict) else {}); print(d.get("associations"))' 2>/dev/null || true; die "Association did not read back in 180s."; }
     sleep "$POLL_INTERVAL"
   done
   gcloud compute networks update "$NETWORK" --network-firewall-policy-enforcement-order=BEFORE_CLASSIC_FIREWALL \
@@ -622,6 +626,7 @@ nat_verdict() {
 import json, os, sys
 try:
     n = json.load(sys.stdin)
+    if isinstance(n, list): n = n[0] if n else {}
 except Exception:
     print("PARSE_ERROR"); sys.exit(0)
 mode = n.get("sourceSubnetworkIpRangesToNat") or ""
@@ -735,7 +740,8 @@ if [ -n "$TAGVAL" ]; then
 import json, os, sys
 try:
     _d = json.load(sys.stdin)
-    rules = _d.get("rules") or [] if isinstance(_d, dict) else _d
+    if isinstance(_d, list): _d = _d[0] if _d else {}
+    rules = _d.get("rules") or [] if isinstance(_d, dict) else []
 except Exception:
     print("PARSE_ERROR"); sys.exit(0)
 tv = os.environ["TAGVAL"]
