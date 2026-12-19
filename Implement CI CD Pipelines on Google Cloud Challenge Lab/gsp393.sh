@@ -1,6 +1,6 @@
 #!/bin/bash
 # GSP393 Implement CI/CD Pipelines on Google Cloud: Challenge Lab
-# VERSION: fix7-2026-12-19
+# VERSION: fix8-2026-12-19
 # Aligned with focuses/52826 (crawled 2026-12-14): Cloud Build builds leeroy-web/leeroy-app
 # (no local skaffold binary), Cloud Deploy releases use --source web/ --images, Task 6
 # edits app.go to v2 and tags leeroy-app:v2, Task 7 rolls staging back to web-app-001.
@@ -63,7 +63,7 @@
 # recovery, kubectl --request-timeout, combined-output ALREADY_EXISTS.
 set -uo pipefail
 
-VERSION_MARKER="fix7-2026-12-19"
+VERSION_MARKER="fix8-2026-12-19"
 # Detect globals pre-initialised (preset env values preserved): no code
 # path may expand REGION/ZONE/PROJECT_ID before detect_* assigns them.
 PROJECT_ID="${PROJECT_ID:-}"; REGION="${REGION:-}"; ZONE="${ZONE:-}"
@@ -361,6 +361,11 @@ if isinstance(d, list):
     d = d[0] if d and isinstance(d[0], dict) else {}
 if not isinstance(d, dict):
     sys.exit(0)
+if not d.get("serialPipeline"):
+    for _v in d.values():
+        if isinstance(_v, dict) and _v.get("serialPipeline"):
+            d = _v
+            break
 stages = ((d.get("serialPipeline") or {}).get("stages")) or d.get("stages") or []
 ids = [str(s.get("targetId", "")) for s in stages if isinstance(s, dict)]
 print(",".join(ids))
@@ -381,6 +386,11 @@ if isinstance(d, list):
     d = d[0] if d and isinstance(d[0], dict) else {}
 if not isinstance(d, dict):
     print(" absent"); sys.exit(0)
+if not d.get("gke"):
+    for _v in d.values():
+        if isinstance(_v, dict) and _v.get("gke"):
+            d = _v
+            break
 cluster = str(((d.get("gke") or {}).get("cluster")) or "")
 ra = d.get("requireApproval")
 ra_s = "absent" if ra is None else ("true" if ra else "false")
