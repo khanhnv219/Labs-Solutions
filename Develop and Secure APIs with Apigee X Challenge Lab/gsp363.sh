@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # GSP363 Develop and Secure APIs with Apigee X: Challenge Lab (course 714)
-# SCRIPT_MARKER=fix11-2026-12-18
+# SCRIPT_MARKER=fix13-2026-12-19
 # fix5 (2026-12-18 sweep vs GSP399/GSP322 live error classes): every JSON
 # consumer normalises list-wrapped payloads ([{...}]); the prompted Project
 # ID is persisted into gcloud config (the CLI ignores GOOGLE_CLOUD_PROJECT,
@@ -8,7 +8,7 @@
 # ssh gets a gated ConnectTimeout and the remote curl a -m cap so a hung
 # connect fails into the poll counters instead of stalling the poll.
 set -u
-MARKER="fix11-2026-12-18"
+MARKER="fix13-2026-12-19"
 
 # ---------- globals (initialised before first use; set -u safe) ----------
 PROJECT_ID=""; PROJECT_NUMBER=""; INSTANCE_NAME=""; ENV_NAME="eval"; SA=""
@@ -1225,12 +1225,19 @@ print('default (es) translation OK:', t)
 " || die "default-language response lacks a translation: $(printf %s "$VM_BODY" | head -c 300)"
   vm_http POST "/translate/v1?lang=invalid" 1 '{"text":"Hello world!"}'
   echo " [invalid lang] http=$VM_CODE body=$(printf %s "$VM_BODY" | head -c 200)"
-  if ! printf %s "$VM_BODY" | grep -qF "Invalid request. Verify the lang query parameter."; then
-    sleep 10
+  # Fault-rule propagation can lag the deployment READY verdict (live
+  # 2026-12-19: raw backend 400 for the first minutes, rewritten later).
+  # Poll up to 180s instead of dying on the second attempt.
+  start=$(date +%s)
+  while ! printf %s "$VM_BODY" | grep -qF "Invalid request. Verify the lang query parameter."; do
+    el=$(elapsed_since "$start")
+    [ "$el" -ge 180 ] && die "Task 5 fault rewrite not observed after 180s (expected the rewritten error body; got http=$VM_CODE $(printf %s "$VM_BODY" | head -c 300))"
+    echo " [invalid lang] rewrite not propagated yet elapsed=${el}s; retrying in 15s"
+    sleep 15
     vm_http POST "/translate/v1?lang=invalid" 1 '{"text":"Hello world!"}'
     echo " [invalid lang retry] http=$VM_CODE body=$(printf %s "$VM_BODY" | head -c 200)"
-  fi
-  printf %s "$VM_BODY" | grep -qF "Invalid request. Verify the lang query parameter." || die "Task 5 fault rewrite not observed (expected the rewritten error body; got http=$VM_CODE $(printf %s "$VM_BODY" | head -c 300))"
+  done
+  echo " [invalid lang] rewritten error observed"
 
   # Task 4 log: lean poll with a corrective re-invoke; absent log is not a false DONE
   echo "Polling Cloud Logging for the translate log (180s cap, corrective re-invoke at 90s)..."
