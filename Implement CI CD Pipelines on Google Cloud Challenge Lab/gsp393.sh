@@ -1,6 +1,6 @@
 #!/bin/bash
 # GSP393 Implement CI/CD Pipelines on Google Cloud: Challenge Lab
-# VERSION: fix9-2026-12-19
+# VERSION: fix10-2026-12-19
 # Aligned with focuses/52826 (crawled 2026-12-14): Cloud Build builds leeroy-web/leeroy-app
 # (no local skaffold binary), Cloud Deploy releases use --source web/ --images, Task 6
 # edits app.go to v2 and tags leeroy-app:v2, Task 7 rolls staging back to web-app-001.
@@ -61,9 +61,28 @@
 # unknown-state strikes, app.go comment-line skip, envsubst template
 # var pre-check, release delete poll-until-gone, partial-clone
 # recovery, kubectl --request-timeout, combined-output ALREADY_EXISTS.
+# fix10 (2026-12-19 live Task 3, supersedes live fix9 8494bcf6): fix9 preferred
+# the regional cluster but resumed on rollouts that SUCCEEDED against the old
+# zonal cluster, so its deployment verify polls an empty regional cluster for
+# 300s and dies; it also skipped regional creation when only a zonal cluster
+# existed, and its push zeroed the guide again. fix10 adds the repoint refresh
+# below, creates the regional cluster when only zonal exists, and restores the
+# guide. Checker scored Task 3 10/20 "Please create
+# the 'cd-staging' target" although the target existed and read back clean.
+# Root cause: the lab text creates the clusters with --node-locations only
+# (regional cluster, single-zone nodes), while fix8 created ZONAL clusters
+# (--zone), so the target cluster path carried locations/<zone> and the
+# checker (which builds the expected path from the lab region) rejected it.
+# fix10 creates REGIONAL clusters (--region + --node-locations=$ZONE),
+# prefers the regional entry when a same-name zonal cluster from an earlier
+# run coexists, polls the regional cluster specifically, repoints the
+# targets, forces fresh rollouts when a target cluster path changed (old
+# SUCCEEDED rollouts deployed to the old cluster and prove nothing about
+# the new one), and deletes the leftover same-name zonal clusters once the
+# regional targets verify. Also restores the guide zeroed by the fix8 push.
 set -uo pipefail
 
-VERSION_MARKER="fix9-2026-12-19"
+VERSION_MARKER="fix10-2026-12-19"
 # Detect globals pre-initialised (preset env values preserved): no code
 # path may expand REGION/ZONE/PROJECT_ID before detect_* assigns them.
 PROJECT_ID="${PROJECT_ID:-}"; REGION="${REGION:-}"; ZONE="${ZONE:-}"
@@ -232,11 +251,15 @@ PYEOF
 }
 # cluster_from_list NAME: stdin = gcloud container clusters list --format=json.
 # Prints "location STATUS" or nothing when absent. Matches short and full names.
+# When a same-name ZONAL cluster (fix8 or earlier) coexists with the REGIONAL
+# one the lab/checker expects, the regional entry (location == $REGION) wins:
+# list order must never hand back the zonal cluster (fix9).
 cluster_from_list() {
   local _data; _data="$(cat)"
-  _DATA="$_data" python3 - "$1" <<'PYEOF'
+  _DATA="$_data" _REGION="${REGION:-}" python3 - "$1" <<'PYEOF'
 import json, os, sys
 want = sys.argv[1]
+region = os.environ.get("_REGION", "")
 try:
     items = json.loads(os.environ.get("_DATA", ""))
 except Exception:
@@ -247,23 +270,21 @@ if isinstance(items, list) and len(items) == 1 and isinstance(items[0], dict) an
     items = items[0].get("clusters", []) or []
 if not isinstance(items, list):
     sys.exit(0)
-matches = []
+first = None
 for it in items:
     if not isinstance(it, dict):
         continue
     name = str(it.get("name", ""))
     if name == want or name.rsplit("/", 1)[-1] == want:
         loc = str(it.get("location", "") or it.get("zone", ""))
-        matches.append((loc, str(it.get("status", "")).strip().upper()))
-if matches:
-    # Prefer the REGIONAL cluster (location is a region, not a zone):
-    # lab clusters are regional with single-zone nodes, and the Task 3
-    # checker compares target cluster paths in regional form.
-    def _is_zone(loc):
-        parts = loc.rsplit("-", 1)
-        return len(parts) == 2 and len(parts[1]) == 1 and parts[1].isalpha()
-    matches.sort(key=lambda m: 1 if _is_zone(m[0]) else 0)
-    print(matches[0][0], matches[0][1])
+        entry = (loc, str(it.get("status", "")).strip().upper())
+        if region and loc == region:
+            print(entry[0], entry[1])
+            sys.exit(0)
+        if first is None:
+            first = entry
+if first is not None:
+    print(first[0], first[1])
 PYEOF
 }
 
@@ -1274,6 +1295,14 @@ poll_cluster() { # name timeout_s
         fi
       else
         loc="${line%% *}"; status="${line##* }"
+        if [ -n "${REGION:-}" ] && [ "$loc" != "$REGION" ]; then
+          # Only the zonal same-name cluster is visible so far; the lab
+          # checker expects the REGIONAL cluster (fix9). Keep polling for
+          # the regional one instead of certifying the zonal RUNNING.
+          log "Cluster $name: only zonal location=$loc visible; waiting for regional $REGION elapsed=$((SECONDS-start))s"
+          sleep 15
+          continue
+        fi
         log "Cluster $name location=$loc status=$(norm_state "$status") elapsed=$((SECONDS-start))s strikes=$strikes"
         case "$(cluster_class "$status")" in
           ok) return 0 ;;
@@ -1484,6 +1513,12 @@ create_new_rollout() { # release target [first|retry]
   fi
   promote_rollout "$rel" "$target"
 }
+# Target-repoint refresh (fix9): when this run repoints a target from a
+# zonal to the regional cluster, rollouts that SUCCEEDED against the old
+# cluster prove nothing about the new one. ensure_rollout creates one fresh
+# rollout per release/target in that case instead of resuming on the old
+# SUCCEEDED record. REPOINTED_TARGETS / REFRESHED_ROLLOUTS are set in main.
+declare -A REPOINTED_TARGETS=() REFRESHED_ROLLOUTS=()
 # ensure_rollout RELEASE TARGET: resume-safe drive to SUCCEEDED.
 ensure_rollout() {
   local rel="$1" target="$2" line name state rc approvals=0
@@ -1512,8 +1547,15 @@ ensure_rollout() {
   state="$(printf '%s' "$line" | awk '{print $2}')"
   case "$(rollout_class "$state")" in
     ok)
-      log "Resume: $rel already SUCCEEDED on $target ($name)"
-      return 0 ;;
+      local _rkey="$rel->$target"
+      if [ -n "${REPOINTED_TARGETS[$target]:-}" ] && [ -z "${REFRESHED_ROLLOUTS[$_rkey]:-}" ]; then
+        log "Target $target was repointed to the regional cluster this run; $rel rollout $name SUCCEEDED on the old cluster, creating a fresh rollout"
+        REFRESHED_ROLLOUTS["$_rkey"]=1
+        create_new_rollout "$rel" "$target" retry || die "Could not create fresh rollout $rel->$target after target repoint"
+      else
+        log "Resume: $rel already SUCCEEDED on $target ($name)"
+        return 0
+      fi ;;
     approval)
       approve_rollout "$name" "$rel" || die "Approve failed for $rel->$target"
       approvals=$((approvals+1)) ;;
@@ -2090,17 +2132,31 @@ main() {
   [ "$(norm_state "$repo_fmt")" = "DOCKER" ] || die "Repo cicd-challenge format is '${repo_fmt:-unknown}', checker/builds need DOCKER"
   [ "$repo_loc" = "$REGION" ] || die "Repo cicd-challenge location is '${repo_loc:-unknown}', expected $REGION (repo path $REPO_PATH would be wrong)"
 
-  local cluster_help num_nodes_args=()
+  local cluster_help num_nodes_args=() region_args=() node_loc_args=()
   cluster_help="$(cmd_help gcloud container clusters create)"
   if help_has_flag "$cluster_help" "--num-nodes"; then num_nodes_args=(--num-nodes=1); else log "clusters create has no --num-nodes; using default node count"; fi
+  # Lab route (fix9): REGIONAL cluster with single-zone nodes. The lab text
+  # creates with --node-locations=<zone> and no --zone, which yields a
+  # regional cluster whose target path is locations/<region>/clusters/<name>
+  # -- the exact path the Task 3 checker builds. A zonal cluster (--zone)
+  # carries locations/<zone> and the checker reports the target as missing.
+  if help_has_flag "$cluster_help" "--region"; then region_args=(--region="$REGION"); else log "clusters create has no --region; relying on compute/region config ($REGION)"; fi
+  if help_has_flag "$cluster_help" "--node-locations"; then node_loc_args=(--node-locations="$ZONE"); else log "clusters create has no --node-locations; regional default node locations apply"; fi
   for c in cd-staging cd-production; do
     run_capture gcloud container clusters list --format=json
     [ $CAP_RC -eq 0 ] || { warn "clusters list failed. stderr:"; echo "$CAP_ERR" >&2; die "Cannot list clusters"; }
-    if [ -n "$(printf '%s' "$CAP_OUT" | cluster_from_list "$c")" ]; then
-      log "Resume: cluster $c exists"
+    local _cline _cloc
+    _cline="$(printf '%s' "$CAP_OUT" | cluster_from_list "$c")"
+    _cloc="${_cline%% *}"
+    if [ -n "$_cline" ] && [ "$_cloc" = "$REGION" ]; then
+      log "Resume: regional cluster $c exists in $REGION"
     else
-      log "Creating cluster $c (regional, single-zone nodes in $ZONE, 1 node)"
-      run_capture gcloud container clusters create "$c" --region="$REGION" --node-locations="$ZONE" "${num_nodes_args[@]}" --async --quiet
+      if [ -n "$_cline" ]; then
+        log "Cluster $c exists only as zonal ($_cloc); creating the regional cluster the checker expects (zonal one is deleted after targets verify)"
+      else
+        log "Creating regional cluster $c in $REGION (nodes in $ZONE, 1 node)"
+      fi
+      run_capture gcloud container clusters create "$c" "${region_args[@]}" "${node_loc_args[@]}" "${num_nodes_args[@]}" --async --quiet
       if [ $CAP_RC -ne 0 ] && ! already_exists "$CAP_ERR$CAP_OUT"; then
         warn "Cluster create failed. stderr:"; echo "$CAP_ERR" >&2
         die "Cluster create failed: $c"
@@ -2209,6 +2265,11 @@ main() {
     if [ -z "$line" ]; then warn "Cluster $c absent from list output:"; printf '%s\n' "$CAP_OUT" | head -n 40 >&2; die "Cluster $c vanished from list"; fi
     loc="${line%% *}"
     log "Cluster $c location: $loc"
+    if [ "$loc" != "$REGION" ]; then
+      warn "Cluster $c resolved to location '$loc', not the regional $REGION the Task 3 checker expects. Clusters list:"
+      printf '%s\n' "$CAP_OUT" | head -n 40 >&2
+      die "Cluster $c is not regional ($loc != $REGION); rerun so the regional cluster is created/polled"
+    fi
     if [[ "$loc" =~ -[a-z]$ ]]; then
       run_capture gcloud container clusters get-credentials "$c" --zone="$loc"
     else
@@ -2244,6 +2305,22 @@ main() {
     done
     [ "$(norm_state "$ns_phase")" = "ACTIVE" ] || die "Namespace web-app on $c is not Active after 60s (phase='${ns_phase:-empty}')"
   done
+
+  # Record current target cluster paths BEFORE applying (fix9): if a target
+  # still points at a zonal cluster, this run repoints it and old SUCCEEDED
+  # rollouts must not be resumed on (see ensure_rollout).
+  target_readback_ok cd-staging "projects/$PROJECT_ID/locations/$LOC_STAGING/clusters/cd-staging" any || true
+  local _old_staging_cluster="$T_CLUSTER"
+  target_readback_ok cd-production "projects/$PROJECT_ID/locations/$LOC_PROD/clusters/cd-production" true || true
+  local _old_prod_cluster="$T_CLUSTER"
+  if [ -n "$_old_staging_cluster" ] && [ "$_old_staging_cluster" != "projects/$PROJECT_ID/locations/$LOC_STAGING/clusters/cd-staging" ]; then
+    REPOINTED_TARGETS[cd-staging]=1
+    log "Target cd-staging currently points at $_old_staging_cluster; repointing to the regional cluster"
+  fi
+  if [ -n "$_old_prod_cluster" ] && [ "$_old_prod_cluster" != "projects/$PROJECT_ID/locations/$LOC_PROD/clusters/cd-production" ]; then
+    REPOINTED_TARGETS[cd-production]=1
+    log "Target cd-production currently points at $_old_prod_cluster; repointing to the regional cluster"
+  fi
 
   envsubst_checked clouddeploy-config/target-staging.yaml.template clouddeploy-config/target-cd-staging.yaml
   envsubst_checked clouddeploy-config/target-prod.yaml.template clouddeploy-config/target-cd-production.yaml
@@ -2288,6 +2365,24 @@ main() {
   [ "$T_CLUSTER" = "projects/$PROJECT_ID/locations/$LOC_PROD/clusters/cd-production" ] || die "Target cd-production cluster is '$T_CLUSTER', expected the runtime cd-production cluster"
   [ "$T_APPROVAL" = "true" ] || die "Target cd-production requireApproval is '$T_APPROVAL'; Task 5 approval flow needs true"
   log "Targets cd-staging and cd-production verified (cluster + approval attributes enforced)"
+
+  # Remove leftover same-name ZONAL clusters from earlier runs (fix9): the
+  # lab state is exactly two regional clusters, and a zonal twin only
+  # invites name-based lookups to land on the wrong cluster. Async and
+  # non-fatal: the targets already point at the regional clusters.
+  run_capture gcloud container clusters list --format=json
+  if [ $CAP_RC -eq 0 ]; then
+    local _zlist="$CAP_OUT"
+    for c in cd-staging cd-production; do
+      if printf '%s' "$_zlist" | python3 -c 'import json,sys; items=json.load(sys.stdin); items=items.get("clusters",[]) if isinstance(items,dict) else items; want=sys.argv[1]; zone=sys.argv[2]; sys.exit(0 if any(isinstance(i,dict) and str(i.get("name","")).rsplit("/",1)[-1]==want and str(i.get("location","") or i.get("zone",""))==zone for i in (items or [])) else 1)' "$c" "$ZONE" 2>/dev/null; then
+        log "Deleting leftover zonal cluster $c in $ZONE (regional cluster in $REGION is the lab state)"
+        run_capture gcloud container clusters delete "$c" --zone="$ZONE" --quiet --async
+        if [ $CAP_RC -ne 0 ]; then warn "Zonal cluster delete failed for $c (continuing; regional targets are verified). stderr:"; echo "$CAP_ERR" >&2; fi
+      fi
+    done
+  else
+    warn "clusters list failed during zonal cleanup (continuing). stderr:"; echo "$CAP_ERR" >&2
+  fi
 
   # ----- Task 4: release web-app-001 to staging -----
   create_release web-app-001 v1
