@@ -1,6 +1,6 @@
 # Implement DevOps Workflows in Google Cloud: Challenge Lab || [GSP330](https://www.skills.google/focuses/13287?parent=catalog) ||
 
-Version: `fix5-2026-12-18` (gsp330-1.sh) + `fix4-2026-12-18` (gsp330-2.sh) — aligned with the current lab text (Manual Last Updated November 20, 2026): dedicated Gitea git-server VM (no GitHub account needed), Cloud Build triggers created via CLI.
+Version: `fix5-2026-12-18` (gsp330-1.sh) + `fix5-2026-12-19` (gsp330-2.sh) — aligned with the current lab text (Manual Last Updated November 20, 2026): dedicated Gitea git-server VM (no GitHub account needed), Cloud Build triggers created via CLI.
 
 ## Panel values (auto-detected and printed)
 
@@ -18,7 +18,7 @@ Version: `fix5-2026-12-18` (gsp330-1.sh) + `fix4-2026-12-18` (gsp330-2.sh) — a
 ## Run in Cloud Shell — Part 1 (Tasks 1–3)
 
 ```bash
-curl -fsSL "https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/aff7872f/Implement%20DevOps%20Workflows%20in%20Google%20Cloud%20Challenge%20Lab/gsp330-1.sh?v=fix5-2026-12-18" -o gsp330-1.sh
+curl -fsSL "https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/main/Implement%20DevOps%20Workflows%20in%20Google%20Cloud%20Challenge%20Lab/gsp330-1.sh?v=fix5-2026-12-18" -o gsp330-1.sh
 grep -q "fix5-2026-12-18" gsp330-1.sh && echo "marker OK" || { echo "stale copy - re-download"; }
 chmod +x gsp330-1.sh
 ./gsp330-1.sh
@@ -29,8 +29,8 @@ Then click *Check my progress* for Tasks 1–3.
 ## Run in Cloud Shell — Part 2 (Tasks 4–6)
 
 ```bash
-curl -fsSL "https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/aff7872f/Implement%20DevOps%20Workflows%20in%20Google%20Cloud%20Challenge%20Lab/gsp330-2.sh?v=fix4-2026-12-18" -o gsp330-2.sh
-grep -q "fix4-2026-12-18" gsp330-2.sh && echo "marker OK" || { echo "stale copy - re-download"; }
+curl -fsSL "https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/main/Implement%20DevOps%20Workflows%20in%20Google%20Cloud%20Challenge%20Lab/gsp330-2.sh?v=fix5-2026-12-19" -o gsp330-2.sh
+grep -q "fix5-2026-12-19" gsp330-2.sh && echo "marker OK" || { echo "stale copy - re-download"; }
 chmod +x gsp330-2.sh
 ./gsp330-2.sh
 ```
@@ -65,4 +65,4 @@ The first output lines print the same marker plus ALIGN live-watch banners (regi
 
 ## fix4/fix3 re-audit (2026-12-17, for the 18-19/12 runs)
 
-Re-swept both scripts against the error classes proven live on 16-17/12. Part 1 (`fix5-2026-12-18`): ANSI-stripped help matching, combined stdout+stderr existence checks, prompt normalisation with basename + retry validation for region/zone, git-server auto-start on TERMINATED, Gitea serial-console diagnostics at 90s, bare `PROJECT_ID` and stale-project-literal canonicalisation with a bare-token placeholder gate, Gitea password via askpass (never in argv/URL), trigger service-account grants (`container.developer` + `artifactregistry.writer`, warn-and-prove), REST trigger 409 treated as exists. Part 2 (`fix4-2026-12-18`): ANSI-stripped help matching, combined-stream classifiers, state-file project guard (including legacy state inferred from the recorded v1 ref), project-info JSON parsing (the old `value()` projection returns empty), in-flight build reuse keyed on unchanged source, sync-submit verification via the newest build, UNKNOWN-status strikes in the build poll, rollout read-failure strikes, one corrective resubmit when the artifact tag is genuinely missing, HTTP 200 gated on `image/png` content-type, Task 6 verification recomputing all gates after an in-flight build finishes, and Cloud Build grants covering the compute default SA the triggers actually run as.
+Re-swept both scripts against the error classes proven live on 16-17/12. Part 1 (`fix5-2026-12-18`): ANSI-stripped help matching, combined stdout+stderr existence checks, prompt normalisation with basename + retry validation for region/zone, git-server auto-start on TERMINATED, Gitea serial-console diagnostics at 90s, bare `PROJECT_ID` and stale-project-literal canonicalisation with a bare-token placeholder gate, Gitea password via askpass (never in argv/URL), trigger service-account grants (`container.developer` + `artifactregistry.writer`, warn-and-prove), REST trigger 409 treated as exists. Part 2 (`fix5-2026-12-19`): ANSI-stripped help matching, combined-stream classifiers, state-file project guard (including legacy state inferred from the recorded v1 ref), project-info JSON parsing (the old `value()` projection returns empty), in-flight build reuse keyed on unchanged source, sync-submit verification via the newest build, UNKNOWN-status strikes in the build poll, rollout read-failure strikes, one corrective resubmit when the artifact tag is genuinely missing, HTTP 200 gated on `image/png` content-type, Task 6 verification recomputing all gates after an in-flight build finishes, and Cloud Build grants covering the compute default SA the triggers actually run as.

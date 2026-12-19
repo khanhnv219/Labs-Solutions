@@ -1,6 +1,6 @@
 #!/bin/bash
 # GSP330 Implement DevOps Workflows in Google Cloud: Challenge Lab - Part 2 (Tasks 4-6)
-# VERSION: fix4-2026-12-18
+# VERSION: fix5-2026-12-19
 # Tasks 4-5: v1.0 then v2.0 to dev+prod via Cloud Build, verified on the real
 # routes (/blue 200 on v1 and v2, /red 404 on v1, /red 200 on v2).
 # Task 6 rollback prefers rollout undo / set image to the ORIGINAL v1 image
@@ -19,7 +19,7 @@
 # attribute is read back and enforced.
 set -uo pipefail
 
-VERSION_MARKER="fix4-2026-12-18"
+VERSION_MARKER="fix5-2026-12-19"
 log()  { echo "[gsp330-2] $*"; }
 warn() { echo "[gsp330-2][WARN] $*" >&2; }
 die()  { echo "[gsp330-2][ERROR] $*" >&2; exit 1; }
@@ -888,7 +888,7 @@ try:
     if isinstance(d, list):
         d = next((e for e in d if isinstance(e, dict)), {})
     items = (d or {}).get("items", []) or []
-    if not items and isinstance(d, dict) and d.get("metadata"):
+    if not items and isinstance(d, dict) and d.get("kind") != "List" and (d.get("metadata") or {}).get("name"):
         items = [d]
     items = [e for e in items if isinstance(e, dict)]
 except Exception as e:
@@ -904,6 +904,7 @@ else:
     print(exp)
 PYEOF
 )"
+  [ -n "$DEP_NAME" ] || DEP_NAME="$expected"
   if [ "$DEP_NAME" != "$expected" ]; then
     log "Deployment discovery in $ns: using $DEP_NAME (expected name $expected absent, single deployment found)."
   fi
@@ -984,7 +985,7 @@ try:
     if isinstance(d, list):
         d = next((e for e in d if isinstance(e, dict)), {})
     items = (d or {}).get("items", []) or []
-    if not items and isinstance(d, dict) and d.get("metadata"):
+    if not items and isinstance(d, dict) and d.get("kind") != "List" and (d.get("metadata") or {}).get("name"):
         items = [d]
     items = [e for e in items if isinstance(e, dict)]
 except Exception as e:
@@ -1708,7 +1709,7 @@ try:
     if isinstance(d, list):
         d = next((e for e in d if isinstance(e, dict)), {})
     items = (d or {}).get("items", []) or []
-    if not items and isinstance(d, dict) and d.get("metadata"):
+    if not items and isinstance(d, dict) and d.get("kind") != "List" and (d.get("metadata") or {}).get("name"):
         items = [d]
     items = [e for e in items if isinstance(e, dict)]
 except Exception as e:
@@ -1806,7 +1807,7 @@ try:
     if isinstance(d, list):
         d = next((e for e in d if isinstance(e, dict)), {})
     items = (d or {}).get("items", []) or []
-    if not items and isinstance(d, dict) and d.get("metadata"):
+    if not items and isinstance(d, dict) and d.get("kind") != "List" and (d.get("metadata") or {}).get("name"):
         items = [d]
     items = [e for e in items if isinstance(e, dict)]
 except Exception as e:
@@ -1954,7 +1955,7 @@ try:
     if isinstance(d, list):
         d = next((e for e in d if isinstance(e, dict)), {})
     items = (d or {}).get("items", []) or []
-    if not items and isinstance(d, dict) and d.get("metadata"):
+    if not items and isinstance(d, dict) and d.get("kind") != "List" and (d.get("metadata") or {}).get("name"):
         items = [d]
     items = [e for e in items if isinstance(e, dict)]
 except Exception as e:
