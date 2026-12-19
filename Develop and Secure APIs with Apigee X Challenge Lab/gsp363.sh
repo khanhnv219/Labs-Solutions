@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # GSP363 Develop and Secure APIs with Apigee X: Challenge Lab (course 714)
-# SCRIPT_MARKER=fix14-2026-12-19
+# SCRIPT_MARKER=fix15-2026-12-19
 # fix5 (2026-12-18 sweep vs GSP399/GSP322 live error classes): every JSON
 # consumer normalises list-wrapped payloads ([{...}]); the prompted Project
 # ID is persisted into gcloud config (the CLI ignores GOOGLE_CLOUD_PROJECT,
@@ -8,7 +8,7 @@
 # ssh gets a gated ConnectTimeout and the remote curl a -m cap so a hung
 # connect fails into the poll counters instead of stalling the poll.
 set -u
-MARKER="fix14-2026-12-19"
+MARKER="fix15-2026-12-19"
 
 # ---------- globals (initialised before first use; set -u safe) ----------
 PROJECT_ID=""; PROJECT_NUMBER=""; INSTANCE_NAME=""; ENV_NAME="eval"; SA=""
@@ -551,24 +551,44 @@ context.setVariable('response.content', newPayload);
 JS
   cat > "$W/apiproxy/policies/AM-BuildTranslateRequest.xml" <<'XML'
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<AssignMessage name="AM-BuildTranslateRequest">
-  <AssignVariable><Name>text</Name><Template>{jsonPath('$.text',request.content)}</Template></AssignVariable>
-  <AssignVariable><Name>language</Name><Template>{firstnonnull(request.queryparam.lang,propertyset.language.output)}</Template></AssignVariable>
-  <Set><Payload contentType="application/json">{"q":"{text}","target":"{language}"}</Payload></Set>
-  <AssignTo createNew="false" type="request"/>
+<AssignMessage continueOnError="false" enabled="true" name="AM-BuildTranslateRequest">
+  <DisplayName>AM-BuildTranslateRequest</DisplayName>
+  <AssignVariable>
+    <Name>text</Name>
+    <Template>{jsonPath($.text,request.content)}</Template>
+  </AssignVariable>
+  <AssignVariable>
+    <Name>language</Name>
+    <Template>{firstnonnull(request.queryparam.lang,propertyset.language.output)}</Template>
+  </AssignVariable>
+  <IgnoreUnresolvedVariables>true</IgnoreUnresolvedVariables>
+  <Set>
+    <Payload contentType="application/json">{"q":"{text}","target":"{language}"}</Payload>
+    <Verb>POST</Verb>
+  </Set>
+  <AssignTo createNew="false"/>
 </AssignMessage>
 XML
   cat > "$W/apiproxy/policies/AM-BuildTranslateResponse.xml" <<'XML'
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<AssignMessage name="AM-BuildTranslateResponse">
-  <AssignVariable><Name>translated</Name><Template>{jsonPath('$.data.translations[0].translatedText',response.content)}</Template></AssignVariable>
-  <Set><Payload contentType="application/json">{"translated":"{translated}"}</Payload></Set>
+<AssignMessage continueOnError="false" enabled="true" name="AM-BuildTranslateResponse">
+  <DisplayName>AM-BuildTranslateResponse</DisplayName>
+  <AssignVariable>
+    <Name>translated</Name>
+    <Template>{jsonPath($.data.translations[0].translatedText,response.content)}</Template>
+  </AssignVariable>
+  <IgnoreUnresolvedVariables>true</IgnoreUnresolvedVariables>
+  <Set>
+    <Payload contentType="application/json">{"translated":"{translated}"}</Payload>
+  </Set>
   <AssignTo createNew="true" type="response"/>
 </AssignMessage>
 XML
   cat > "$W/apiproxy/policies/AM-BuildLanguagesRequest.xml" <<'XML'
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<AssignMessage name="AM-BuildLanguagesRequest">
+<AssignMessage continueOnError="false" enabled="true" name="AM-BuildLanguagesRequest">
+  <DisplayName>AM-BuildLanguagesRequest</DisplayName>
+  <IgnoreUnresolvedVariables>true</IgnoreUnresolvedVariables>
   <Set>
     <Verb>POST</Verb>
     <Headers><Header name="Content-Type">application/json</Header></Headers>
