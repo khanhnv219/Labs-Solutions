@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # GSP363 Develop and Secure APIs with Apigee X: Challenge Lab (course 714)
-# SCRIPT_MARKER=fix15-2026-12-19
+# SCRIPT_MARKER=fix16-2026-12-19
 # fix5 (2026-12-18 sweep vs GSP399/GSP322 live error classes): every JSON
 # consumer normalises list-wrapped payloads ([{...}]); the prompted Project
 # ID is persisted into gcloud config (the CLI ignores GOOGLE_CLOUD_PROJECT,
@@ -8,7 +8,7 @@
 # ssh gets a gated ConnectTimeout and the remote curl a -m cap so a hung
 # connect fails into the poll counters instead of stalling the poll.
 set -u
-MARKER="fix15-2026-12-19"
+MARKER="fix16-2026-12-19"
 
 # ---------- globals (initialised before first use; set -u safe) ----------
 PROJECT_ID=""; PROJECT_NUMBER=""; INSTANCE_NAME=""; ENV_NAME="eval"; SA=""
@@ -599,7 +599,11 @@ XML
 XML
   cat > "$W/apiproxy/policies/JS-BuildLanguagesResponse.xml" <<'XML'
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<Javascript name="JS-BuildLanguagesResponse"><ResourceURL>jsc://JS-BuildLanguagesResponse.js</ResourceURL></Javascript>
+<Javascript async="false" continueOnError="false" enabled="true" name="JS-BuildLanguagesResponse">
+  <DisplayName>JS-BuildLanguagesResponse</DisplayName>
+  <Properties/>
+  <ResourceURL>jsc://JS-BuildLanguagesResponse.js</ResourceURL>
+</Javascript>
 XML
   cat > "$W/apiproxy/policies/VA-VerifyKey.xml" <<'XML'
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
