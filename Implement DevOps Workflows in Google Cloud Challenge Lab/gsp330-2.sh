@@ -1,6 +1,6 @@
 #!/bin/bash
 # GSP330 Implement DevOps Workflows in Google Cloud: Challenge Lab - Part 2 (Tasks 4-6)
-# VERSION: fix5-2026-12-19
+# VERSION: fix6-2026-12-19
 # Tasks 4-5: v1.0 then v2.0 to dev+prod via Cloud Build, verified on the real
 # routes (/blue 200 on v1 and v2, /red 404 on v1, /red 200 on v2).
 # Task 6 rollback prefers rollout undo / set image to the ORIGINAL v1 image
@@ -12,6 +12,12 @@
 # is capture-first (no grep -q SIGPIPE), stdout error tails printed, artifact
 # read-back falls back to describe and signals via ARTIFACT_STATE (the old
 # log-grep could never match a tagged ref, so corrective resubmit was dead).
+# fix5 (2026-12-19 Sunday audit): Task 4 check pause before Task 5 replaces
+# the v1 serving state; serving verdicts gated on observedGeneration, pod
+# images and two consecutive HTTP pair rounds; resume gates never regress or
+# skip a pause on unreadable state; per-SA IAM verdict + one propagation
+# resubmit; service selector repair; tag-aware build reuse; checked JSON
+# parsing; deployment name from the depfile; source-hash phase resume.
 # because the Task 6 checker is known to lag/flake even on a correct
 # rollback. At most one corrective rebuild runs, only when real state is
 # wrong. Lean polls (10s intervals, elapsed prints, corrective diagnostics),
@@ -19,7 +25,7 @@
 # attribute is read back and enforced.
 set -uo pipefail
 
-VERSION_MARKER="fix5-2026-12-19"
+VERSION_MARKER="fix6-2026-12-19"
 log()  { echo "[gsp330-2] $*"; }
 warn() { echo "[gsp330-2][WARN] $*" >&2; }
 die()  { echo "[gsp330-2][ERROR] $*" >&2; exit 1; }
@@ -35,6 +41,13 @@ SVC_PORT=""; SVC_HOST=""; SVC_TYPE=""; SVC_JSON=""
 V1_PROD_REF=""; V1_PROD_IMAGE_ID=""; PROD_IMG_NAME=""; DEV_IMG_NAME=""
 ROLLBACK_ROUTE=""; ROLLBACK_VERDICT=""; ROLLBACK_REASONS=""
 ARTIFACT_STATE=""
+JSON_GET_OK=1; ROLLBACK_UNVERIFIABLE=0
+IAM_GRANTED_THIS_RUN=0; IAM_GRANTED_AT=0; IAM_RESUBMIT_DONE=0
+BUILD_STATUS_DETAIL=""; BUILD_LOG_TAIL=""
+ROLLOUT_LAST_PODINFO=""; ROLLOUT_POD_BAD=0
+ALREADY_COMPLETE_STATE="not"; SVC_RESOLVED=""
+HASH_DEV_V1=""; HASH_DEV_V2=""; HASH_PROD_V1=""; HASH_PROD_V2=""
+TASK4_DONE=0; TASK5_DONE=0
 STATE_FILE="${GSP330_STATE_FILE:-$HOME/.gsp330-2-state}"
 WORK_TMP="${WORK_TMP:-$(mktemp -d)}"
 MANAGED_FILES="main.go cloudbuild.yaml cloudbuild-dev.yaml dev/deployment.yaml prod/deployment.yaml"
@@ -58,10 +71,19 @@ prompt_required() {
   die "No value entered for: $prompt"
 }
 
-# pause_for_check -- Task 5 manual check gate. EOF dies: never roll back blind.
+# pause_for_check [TASK] -- manual check gate (Task 4 before Task 5 replaces
+# the v1 serving state; Task 5 before rollback). EOF dies: never proceed blind.
 pause_for_check() {
-  local _pause=""
+  local task="${1:-5}" _pause=""
   echo
+  if [ "$task" = "4" ]; then
+    log "PAUSE: click 'Check my progress' for Task 4 now (it needs dev+prod on v1.0; Task 5 is about to redeploy both to v2.0)."
+    log "After checking, press Enter to continue to Task 5."
+    if ! read -r -p "Press Enter to continue to Task 5: " _pause; then
+      die "Input closed (EOF) at the Task 4 pause. Not starting Task 5: confirm Task 4 in the lab panel, then rerun (resume-safe)."
+    fi
+    return 0
+  fi
   log "PAUSE before rollback: click 'Check my progress' for Task 5 now (it needs prod on v2.0)."
   log "After checking, press Enter to roll prod back to v1.0."
   if ! read -r -p "Press Enter to continue with rollback: " _pause; then
@@ -153,25 +175,33 @@ flag_in_help() {
 }
 
 # json_get FILE PYEXPR -- print python-evaluated field from JSON file (data d).
+# Parse/eval failure prints NOTHING on stdout, detail on stderr, exits 3 and
+# clears JSON_GET_OK: callers feeding a verdict must check the status (via
+# `if ! VAR="$(json_get ...)"`) so a parse glitch never becomes a tag compare.
 json_get() {
-  local file="$1" expr="$2"
+  local file="$1" expr="$2" rc=0
   python3 - "$file" "$expr" <<'PYEOF'
 import json, sys
 try:
     d = json.load(open(sys.argv[1]))
 except Exception as e:
-    print("PARSE_ERROR:%s" % e); sys.exit(0)
+    print("json_get parse failed for %s: %s" % (sys.argv[1], e), file=sys.stderr)
+    sys.exit(3)
 if isinstance(d, list):
     d = next((e for e in d if isinstance(e, dict)), {})
 try:
     v = eval(sys.argv[2], {"d": d})
 except Exception as e:
     print("json_get eval failed for %r: %s" % (sys.argv[2], e), file=sys.stderr)
-    v = ""
+    sys.exit(3)
 if v is None:
     v = ""
 print(v)
 PYEOF
+  rc=$?
+  if [ "$rc" -ne 0 ]; then JSON_GET_OK=0; return 3; fi
+  JSON_GET_OK=1
+  return 0
 }
 
 # save_state / load_state -- KEY=VALUE file with validated values.
@@ -183,6 +213,12 @@ save_state() {
     [ -n "$PROD_IMG_NAME" ] && echo "PROD_IMG_NAME=$PROD_IMG_NAME"
     [ -n "$DEV_IMG_NAME" ] && echo "DEV_IMG_NAME=$DEV_IMG_NAME"
     echo "TASK6_DONE=${TASK6_DONE:-0}"
+    echo "TASK4_DONE=${TASK4_DONE:-0}"
+    echo "TASK5_DONE=${TASK5_DONE:-0}"
+    [ -n "${HASH_DEV_V1:-}" ] && echo "HASH_DEV_V1=$HASH_DEV_V1"
+    [ -n "${HASH_DEV_V2:-}" ] && echo "HASH_DEV_V2=$HASH_DEV_V2"
+    [ -n "${HASH_PROD_V1:-}" ] && echo "HASH_PROD_V1=$HASH_PROD_V1"
+    [ -n "${HASH_PROD_V2:-}" ] && echo "HASH_PROD_V2=$HASH_PROD_V2"
     [ -n "${PROJECT_ID:-}" ] && echo "PROJECT_ID=$PROJECT_ID"
   } > "$tmp" && mv "$tmp" "$STATE_FILE" && chmod 600 "$STATE_FILE" || warn "Could not save state file $STATE_FILE"
 }
@@ -214,9 +250,15 @@ load_state() {
       PROD_IMG_NAME) [[ "$v" =~ ^[a-z0-9-]+$ ]] && PROD_IMG_NAME="$v" ;;
       DEV_IMG_NAME) [[ "$v" =~ ^[a-z0-9-]+$ ]] && DEV_IMG_NAME="$v" ;;
       TASK6_DONE) [ "$v" = "1" ] && TASK6_DONE=1 ;;
+      TASK4_DONE) [ "$v" = "1" ] && TASK4_DONE=1 ;;
+      TASK5_DONE) [ "$v" = "1" ] && TASK5_DONE=1 ;;
+      HASH_DEV_V1) [[ "$v" =~ ^[a-f0-9]{64}$ ]] && HASH_DEV_V1="$v" ;;
+      HASH_DEV_V2) [[ "$v" =~ ^[a-f0-9]{64}$ ]] && HASH_DEV_V2="$v" ;;
+      HASH_PROD_V1) [[ "$v" =~ ^[a-f0-9]{64}$ ]] && HASH_PROD_V1="$v" ;;
+      HASH_PROD_V2) [[ "$v" =~ ^[a-f0-9]{64}$ ]] && HASH_PROD_V2="$v" ;;
     esac
   done < "$STATE_FILE"
-  log "State loaded: V1_PROD_REF=${V1_PROD_REF:-unknown} TASK6_DONE=$TASK6_DONE"
+  log "State loaded: V1_PROD_REF=${V1_PROD_REF:-unknown} TASK4_DONE=$TASK4_DONE TASK5_DONE=$TASK5_DONE TASK6_DONE=$TASK6_DONE"
 }
 
 # ----- detection -----
@@ -234,6 +276,15 @@ detect_project() {
   fi
   [[ "$PROJECT_ID" =~ ^[a-z][a-z0-9-]*[a-z0-9]$ ]] || die "Invalid Project ID: '$PROJECT_ID'"
   export PROJECT_ID
+  # Converge the prompt path with auto-detect: project-scoped calls rely on
+  # the gcloud config project, so set it and read it back (never diverge).
+  run_capture gcloud config set project "$PROJECT_ID"
+  [ "$CAP_RC" -ne 0 ] && print_stderr_once "gcloud config set project"
+  run_capture gcloud config get-value project
+  local config_project=""
+  config_project="$(cap_stdout | tr -d '[:space:]')"
+  [ "$config_project" = "$PROJECT_ID" ] || die "gcloud config project read-back is '${config_project:-<empty>}', expected $PROJECT_ID; project-scoped calls would run against the wrong project. Fix gcloud config, then rerun."
+  log "gcloud config project verified: $PROJECT_ID"
   run_capture gcloud projects describe "$PROJECT_ID" --format='value(projectNumber)'
   PROJECT_NUMBER="$(cap_stdout | tr -d '[:space:]')"
   [ "$CAP_RC" -ne 0 ] && print_stderr_once "gcloud projects describe"
@@ -438,17 +489,22 @@ if isinstance(pol, list):
     pol = next((e for e in pol if isinstance(e, dict)), {})
 if not isinstance(pol, dict):
     pol = {}
-sas = {"serviceAccount:" + a for a in sys.argv[2:]}
-have = set()
+sas_map = {"legacy": sys.argv[2], "agent": sys.argv[3], "compute": sys.argv[4]}
+have = {k: set() for k in sas_map}
 for b in pol.get("bindings", []) or []:
     if not isinstance(b, dict):
         continue
     members = set(b.get("members", []) or [])
-    if members & sas:
-        have.add(b.get("role", ""))
+    for k, sa in sas_map.items():
+        if "serviceAccount:" + sa in members:
+            have[k].add(b.get("role", ""))
 need = ["roles/container.developer", "roles/artifactregistry.writer"]
-missing = [r for r in need if r not in have]
-print("OK" if not missing else "MISSING:" + ",".join(missing))
+for k in ("legacy", "agent", "compute"):
+    print("IAM per-SA %s (%s): %s" % (k, sas_map[k], ",".join(sorted(have[k])) or "<none>"), file=sys.stderr)
+# Per-SA verdict: legacy and compute must EACH hold both roles (a union
+# across SAs masks a compute SA that holds neither).
+missing = ["%s:%s" % (k, r) for k in ("legacy", "compute") for r in need if r not in have[k]]
+print("OK" if not missing else "MISSING:" + ";".join(missing))
 PYEOF
 )"
   log "Cloud Build SA role read-back: $verdict"
@@ -464,25 +520,30 @@ PYEOF
     print_stderr_once "services identity create ${track:-ga}"
   done
   [ "$made" = "1" ] || warn "Service identity create failed on all tracks; attempting grants anyway."
-  local missing="${verdict#MISSING:}" role="" grant_sa=""
-  local oldifs="$IFS"; IFS=','
-  for role in $missing; do
+  local missing="${verdict#MISSING:}" pair="" role="" grant_sa="" sa_key=""
+  IAM_GRANTED_THIS_RUN=1; IAM_GRANTED_AT=$SECONDS
+  local oldifs="$IFS"; IFS=';'
+  for pair in $missing; do
     IFS="$oldifs"
-    for grant_sa in "$sa_agent" "$sa_compute"; do
-      log "Granting $role to $grant_sa (identity-first, --condition=None)."
-      run_capture gcloud projects add-iam-policy-binding "$PROJECT_ID" --member="serviceAccount:$grant_sa" --role="$role" --condition=None
-      if [ "$CAP_RC" -ne 0 ]; then
-        print_stderr_once "add-iam-policy-binding $role"
-        if is_arg_error; then
-          warn "gcloud rejected --condition=None; retrying flag-less (stderr above)."
-          run_capture gcloud projects add-iam-policy-binding "$PROJECT_ID" --member="serviceAccount:$grant_sa" --role="$role"
-          [ "$CAP_RC" -ne 0 ] && { print_stderr_once "add-iam-policy-binding retry"; warn "Grant $role to $grant_sa failed; build may fail on permissions. Continuing."; }
-        else
-          warn "Grant $role to $grant_sa failed; build may fail on permissions. Continuing."
-        fi
+    sa_key="${pair%%:*}"; role="${pair#*:}"
+    case "$sa_key" in
+      legacy) grant_sa="$sa_legacy" ;;
+      compute) grant_sa="$sa_compute" ;;
+      *) grant_sa="$sa_compute" ;;
+    esac
+    log "Granting $role to $grant_sa ($sa_key SA, per-SA verdict, --condition=None)."
+    run_capture gcloud projects add-iam-policy-binding "$PROJECT_ID" --member="serviceAccount:$grant_sa" --role="$role" --condition=None
+    if [ "$CAP_RC" -ne 0 ]; then
+      print_stderr_once "add-iam-policy-binding $role"
+      if is_arg_error; then
+        warn "gcloud rejected --condition=None; retrying flag-less (stderr above)."
+        run_capture gcloud projects add-iam-policy-binding "$PROJECT_ID" --member="serviceAccount:$grant_sa" --role="$role"
+        [ "$CAP_RC" -ne 0 ] && { print_stderr_once "add-iam-policy-binding retry"; warn "Grant $role to $grant_sa failed; build may fail on permissions. Continuing."; }
+      else
+        warn "Grant $role to $grant_sa failed; build may fail on permissions. Continuing."
       fi
-    done
-    IFS=','
+    fi
+    IFS=';'
   done
   IFS="$oldifs"
   # Propagation read-back, lean poll.
@@ -501,13 +562,16 @@ if isinstance(pol, list):
     pol = next((e for e in pol if isinstance(e, dict)), {})
 if not isinstance(pol, dict):
     pol = {}
-sas = {"serviceAccount:" + a for a in sys.argv[2:]}
-have = set()
+sas_map = {"legacy": sys.argv[2], "agent": sys.argv[3], "compute": sys.argv[4]}
+have = {k: set() for k in sas_map}
 for b in pol.get("bindings", []) or []:
-    if isinstance(b, dict) and set(b.get("members", []) or []) & sas:
-        have.add(b.get("role", ""))
+    if isinstance(b, dict):
+        members = set(b.get("members", []) or [])
+        for k, sa in sas_map.items():
+            if "serviceAccount:" + sa in members:
+                have[k].add(b.get("role", ""))
 need = ["roles/container.developer", "roles/artifactregistry.writer"]
-print("OK" if all(r in have for r in need) else "MISSING")
+print("OK" if all(r in have[k] for k in ("legacy", "compute") for r in need) else "MISSING")
 PYEOF
 )"
       elapsed=$((SECONDS - start))
@@ -575,13 +639,14 @@ builds_list_json() {
   return 0
 }
 
-# aggregate_builds FILE IMGNAME -- prints "STATUS<TAB>ID" aggregated by
-# priority over builds whose images mention IMGNAME (short or full path):
-# any WORKING/QUEUED wins, then newest SUCCESS, then newest FAILURE.
+# aggregate_builds FILE IMGNAME [REF] -- prints "STATUS<TAB>ID" aggregated by
+# priority over builds whose images match IMGNAME and, when REF is given, the
+# REF tag (a WORKING v1 build is never reused for a v2 phase): any
+# WORKING/QUEUED wins, then newest SUCCESS, then newest FAILURE.
 # Empty createTime never filters a row out (list order is newest-first).
 aggregate_builds() {
-  local file="$1" img="$2"
-  python3 - "$file" "$img" <<'PYEOF'
+  local file="$1" img="$2" ref="${3:-}"
+  python3 - "$file" "$img" "$ref" <<'PYEOF'
 import json, sys
 try:
     builds = json.load(open(sys.argv[1]))
@@ -610,14 +675,21 @@ def short_id(b):
     if not bid:
         bid = str(b.get("name", "")).rsplit("/", 1)[-1]
     return bid.rsplit("/", 1)[-1]
+def tag_of(ref):
+    base = str(ref).split("@")[0].rsplit("/", 1)[-1]
+    return base.rsplit(":", 1)[-1] if ":" in base else ""
+want_tag = tag_of(sys.argv[3]) if len(sys.argv) > 3 else ""
 def mentions(b):
     imgs = b.get("images", []) or []
     if not imgs:
         return False
     for im in imgs:
         base = str(im).split("@")[0].rsplit("/", 1)[-1].split(":")[0]
-        if base == img:
-            return True
+        if base != img:
+            continue
+        if want_tag and tag_of(im) != want_tag:
+            continue
+        return True
     return False
 matched = [b for b in builds if mentions(b)]
 if not matched:
@@ -696,15 +768,45 @@ poll_build() {
 build_diagnostics() {
   local id="$1" rarg=""; rarg="$(builds_region_args)"
   if [ -n "$rarg" ]; then run_capture gcloud builds describe "$id" "$rarg" --format=json; else run_capture gcloud builds describe "$id" --format=json; fi
+  BUILD_STATUS_DETAIL=""; BUILD_LOG_TAIL=""
   if [ "$CAP_RC" -eq 0 ]; then
-    log "Build logUrl: $(json_get "$CAP_OUT" "d.get('logUrl','')")"
-    log "Build statusDetail: $(json_get "$CAP_OUT" "d.get('statusDetail','')")"
-    log "Build images: $(json_get "$CAP_OUT" "','.join(d.get('images',[]) or [])")"
+    BUILD_STATUS_DETAIL="$(json_get "$CAP_OUT" "d.get('statusDetail','')")" || BUILD_STATUS_DETAIL=""
+    local blog_url="" bimages=""
+    blog_url="$(json_get "$CAP_OUT" "d.get('logUrl','')")" || blog_url="<parse failed; see stderr>"
+    bimages="$(json_get "$CAP_OUT" "','.join(d.get('images',[]) or [])")" || bimages="<parse failed; see stderr>"
+    log "Build logUrl: $blog_url"
+    log "Build statusDetail: $BUILD_STATUS_DETAIL"
+    log "Build images: $bimages"
   else
     print_stderr_once "build diagnostics describe"
   fi
   if [ -n "$rarg" ]; then run_capture gcloud builds log "$id" "$rarg"; else run_capture gcloud builds log "$id"; fi
-  if [ "$CAP_RC" -eq 0 ]; then tail -n 50 "$CAP_OUT" || true; else print_stderr_once "gcloud builds log"; fi
+  if [ "$CAP_RC" -eq 0 ]; then BUILD_LOG_TAIL="$(tail -n 50 "$CAP_OUT" || true)"; printf '%s\n' "$BUILD_LOG_TAIL"; else print_stderr_once "gcloud builds log"; fi
+}
+
+# build_failure_is_iam -- IAM-shaped terminal build failure (propagation race).
+build_failure_is_iam() {
+  case "${BUILD_STATUS_DETAIL:-} ${BUILD_LOG_TAIL:-}" in
+    *PERMISSION_DENIED*|*Permission*denied*|*permission*denied*|*Forbidden*|*forbidden*|*IAM*|*"service account"*|*"Service Account"*|*does\ not\ have*permission*) return 0 ;;
+  esac
+  return 1
+}
+
+# maybe_iam_resubmit CFG IMG REF -- exactly one propagation resubmit when a
+# build fails IAM-shaped (or within 300s of this run's IAM grants). Re-runs
+# the per-SA read-back first. Returns 1 when no resubmit is warranted.
+maybe_iam_resubmit() {
+  local cfg="$1" img="$2" ref="$3"
+  [ "$IAM_RESUBMIT_DONE" = "0" ] && [ "$IAM_GRANTED_THIS_RUN" = "1" ] || return 1
+  local since=$((SECONDS - IAM_GRANTED_AT))
+  if build_failure_is_iam || [ "$since" -lt 300 ]; then
+    IAM_RESUBMIT_DONE=1
+    warn "Build failure looks like IAM propagation (${since}s since this run's grants; statusDetail: ${BUILD_STATUS_DETAIL:-<none>}); re-checking IAM and resubmitting once."
+    ensure_build_sa
+    submit_build "$cfg" "$img" "$ref"
+    return 0
+  fi
+  return 1
 }
 
 # submit_build CFG IMGNAME REF -- reuse in-flight build for the same image,
@@ -713,16 +815,16 @@ submit_build() {
   local cfg="$1" img="$2" ref="$3" listfile="$WORK_TMP/builds.json" agg="" astatus="" aid=""
   detect_builds_region_mode
   if builds_list_json "$listfile"; then
-    agg="$(aggregate_builds "$listfile" "$img")"
+    agg="$(aggregate_builds "$listfile" "$img" "$ref")"
     astatus="$(printf '%s' "$agg" | cut -f1)"; aid="$(printf '%s' "$agg" | cut -f2)"
-    log "Existing builds for $img: aggregated $astatus ${aid:+($aid)}"
+    log "Existing builds for $img (tag $(tag_of_image "$ref")): aggregated $astatus ${aid:+($aid)}"
     case "$astatus" in
       WORKING|QUEUED)
         if [ "${COMMIT_CREATED:-0}" = "1" ]; then
           log "In-flight build $aid for $img predates this run's new commit; NOT reusing it (resume keys on source). Submitting fresh."
         else
           log "Resume: build $aid already in flight for $img and source is unchanged; polling it instead of submitting a duplicate."
-          poll_build "$aid" 600 || die "In-flight build $aid failed for $cfg"
+          if ! poll_build "$aid" 600; then maybe_iam_resubmit "$cfg" "$img" "$ref" || die "In-flight build $aid failed for $cfg"; return 0; fi
           verify_build_artifact "$img" "$ref"
           return 0
         fi
@@ -753,12 +855,12 @@ submit_build() {
     if [ "$CAP_RC" -ne 0 ]; then print_stderr_once "gcloud builds submit (sync)"; die "Build submit failed: $cfg"; fi
     id="$(parse_build_id "$(cap_stdout)")"
     if [ -n "$id" ]; then
-      poll_build "$id" 600 || die "Build $id did not reach SUCCESS for $cfg"
+      if ! poll_build "$id" 600; then maybe_iam_resubmit "$cfg" "$img" "$ref" || die "Build $id did not reach SUCCESS for $cfg"; return 0; fi
     else
       warn "Sync submit succeeded but no build id parsed; verifying via the newest listed build for $img."
       builds_list_json "$listfile" || die "Cannot verify build for $cfg (builds list failed)."
       local newest_id=""
-      newest_id="$(python3 - "$listfile" "$img" <<'PYEOF'
+      newest_id="$(python3 - "$listfile" "$img" "$(tag_of_image "$ref")" <<'PYEOF'
 import json, sys
 try:
     builds = json.load(open(sys.argv[1]))
@@ -776,10 +878,17 @@ if not isinstance(builds, list):
     builds = []
 builds = [b for b in builds if isinstance(b, dict)]
 img = sys.argv[2]
+want_tag = sys.argv[3] if len(sys.argv) > 3 else ""
+def tag_of(r):
+    base = str(r).split("@")[0].rsplit("/", 1)[-1]
+    return base.rsplit(":", 1)[-1] if ":" in base else ""
 def mentions(b):
     for im in b.get("images", []) or []:
-        if str(im).split("@")[0].rsplit("/", 1)[-1].split(":")[0] == img:
-            return True
+        if str(im).split("@")[0].rsplit("/", 1)[-1].split(":")[0] != img:
+            continue
+        if want_tag and tag_of(im) != want_tag:
+            continue
+        return True
     return False
 matched = [b for b in builds if mentions(b)]
 matched.sort(key=lambda b: str(b.get("createTime", "") or ""), reverse=True)
@@ -787,14 +896,14 @@ print(str(matched[0].get("id", "")).rsplit("/", 1)[-1] if matched else "")
 PYEOF
 )"
       [ -n "$newest_id" ] || die "No build for $img in the builds list after sync submit ($cfg)."
-      poll_build "$newest_id" 600 || die "Newest build $newest_id did not reach SUCCESS for $cfg."
+      if ! poll_build "$newest_id" 600; then maybe_iam_resubmit "$cfg" "$img" "$ref" || die "Newest build $newest_id did not reach SUCCESS for $cfg."; return 0; fi
       log "Build verified via newest listed build: SUCCESS"
     fi
     verify_build_artifact "$img" "$ref"
     return 0
   fi
   log "Build id: $id"
-  poll_build "$id" 600 || die "Build failed: $cfg"
+  if ! poll_build "$id" 600; then maybe_iam_resubmit "$cfg" "$img" "$ref" || die "Build failed: $cfg"; return 0; fi
   verify_build_artifact "$img" "$ref"
 }
 
@@ -911,7 +1020,9 @@ PYEOF
 }
 
 # read_deployment NS DEP -- sets DEP_JSON file path content globals:
-# DEP_IMAGE, DEP_CONTAINER. Returns 1 when the deployment is absent.
+# DEP_IMAGE, DEP_CONTAINER. Returns 1 when the deployment is absent or the
+# read fails, 2 on a JSON parse failure (checked json_get status; a parse
+# glitch never flows into a tag compare as a bogus image string).
 read_deployment() {
   local ns="$1" dep="$2"
   run_capture kubectl -n "$ns" get deployment "$dep" -o json
@@ -921,22 +1032,58 @@ read_deployment() {
   fi
   DEP_JSON="$WORK_TMP/dep-$ns-$dep.json"
   cp "$CAP_OUT" "$DEP_JSON" || return 1
-  DEP_IMAGE="$(json_get "$DEP_JSON" "((d.get('spec',{}).get('template',{}).get('spec',{}).get('containers',[{}])[0]).get('image',''))")"
-  DEP_CONTAINER="$(json_get "$DEP_JSON" "((d.get('spec',{}).get('template',{}).get('spec',{}).get('containers',[{}])[0]).get('name',''))")"
+  if ! DEP_IMAGE="$(json_get "$DEP_JSON" "((d.get('spec',{}).get('template',{}).get('spec',{}).get('containers',[{}])[0]).get('image',''))")"; then
+    DEP_IMAGE=""; DEP_CONTAINER=""; DEP_JSON=""
+    return 2
+  fi
+  if ! DEP_CONTAINER="$(json_get "$DEP_JSON" "((d.get('spec',{}).get('template',{}).get('spec',{}).get('containers',[{}])[0]).get('name',''))")"; then
+    DEP_IMAGE=""; DEP_CONTAINER=""; DEP_JSON=""
+    return 2
+  fi
+  if [ -z "$DEP_IMAGE" ]; then
+    warn "Deployment $ns/$dep JSON parsed but carries no container image; treating as a parse failure."
+    DEP_CONTAINER=""; DEP_JSON=""
+    return 2
+  fi
   return 0
+}
+
+# read_deployment_retry NS DEP -- bounded retries (3x, 10s, elapsed printed)
+# for verdict-driving reads. Returns the last read_deployment status.
+read_deployment_retry() {
+  local ns="$1" dep="$2" start=$SECONDS elapsed=0 attempt=0 rc=1
+  while [ "$attempt" -lt 3 ]; do
+    attempt=$((attempt + 1)); elapsed=$((SECONDS - start))
+    read_deployment "$ns" "$dep"; rc=$?
+    [ "$rc" -eq 0 ] && return 0
+    if [ "$rc" -eq 1 ] && is_not_found; then
+      log "Deployment $ns/$dep positively absent (not a transient read failure); not retrying."
+      return 1
+    fi
+    warn "Deployment read $ns/$dep failed (rc $rc, attempt $attempt/3, elapsed ${elapsed}s)."
+    print_stderr_once "kubectl get deployment $ns/$dep (retry)"
+    [ "$attempt" -lt 3 ] && sleep 10
+  done
+  return "$rc"
 }
 
 # rollout_poll NS DEP TIMEOUT -- lean poll on deployment + pod state with
 # terminal-failure detection. 10s intervals, elapsed prints, diagnostics at
 # 150s, hard cap TIMEOUT (default 300).
 rollout_poll() {
-  local ns="$1" dep="$2" timeout="${3:-300}" start=$SECONDS elapsed=0 dumped=0 bad_since=-1 read_strikes=0 parse_strikes=0
+  local ns="$1" dep="$2" timeout="${3:-300}" expected="${4:-}" start=$SECONDS elapsed=0 dumped=0 bad_since=-1 read_strikes=0 parse_strikes=0
+  ROLLOUT_LAST_PODINFO=""; ROLLOUT_POD_BAD=0
   log "Waiting for rollout $ns/$dep (cap ${timeout}s)"
   while [ $((SECONDS - start)) -lt "$timeout" ]; do
     elapsed=$((SECONDS - start))
-    if ! read_deployment "$ns" "$dep"; then
+    read_deployment "$ns" "$dep"; local rrc=$?
+    if [ "$rrc" -ne 0 ]; then
       print_stderr_once "kubectl get deployment $ns/$dep"
-      if is_not_found; then
+      if [ "$rrc" -eq 2 ]; then
+        parse_strikes=$((parse_strikes+1))
+        warn "Deployment JSON parse failed (strike $parse_strikes/3, elapsed ${elapsed}s); detail on stderr above."
+        if [ "$parse_strikes" -ge 3 ]; then rollout_diagnostics "$ns" "$dep"; return 1; fi
+      elif is_not_found; then
         warn "Deployment $ns/$dep not found yet (elapsed ${elapsed}s); waiting for the build deploy step."
         [ "$elapsed" -ge 120 ] && { warn "Deployment $ns/$dep still absent after ${elapsed}s."; return 1; }
       else
@@ -969,16 +1116,18 @@ conds = status.get("conditions", []) or []
 for c in conds:
     if c.get("type") == "Progressing" and c.get("status") == "False" and c.get("reason") == "ProgressDeadlineExceeded":
         print("TERMINAL:ProgressDeadlineExceeded"); sys.exit(0)
-if replicas and updated >= replicas and ready >= replicas and avail >= replicas:
+gen = (d.get("metadata", {}) or {}).get("generation", 0) or 0
+observed = status.get("observedGeneration", 0) or 0
+if replicas and observed >= gen and updated >= replicas and ready >= replicas and avail >= replicas:
     print("READY"); sys.exit(0)
-print("PENDING:replicas=%s updated=%s ready=%s available=%s" % (replicas, updated, ready, avail))
+print("PENDING:replicas=%s updated=%s ready=%s available=%s generation=%s observedGeneration=%s" % (replicas, updated, ready, avail, gen, observed))
 PYEOF
 )"
     # Pod aggregation: waiting reasons that will not self-heal quickly.
     run_capture kubectl -n "$ns" get pods -o json
     local podinfo="pods:unread"
     if [ "$CAP_RC" -eq 0 ]; then
-      podinfo="$(python3 - "$CAP_OUT" <<'PYEOF'
+      podinfo="$(python3 - "$CAP_OUT" "$expected" <<'PYEOF'
 import json, sys
 try:
     d = json.load(open(sys.argv[1]))
@@ -991,29 +1140,57 @@ try:
 except Exception as e:
     print("pods parse failed: %s" % e, file=sys.stderr)
     print("pods:parse-error"); sys.exit(0)
-total = 0; ready = 0; bad = []
+def tag_of(ref):
+    base = str(ref).split("@")[0].rsplit("/", 1)[-1]
+    return base.rsplit(":", 1)[-1] if ":" in base else ""
+def base_of(ref):
+    return str(ref).split("@")[0].rsplit("/", 1)[-1].split(":")[0]
+def digest_of(ref):
+    r = str(ref)
+    return r.rsplit("@", 1)[-1] if "@" in r else ""
+def img_matches(exp, act):
+    if not exp or not act:
+        return False
+    if exp == act:
+        return True
+    if digest_of(exp) and digest_of(exp) == digest_of(act):
+        return True
+    return bool(tag_of(exp)) and tag_of(exp) == tag_of(act) and base_of(exp) == base_of(act)
+exp = sys.argv[2] if len(sys.argv) > 2 else ""
+total = 0; ready = 0; bad = []; mismatch = []
 for p in items:
     name = (p.get("metadata", {}) or {}).get("name", "?")
     phase = (p.get("status", {}) or {}).get("phase", "")
     total += 1
     pod_ready = False
+    pod_images = []
     for cs in (p.get("status", {}) or {}).get("containerStatuses", []) or []:
         if cs.get("ready"):
             pod_ready = True
         waiting = ((cs.get("state", {}) or {}).get("waiting", {}) or {}).get("reason", "")
         if waiting in ("ImagePullBackOff", "ErrImagePull", "CrashLoopBackOff", "CreateContainerConfigError"):
             bad.append("%s:%s" % (name, waiting))
+        pod_images.append(str(cs.get("image", "") or cs.get("imageID", "")))
     if pod_ready and phase == "Running":
         ready += 1
-print("pods:%d/%d ready%s" % (ready, total, (" BAD:" + ",".join(bad)) if bad else ""))
+        if exp and pod_images and not any(img_matches(exp, im) for im in pod_images):
+            mismatch.append("%s:%s" % (name, pod_images[0]))
+print("pods:%d/%d ready%s%s" % (ready, total, (" BAD:" + ",".join(bad)) if bad else "", (" IMG_MISMATCH:" + ",".join(mismatch)) if mismatch else ""))
 PYEOF
 )"
     else
       print_stderr_once "kubectl get pods $ns"
     fi
     log "Rollout $ns/$dep: $verdict $podinfo (elapsed ${elapsed}s)"
+    ROLLOUT_LAST_PODINFO="$podinfo"
+    case "$podinfo" in *BAD:*) ROLLOUT_POD_BAD=1 ;; esac
     case "$verdict" in
-      READY) return 0 ;;
+      READY)
+        case "$podinfo" in
+          *IMG_MISMATCH*) warn "Rollout counts ready but serving pods are not all on ${expected:-the expected image} yet ($podinfo); waiting for old pods to terminate." ;;
+          *) return 0 ;;
+        esac
+        ;;
       PARSE_ERROR*)
         parse_strikes=$((parse_strikes+1))
         warn "Deployment JSON parse failed (strike $parse_strikes/3, elapsed ${elapsed}s); detail on stderr above."
@@ -1062,22 +1239,23 @@ rollout_diagnostics() {
 }
 
 # svc_info NS SVC -- sets SVC_PORT/SVC_HOST/SVC_TYPE from JSON. Host prefers
-# ingress ip, falls back to hostname.
+# ingress ip, falls back to hostname. Returns 1 on read failure, 2 on a JSON
+# parse failure (checked json_get status).
 svc_info() {
   local ns="$1" svc="$2"
   run_capture kubectl -n "$ns" get svc "$svc" -o json
   if [ "$CAP_RC" -ne 0 ]; then SVC_PORT=""; SVC_HOST=""; SVC_TYPE=""; SVC_JSON=""; return 1; fi
   SVC_JSON="$WORK_TMP/svc-$ns-$svc.json"
   cp "$CAP_OUT" "$SVC_JSON" || return 1
-  SVC_TYPE="$(json_get "$SVC_JSON" "d.get('spec',{}).get('type','')")"
-  SVC_PORT="$(json_get "$SVC_JSON" "((d.get('spec',{}).get('ports',[{}])[0]).get('port',''))")"
-  SVC_HOST="$(python3 - "$SVC_JSON" <<'PYEOF'
+  if ! SVC_TYPE="$(json_get "$SVC_JSON" "d.get('spec',{}).get('type','')")"; then SVC_PORT=""; SVC_HOST=""; SVC_TYPE=""; SVC_JSON=""; return 2; fi
+  if ! SVC_PORT="$(json_get "$SVC_JSON" "((d.get('spec',{}).get('ports',[{}])[0]).get('port',''))")"; then SVC_PORT=""; SVC_HOST=""; SVC_TYPE=""; SVC_JSON=""; return 2; fi
+  if ! SVC_HOST="$(python3 - "$SVC_JSON" <<'PYEOF'
 import json, sys
 try:
     d = json.load(open(sys.argv[1]))
 except Exception as e:
     print("service parse failed: %s" % e, file=sys.stderr)
-    print(""); sys.exit(0)
+    sys.exit(3)
 if isinstance(d, list):
     d = next((e for e in d if isinstance(e, dict)), {})
 if not isinstance(d, dict):
@@ -1090,16 +1268,37 @@ for e in ing:
         print(e["hostname"]); sys.exit(0)
 print("")
 PYEOF
-)"
+)"; then SVC_PORT=""; SVC_HOST=""; SVC_TYPE=""; SVC_JSON=""; return 2; fi
   [ -n "$SVC_HOST" ] && LAST_LB_IP="$SVC_HOST"
   return 0
+}
+
+# svc_info_retry NS SVC -- bounded retries (3x, 10s, elapsed printed) for
+# verdict-driving service reads. An empty LB host is NOT a failure here
+# (wait_http owns the ingress wait); only read/parse failures retry.
+svc_info_retry() {
+  local ns="$1" svc="$2" start=$SECONDS elapsed=0 attempt=0 rc=1
+  while [ "$attempt" -lt 3 ]; do
+    attempt=$((attempt + 1)); elapsed=$((SECONDS - start))
+    svc_info "$ns" "$svc"; rc=$?
+    [ "$rc" -eq 0 ] && return 0
+    if [ "$rc" -eq 1 ] && is_not_found; then
+      log "Service $ns/$svc positively absent (not a transient read failure); not retrying."
+      return 1
+    fi
+    warn "Service read $ns/$svc failed (rc $rc, attempt $attempt/3, elapsed ${elapsed}s)."
+    print_stderr_once "kubectl get svc $ns/$svc (retry)"
+    [ "$attempt" -lt 3 ] && sleep 10
+  done
+  return "$rc"
 }
 
 # svc_verdict NS DEP SVC TARGETPORT -- MATCH / MUTABLE / ABSENT / PARSE_ERROR
 svc_verdict() {
   local ns="$1" dep="$2" svc="$3" tp="$4"
-  if ! svc_info "$ns" "$svc"; then
-    if is_not_found; then echo "ABSENT"; else echo "PARSE_ERROR"; fi
+  svc_info "$ns" "$svc"; local src=$?
+  if [ "$src" -ne 0 ]; then
+    if [ "$src" -eq 1 ] && is_not_found; then echo "ABSENT"; else echo "PARSE_ERROR"; fi
     return 0
   fi
   read_deployment "$ns" "$dep" || true
@@ -1148,11 +1347,30 @@ print("MATCH" if ok else "MUTABLE:" + ";".join(reasons))
 PYEOF
 }
 
+# recreate_service NS DEP SVC TP -- delete + expose (disposable service).
+recreate_service() {
+  local ns="$1" dep="$2" svc="$3" tp="$4"
+  run_capture kubectl -n "$ns" delete svc "$svc"
+  [ "$CAP_RC" -ne 0 ] && print_stderr_once "kubectl delete svc"
+  run_capture kubectl -n "$ns" expose deployment "$dep" --name="$svc" --type=LoadBalancer --port=8080 --target-port="$tp"
+  if [ "$CAP_RC" -ne 0 ] && ! is_already_exists; then
+    print_stderr_once "kubectl expose (recreate)"
+    die "Service recreate failed: $ns/$svc"
+  fi
+}
+
 # ensure_service NS DEP SVC -- create-or-exists + enforced MATCH gate.
 ensure_service() {
   local ns="$1" dep="$2" svc="$3" tp="" verdict=""
   tp="$(target_port)"
   verdict="$(svc_verdict "$ns" "$dep" "$svc" "$tp")"
+  local vtry=0
+  while [ "$verdict" = "PARSE_ERROR" ] && [ "$vtry" -lt 3 ]; do
+    vtry=$((vtry + 1))
+    warn "Service $ns/$svc verdict parse failed (retry $vtry/3); re-reading instead of dying on a parse glitch."
+    sleep 10
+    verdict="$(svc_verdict "$ns" "$dep" "$svc" "$tp")"
+  done
   log "Service $ns/$svc verdict: $verdict (targetPort $tp)"
   case "$verdict" in
     MATCH) return 0 ;;
@@ -1168,41 +1386,121 @@ ensure_service() {
       fi
       ;;
     MUTABLE:*)
-      warn "Service $ns/$svc shape mismatch: $verdict; repairing with an encoder-built JSON patch."
-      local patchfile="$WORK_TMP/svc-patch.json"
-      python3 - "$patchfile" "$tp" <<'PYEOF' || die "Service patch build failed"
+      warn "Service $ns/$svc shape mismatch: $verdict; repairing with an encoder-built JSON patch (selector included)."
+      local patchfile="$WORK_TMP/svc-patch.json" labels_json=""
+      read_deployment "$ns" "$dep" || true
+      labels_json="$(python3 - "${DEP_JSON:-}" <<'PYEOF'
+import json, sys
+try:
+    dep = json.load(open(sys.argv[1])) if sys.argv[1] else {}
+    if isinstance(dep, list):
+        dep = next((e for e in dep if isinstance(e, dict)), {})
+    if not isinstance(dep, dict):
+        dep = {}
+    labels = (((dep.get("spec", {}) or {}).get("template", {}) or {}).get("metadata", {}) or {}).get("labels", {}) or {}
+    print(json.dumps(labels) if labels else "")
+except Exception as e:
+    print("deployment labels parse failed: %s" % e, file=sys.stderr)
+    print("")
+PYEOF
+)"
+      if [ -z "$labels_json" ]; then
+        warn "Deployment pod labels unreadable; recreating the service instead of patching its selector blind."
+        recreate_service "$ns" "$dep" "$svc" "$tp"
+      else
+        python3 - "$patchfile" "$tp" "$labels_json" <<'PYEOF' || die "Service patch build failed"
 import json, sys
 tp = sys.argv[2]
 try:
     tp_val = int(tp)
 except Exception:
     tp_val = tp
+labels = json.loads(sys.argv[3])
 patch = [
     {"op": "replace", "path": "/spec/type", "value": "LoadBalancer"},
     {"op": "replace", "path": "/spec/ports/0/port", "value": 8080},
     {"op": "replace", "path": "/spec/ports/0/targetPort", "value": tp_val},
+    {"op": "add", "path": "/spec/selector", "value": labels},
 ]
 json.dump(patch, open(sys.argv[1], "w"))
 PYEOF
-      python3 -m json.tool "$patchfile" >/dev/null || die "Service patch JSON failed parse test"
-      run_capture kubectl -n "$ns" patch svc "$svc" --type=json -p "$(cat "$patchfile")"
-      if [ "$CAP_RC" -ne 0 ]; then
-        print_stderr_once "kubectl patch svc $ns/$svc"
-        warn "Patch failed; recreating the (disposable) service."
-        run_capture kubectl -n "$ns" delete svc "$svc"
-        [ "$CAP_RC" -ne 0 ] && print_stderr_once "kubectl delete svc"
-        run_capture kubectl -n "$ns" expose deployment "$dep" --name="$svc" --type=LoadBalancer --port=8080 --target-port="$tp"
-        if [ "$CAP_RC" -ne 0 ] && ! is_already_exists; then
-          print_stderr_once "kubectl expose (recreate)"
-          die "Service recreate failed: $ns/$svc"
+        python3 -m json.tool "$patchfile" >/dev/null || die "Service patch JSON failed parse test"
+        run_capture kubectl -n "$ns" patch svc "$svc" --type=json -p "$(cat "$patchfile")"
+        if [ "$CAP_RC" -ne 0 ]; then
+          print_stderr_once "kubectl patch svc $ns/$svc"
+          warn "Patch failed; recreating the (disposable) service."
+          recreate_service "$ns" "$dep" "$svc" "$tp"
         fi
       fi
       ;;
     *) die "Service $ns/$svc verdict $verdict; cannot proceed safely." ;;
   esac
   verdict="$(svc_verdict "$ns" "$dep" "$svc" "$tp")"
+  vtry=0
+  while [ "$verdict" = "PARSE_ERROR" ] && [ "$vtry" -lt 3 ]; do
+    vtry=$((vtry + 1))
+    warn "Service $ns/$svc post-repair verdict parse failed (retry $vtry/3); re-reading."
+    sleep 10
+    verdict="$(svc_verdict "$ns" "$dep" "$svc" "$tp")"
+  done
   log "Service $ns/$svc post-repair verdict: $verdict"
   [ "$verdict" = "MATCH" ] || die "Service $ns/$svc still not MATCH after repair: $verdict"
+}
+
+# discover_service NS DEP -- prints a service whose selector matches the
+# deployment pod labels (LoadBalancer preferred), or empty.
+discover_service() {
+  local ns="$1" dep="$2"
+  read_deployment "$ns" "$dep" || { printf ''; return 0; }
+  run_capture kubectl -n "$ns" get svc -o json
+  if [ "$CAP_RC" -ne 0 ]; then print_stderr_once "kubectl get svc list $ns"; printf ''; return 0; fi
+  python3 - "$CAP_OUT" "$DEP_JSON" <<'PYEOF'
+import json, sys
+try:
+    d = json.load(open(sys.argv[1]))
+    if isinstance(d, list):
+        d = next((e for e in d if isinstance(e, dict)), {})
+    items = (d or {}).get("items", []) or []
+    if not items and isinstance(d, dict) and d.get("kind") != "List" and (d.get("metadata") or {}).get("name"):
+        items = [d]
+    items = [e for e in items if isinstance(e, dict)]
+    dep = json.load(open(sys.argv[2]))
+    if isinstance(dep, list):
+        dep = next((e for e in dep if isinstance(e, dict)), {})
+    labels = (((dep.get("spec", {}) or {}).get("template", {}) or {}).get("metadata", {}) or {}).get("labels", {}) or {}
+except Exception as e:
+    print("service discovery parse failed: %s" % e, file=sys.stderr)
+    print(""); sys.exit(0)
+best = ""
+for s in items:
+    sel = ((s.get("spec", {}) or {}).get("selector", {}) or {})
+    if not sel or not labels:
+        continue
+    if all(labels.get(k) == v for k, v in sel.items()):
+        name = str((s.get("metadata", {}) or {}).get("name", ""))
+        if (s.get("spec", {}) or {}).get("type") == "LoadBalancer":
+            print(name); sys.exit(0)
+        best = best or name
+print(best)
+PYEOF
+}
+
+# resolve_service NS DEP EXPECTED -- plain call; sets SVC_RESOLVED. Uses the
+# expected name when it exists; falls back to a selector-matching service
+# when the expected name is absent; otherwise keeps the expected name so
+# ensure_service creates it.
+resolve_service() {
+  local ns="$1" dep="$2" expected="$3" found=""
+  SVC_RESOLVED="$expected"
+  if svc_info "$ns" "$expected"; then return 0; fi
+  if is_not_found; then
+    found="$(discover_service "$ns" "$dep")"
+    if [ -n "$found" ] && [ "$found" != "$expected" ]; then
+      log "Service discovery in $ns: expected $expected absent; using selector-matching service $found."
+      SVC_RESOLVED="$found"
+    fi
+  fi
+  return 0
 }
 
 # http_probe HOST PORT PATH -- plain call; sets HTTP_CODE/HTTP_BODY/HTTP_RC.
@@ -1307,12 +1605,43 @@ http_diagnostics() {
   fi
 }
 
-# wait_http_pair NS SVC BLUE_EXPECT RED_EXPECT -- both real routes gated.
-wait_http_pair() {
+# pair_round NS SVC BLUE_EXPECT RED_EXPECT -- one full pair of single probes
+# (both routes, content-type gated on 200). Returns 0 only when both match.
+pair_round() {
   local ns="$1" svc="$2" blue="$3" red="$4"
-  wait_http "$ns" "$svc" /blue "$blue" 300 || return 1
-  wait_http "$ns" "$svc" /red "$red" 300 || return 1
+  svc_info "$ns" "$svc" || return 1
+  [ -n "$SVC_HOST" ] || return 1
+  http_probe "$SVC_HOST" "${SVC_PORT:-8080}" /blue
+  log "Pair round GET /blue -> $HTTP_CODE (expect $blue) body: ${HTTP_BODY:-<empty>}"
+  [ "$HTTP_CODE" = "$blue" ] || return 1
+  if [ "$blue" = "200" ]; then case "$HTTP_CTYPE" in *image/png*) : ;; *) warn "Pair round /blue 200 but content-type '${HTTP_CTYPE:-none}' is not image/png."; return 1 ;; esac; fi
+  http_probe "$SVC_HOST" "${SVC_PORT:-8080}" /red
+  log "Pair round GET /red -> $HTTP_CODE (expect $red) body: ${HTTP_BODY:-<empty>}"
+  [ "$HTTP_CODE" = "$red" ] || return 1
+  if [ "$red" = "200" ]; then case "$HTTP_CTYPE" in *image/png*) : ;; *) warn "Pair round /red 200 but content-type '${HTTP_CTYPE:-none}' is not image/png."; return 1 ;; esac; fi
   return 0
+}
+
+# wait_http_pair NS SVC BLUE_EXPECT RED_EXPECT -- both real routes gated by
+# TWO consecutive successful full-pair rounds 10s apart, so a mixed-endpoint
+# LB (old + new pods) cannot pass on one lucky probe.
+wait_http_pair() {
+  local ns="$1" svc="$2" blue="$3" red="$4" start=$SECONDS elapsed=0 cycle=0
+  while [ "$cycle" -lt 3 ]; do
+    cycle=$((cycle + 1)); elapsed=$((SECONDS - start))
+    wait_http "$ns" "$svc" /blue "$blue" 300 || return 1
+    wait_http "$ns" "$svc" /red "$red" 300 || return 1
+    log "HTTP pair round 1 passed (cycle $cycle, elapsed ${elapsed}s); confirming with a second consecutive round."
+    sleep 10
+    if pair_round "$ns" "$svc" "$blue" "$red"; then
+      log "HTTP pair round 2 passed consecutively; routes are stably serving (want /blue $blue, /red $red)."
+      return 0
+    fi
+    warn "Confirmation pair round failed (mixed LB endpoints: old pods may still serve); re-verifying (cycle $cycle/3, elapsed ${elapsed}s)."
+  done
+  warn "HTTP pair never passed two consecutive rounds (want /blue $blue, /red $red)."
+  http_diagnostics "$ns" "$svc"
+  return 1
 }
 
 # ----- source canonicalisation -----
@@ -1464,9 +1793,15 @@ PYEOF
     grep -q 'HandleFunc("/blue"' main.go || die "main.go lost its /blue registration during v1 canonicalisation"
   fi
   if command -v gofmt >/dev/null 2>&1; then
-    run_capture gofmt -e main.go
-    if [ "$CAP_RC" -ne 0 ]; then print_stderr_once "gofmt -e main.go"; die "main.go fails gofmt syntax check after canonicalisation."; fi
-    log "main.go passes gofmt syntax check ($mode)."
+    run_capture gofmt -w main.go
+    if [ "$CAP_RC" -ne 0 ]; then print_stderr_once "gofmt -w main.go"; die "main.go fails gofmt after canonicalisation."; fi
+    reg_count="$(grep -c 'HandleFunc("/red"' main.go || true)"; fn_count="$(grep -c '^func redHandler' main.go || true)"
+    if [ "$mode" = "v2" ]; then
+      [ "$reg_count" = "1" ] && [ "$fn_count" = "1" ] || die "main.go v2 canonical form lost after gofmt -w (registrations=$reg_count handlers=$fn_count)"
+    else
+      [ "$reg_count" = "0" ] && [ "$fn_count" = "0" ] || die "main.go v1 canonical form lost after gofmt -w (registrations=$reg_count handlers=$fn_count)"
+    fi
+    log "main.go gofmt-formatted and verified ($mode)."
   else
     python3 - <<'PYEOF' || die "main.go brace-balance sanity check failed"
 src = open("main.go").read()
@@ -1548,15 +1883,29 @@ set_image() {
 import re, sys
 cfg, depfile, img, ref, region, zone, project, ver = sys.argv[1:9]
 def canon_placeholders(t):
-    t = t.replace("<your-region>", region).replace("<your-zone>", zone)
-    t = t.replace("<your-version>", ver)
-    t = t.replace("<your-project-id>", project).replace("<your-project>", project)
+    # Synced with part 1 canonicalise_config forms.
+    subs = [
+        (r"<your-region>", region), (r"<region>", region), (r"\bYOUR_REGION\b", region), (r"<REGION>", region),
+        (r"<your-zone>", zone), (r"<zone>", zone), (r"\bYOUR_ZONE\b", zone), (r"<ZONE>", zone),
+        (r"<your-version>", ver), (r"<version>", ver),
+        (r"<your-image-version>", ver), (r"<image-version>", ver),
+        (r"<your-project-id>", project), (r"<project-id>", project),
+        (r"<your-project>", project), (r"<project>", project),
+        (r"<PROJECT_ID>", project), (r"<your-project_id>", project), (r"\bYOUR_PROJECT_ID\b", project),
+        (r"<your-repository>", "my-repository"), (r"<repository>", "my-repository"),
+    ]
+    for pat, val in subs:
+        t = re.sub(pat, val, t)
     t = re.sub(r'(?<![A-Za-z0-9_${])PROJECT_ID(?![A-Za-z0-9_}])', project, t)
+    t = re.sub(r"qwiklabs-gcp-[0-9]+-[a-f0-9]+", lambda m: project if m.group(0) != project else m.group(0), t)
     return t
-# --- build config: replace every image token for this image ---
+# --- build config: replace every image token for this image, preserving any
+# --tag= / -t= prefix (group 1 is greedy up to the last '=' before the ref) ---
 t = canon_placeholders(open(cfg).read())
-token = re.compile(r'[^\s\'"]*?' + re.escape(img) + r':[^\s\'"]*')
-t2, n = token.subn(ref, t)
+token = re.compile(r'([^\s\'"]*=)?([^\s\'"]*?' + re.escape(img) + r':[^\s\'"]*)')
+def _token_repl(m):
+    return (m.group(1) or "") + ref
+t2, n = token.subn(_token_repl, t)
 if n == 0:
     # bare image name without tag
     t2, n = re.subn(r'(?<![\w/-])' + re.escape(img) + r'(?![\w-])', ref, t)
@@ -1564,6 +1913,9 @@ if n == 0:
     raise SystemExit("no image token for %s found in %s" % (img, cfg))
 open(cfg, "w").write(t2)
 print("%s: %d image token(s) set to %s" % (cfg, n, ref))
+for ln in t2.splitlines():
+    if img in ln and ("<" in ln or "YOUR_" in ln):
+        raise SystemExit("leftover placeholder in image-bearing line of %s: %s" % (cfg, ln.strip()))
 # --- deployment: replace image: lines matching this image or a placeholder ---
 lines = open(depfile).read().splitlines(True)
 img_lines = [i for i, ln in enumerate(lines) if re.match(r'\s*-?\s*image\s*:', ln)]
@@ -1583,6 +1935,9 @@ for i in targets:
     m = re.match(r'(\s*-?\s*image\s*:\s*)("?)([^\s"]*)("?)', ln)
     indent = m.group(1); quote = m.group(2)
     lines[i] = "%s%s%s%s\n" % (indent, quote, ref, quote)
+for i in img_lines:
+    if "<" in lines[i] or "YOUR_" in lines[i]:
+        raise SystemExit("leftover placeholder in image line of %s: %s" % (depfile, lines[i].strip()))
 open(depfile, "w").write("".join(lines))
 print("%s: %d image line(s) set to %s" % (depfile, len(targets), ref))
 PYEOF
@@ -1733,12 +2088,105 @@ PYEOF
   log "Recorded original v1 prod reference: $V1_PROD_REF (pod imageID: ${V1_PROD_IMAGE_ID:-unknown})"
 }
 
+# depfile_name DEPFILE -- metadata.name from a deployment YAML, or empty.
+depfile_name() {
+  local depfile="$1"
+  [ -f "$depfile" ] || { printf ''; return 0; }
+  python3 - "$depfile" <<'PYEOF'
+import re, sys
+try:
+    lines = open(sys.argv[1]).read().splitlines()
+except Exception:
+    print(""); sys.exit(0)
+in_meta = False
+for ln in lines:
+    if re.match(r"^metadata\s*:", ln):
+        in_meta = True
+        continue
+    if in_meta:
+        if ln and not ln[0].isspace():
+            break
+        m = re.match(r"\s+name\s*:\s*(\S+)", ln)
+        if m:
+            print(m.group(1).strip('"\'')); sys.exit(0)
+print("")
+PYEOF
+}
+
+# phase_hash CFG DEPFILE -- sha256 over the deployable sources of a phase.
+phase_hash() {
+  sha256sum main.go "$1" "$2" 2>/dev/null | sha256sum | cut -d' ' -f1
+}
+
+# stored_phase_hash NS MODE -- hash recorded at the last successful phase.
+stored_phase_hash() {
+  case "$1:$2" in
+    dev:v1) printf '%s' "$HASH_DEV_V1" ;;
+    dev:v2) printf '%s' "$HASH_DEV_V2" ;;
+    prod:v1) printf '%s' "$HASH_PROD_V1" ;;
+    prod:v2) printf '%s' "$HASH_PROD_V2" ;;
+    *) printf '' ;;
+  esac
+}
+
+# store_phase_hash NS MODE HASH -- plain call; updates the matching global.
+store_phase_hash() {
+  case "$1:$2" in
+    dev:v1) HASH_DEV_V1="$3" ;;
+    dev:v2) HASH_DEV_V2="$3" ;;
+    prod:v1) HASH_PROD_V1="$3" ;;
+    prod:v2) HASH_PROD_V2="$3" ;;
+  esac
+}
+
+# phase_needs_build REF CUR HASH STORED COMMIT_CREATED -- 0 = build needed.
+# Source-hash resume: identical sources already deployed skip the build even
+# when this run created a commit recording the same canonical source.
+phase_needs_build() {
+  local ref="$1" cur="$2" hash="$3" stored="$4" commit="$5"
+  if [ -n "$stored" ] && [ "$stored" = "$hash" ] && image_matches "$ref" "$cur"; then
+    log "Resume (source hash): sources unchanged since the last successful deploy of $ref and the deployment already runs it; skipping build, still verifying rollout + routes."
+    return 1
+  fi
+  if [ "$commit" = "1" ]; then
+    log "Source changed this run (new commit); building $ref even though the tag may already be deployed (resume keys on source, not tag alone)."
+    return 0
+  fi
+  if ! image_matches "$ref" "$cur"; then
+    log "Deployment image '${cur:-<absent>}' does not match $ref; building."
+    return 0
+  fi
+  log "Resume: deployment already runs $ref and source is unchanged; skipping build, still verifying rollout + routes."
+  return 1
+}
+
+# rollout_resubmit_warranted -- one corrective resubmit when the artifact tag
+# is MISSING, or when pods show ImagePullBackOff/ErrImagePull and the
+# artifact read-back was UNAVAILABLE (the gcr.io form has no read-back).
+rollout_resubmit_warranted() {
+  case "$ARTIFACT_STATE" in
+    *MISSING*) return 0 ;;
+    UNAVAILABLE|PARSE_ERROR)
+      case "$ROLLOUT_LAST_PODINFO" in
+        *ImagePullBackOff*|*ErrImagePull*) return 0 ;;
+      esac
+      ;;
+  esac
+  return 1
+}
+
 # deploy_phase BRANCH CFG DEPFILE NS DEP SVC VER MODE(v1|v2)
 deploy_phase() {
   local branch_want="$1" cfg="$2" depfile="$3" ns="$4" dep_expected="$5" svc="$6" ver="$7" mode="$8"
   log "=== Phase: $branch_want $ver ($ns/$dep_expected, $mode) ==="
   git_checkout_branch "$branch_want"
   local branch="$BRANCH_RESOLVED"
+  local depfile_name_val=""
+  depfile_name_val="$(depfile_name "$depfile")"
+  if [ -n "$depfile_name_val" ] && [ "$depfile_name_val" != "$dep_expected" ]; then
+    log "Deployment name from $depfile metadata.name: $depfile_name_val (overrides expected $dep_expected)."
+    dep_expected="$depfile_name_val"
+  fi
   canonicalise_main_go "$mode"
   local fallback="hello-cloudbuild"
   [ "$cfg" = "cloudbuild-dev.yaml" ] && fallback="hello-cloudbuild-dev"
@@ -1751,36 +2199,32 @@ deploy_phase() {
   discover_deployment "$ns" "$dep_expected"
   local dep="$DEP_NAME" cur=""
   if read_deployment "$ns" "$dep"; then cur="$DEP_IMAGE"; else print_stderr_once "get deployment $ns/$dep (pre-build)"; cur=""; fi
+  local src_hash="" stored_hash=""
+  src_hash="$(phase_hash "$cfg" "$depfile")"
+  stored_hash="$(stored_phase_hash "$ns" "$mode")"
   local need_build=0
-  if [ "$COMMIT_CREATED" = "1" ]; then
-    log "Source changed this run (new commit); building $ref even though the tag may already be deployed (resume keys on source, not tag alone)."
-    need_build=1
-  elif ! image_matches "$ref" "$cur"; then
-    log "Deployment image '${cur:-<absent>}' does not match $ref; building."
-    need_build=1
-  else
-    log "Resume: $ns/$dep already runs $ref and source is unchanged; skipping build, still verifying rollout + routes."
-  fi
+  if phase_needs_build "$ref" "$cur" "$src_hash" "$stored_hash" "$COMMIT_CREATED"; then need_build=1; fi
   if [ "$need_build" = "1" ]; then
     submit_build "$cfg" "$img" "$ref"
   fi
   enforce_deployment_image "$ns" "$dep" "$ref" "$depfile"
-  if ! rollout_poll "$ns" "$dep" 300; then
+  if ! rollout_poll "$ns" "$dep" 300 "$ref"; then
     # One corrective resubmit when the artifact tag is genuinely missing
-    # (a resume would otherwise skip the build forever on the same failure).
+    # (a resume would otherwise skip the build forever on the same failure),
+    # or on ImagePullBackOff with an UNAVAILABLE artifact read-back (gcr.io).
     local art_found=""
     verify_build_artifact "$img" "$ref"
     art_found="$ARTIFACT_STATE"
-    case "$art_found" in
-      *MISSING*)
-        warn "Rollout failed and the artifact tag is MISSING; resubmitting the build once."
-        submit_build "$cfg" "$img" "$ref"
-        enforce_deployment_image "$ns" "$dep" "$ref" "$depfile"
-        rollout_poll "$ns" "$dep" 300 || die "Rollout failed after corrective resubmit: $ns/$dep $ver"
-        ;;
-      *) die "Rollout failed: $ns/$dep $ver" ;;
-    esac
+    if rollout_resubmit_warranted; then
+      warn "Rollout failed (artifact $art_found, pods: $ROLLOUT_LAST_PODINFO); resubmitting the build once."
+      submit_build "$cfg" "$img" "$ref"
+      enforce_deployment_image "$ns" "$dep" "$ref" "$depfile"
+      rollout_poll "$ns" "$dep" 300 "$ref" || die "Rollout failed after corrective resubmit: $ns/$dep $ver"
+    else
+      die "Rollout failed: $ns/$dep $ver (artifact $art_found, pods: $ROLLOUT_LAST_PODINFO)"
+    fi
   fi
+  resolve_service "$ns" "$dep" "$svc"; svc="$SVC_RESOLVED"
   ensure_service "$ns" "$dep" "$svc"
   if [ "$mode" = "v2" ]; then
     wait_http_pair "$ns" "$svc" 200 200 || die "HTTP verify failed: $ns $ver (want /blue 200, /red 200)"
@@ -1790,17 +2234,20 @@ deploy_phase() {
   if [ "$ns" = "prod" ] && [ "$mode" = "v1" ]; then
     record_v1_prod "$ns" "$dep" "$ref"
   fi
-  log "Phase ok: $ns/$dep $ver ($mode routes verified)"
+  store_phase_hash "$ns" "$mode" "$src_hash"
+  save_state
+  log "Phase ok: $ns/$dep $ver ($mode routes verified, source hash ${src_hash:0:12})"
 }
 
 # ----- Task 6 rollback -----
 
-# pod_readiness NS DEP -- prints "ready/total" + BAD reasons; sets nothing.
+# pod_readiness NS [EXPECTED_REF] -- prints "ready/total" + BAD reasons and
+# IMG_MISMATCH when a Ready pod serves a different image than EXPECTED_REF.
 pod_readiness() {
-  local ns="$1"
+  local ns="$1" expected="${2:-}"
   run_capture kubectl -n "$ns" get pods -o json
   if [ "$CAP_RC" -ne 0 ]; then print_stderr_once "kubectl get pods $ns"; echo "UNREADABLE"; return 0; fi
-  python3 - "$CAP_OUT" <<'PYEOF'
+  python3 - "$CAP_OUT" "$expected" <<'PYEOF'
 import json, sys
 try:
     d = json.load(open(sys.argv[1]))
@@ -1813,12 +2260,30 @@ try:
 except Exception as e:
     print("pods parse failed: %s" % e, file=sys.stderr)
     print("PARSE_ERROR"); sys.exit(0)
-total = 0; ready = 0; bad = []; images = []
+def tag_of(ref):
+    base = str(ref).split("@")[0].rsplit("/", 1)[-1]
+    return base.rsplit(":", 1)[-1] if ":" in base else ""
+def base_of(ref):
+    return str(ref).split("@")[0].rsplit("/", 1)[-1].split(":")[0]
+def digest_of(ref):
+    r = str(ref)
+    return r.rsplit("@", 1)[-1] if "@" in r else ""
+def img_matches(exp, act):
+    if not exp or not act:
+        return False
+    if exp == act:
+        return True
+    if digest_of(exp) and digest_of(exp) == digest_of(act):
+        return True
+    return bool(tag_of(exp)) and tag_of(exp) == tag_of(act) and base_of(exp) == base_of(act)
+exp = sys.argv[2] if len(sys.argv) > 2 else ""
+total = 0; ready = 0; bad = []; images = []; mismatch = []
 for p in items:
     name = (p.get("metadata", {}) or {}).get("name", "?")
     phase = (p.get("status", {}) or {}).get("phase", "")
     total += 1
     pod_ready = False
+    pod_images = []
     for cs in (p.get("status", {}) or {}).get("containerStatuses", []) or []:
         if cs.get("ready"):
             pod_ready = True
@@ -1826,9 +2291,12 @@ for p in items:
         if waiting:
             bad.append("%s:%s" % (name, waiting))
         images.append(str(cs.get("imageID", "") or cs.get("image", "")))
+        pod_images.append(str(cs.get("image", "") or cs.get("imageID", "")))
     if pod_ready and phase == "Running":
         ready += 1
-print("%d/%d ready%s images=%s" % (ready, total, (" BAD:" + ",".join(bad)) if bad else "", ";".join(images)))
+        if exp and pod_images and not any(img_matches(exp, im) for im in pod_images):
+            mismatch.append("%s:%s" % (name, pod_images[0]))
+print("%d/%d ready%s%s images=%s" % (ready, total, (" BAD:" + ",".join(bad)) if bad else "", (" IMG_MISMATCH:" + ",".join(mismatch)) if mismatch else "", ";".join(images)))
 PYEOF
 }
 
@@ -1837,12 +2305,14 @@ PYEOF
 # known, rollout fully ready, all pods Running+Ready, /blue 200, /red 404.
 # Latest build status is reported; a WORKING build is polled, not ignored.
 verify_prod_rollback() {
-  ROLLBACK_VERDICT="WRONG"; ROLLBACK_REASONS=""
-  local dep="production-deployment" svc="prod-deployment-service" ns="prod"
+  ROLLBACK_VERDICT="WRONG"; ROLLBACK_REASONS=""; ROLLBACK_UNVERIFIABLE=0
+  local dep="" svc="prod-deployment-service" ns="prod"
+  dep="$(depfile_name prod/deployment.yaml)"; [ -n "$dep" ] || dep="production-deployment"
   discover_deployment "$ns" "$dep"; dep="$DEP_NAME"
   log "--- Task 6 real-state verification (prod) ---"
   local img_ok=0 rollout_ok=0 pods_ok=0 http_ok=0
-  if read_deployment "$ns" "$dep"; then
+  read_deployment_retry "$ns" "$dep"; local vrc=$?
+  if [ "$vrc" -eq 0 ]; then
     log "Deployment image: $DEP_IMAGE (tag: $(tag_of_image "$DEP_IMAGE"))"
     log "Original v1 reference: ${V1_PROD_REF:-unknown} (pod imageID at Task 4: ${V1_PROD_IMAGE_ID:-unknown})"
     if [ "$(tag_of_image "$DEP_IMAGE")" = "v1.0" ]; then
@@ -1856,41 +2326,35 @@ verify_prod_rollback() {
     fi
   else
     print_stderr_once "get deployment prod (verify)"
-    ROLLBACK_REASONS="$ROLLBACK_REASONS deployment unreadable;"
+    ROLLBACK_UNVERIFIABLE=1
+    ROLLBACK_REASONS="$ROLLBACK_REASONS deployment unreadable after retries;"
   fi
-  if rollout_poll "$ns" "$dep" 300; then rollout_ok=1; else ROLLBACK_REASONS="$ROLLBACK_REASONS rollout not fully ready;"; fi
+  if rollout_poll "$ns" "$dep" 300 "${V1_PROD_REF:-$DEP_IMAGE}"; then rollout_ok=1; else ROLLBACK_REASONS="$ROLLBACK_REASONS rollout not fully ready;"; fi
   local pods=""
-  pods="$(pod_readiness "$ns")"
+  pods="$(pod_readiness "$ns" "${V1_PROD_REF:-$DEP_IMAGE}")"
   log "Pods: $pods"
   case "$pods" in
-    *BAD:*|UNREADABLE|PARSE_ERROR) ROLLBACK_REASONS="$ROLLBACK_REASONS pods not all Running+Ready ($pods);" ;;
+    *BAD:*|*IMG_MISMATCH*|UNREADABLE|PARSE_ERROR) ROLLBACK_REASONS="$ROLLBACK_REASONS pods not all Running+Ready on the v1 image ($pods);" ;;
     *)
       local ready_n="" total_n=""
       ready_n="$(printf '%s' "$pods" | cut -d/ -f1)"; total_n="$(printf '%s' "$pods" | cut -d/ -f2 | cut -d' ' -f1)"
       if [ -n "$ready_n" ] && [ "$ready_n" = "$total_n" ] && [ "$total_n" != "0" ]; then pods_ok=1; else ROLLBACK_REASONS="$ROLLBACK_REASONS pods $ready_n/$total_n ready;"; fi
       ;;
   esac
-  if svc_info "$ns" "$svc" && [ -n "$SVC_HOST" ]; then
-    http_probe "$SVC_HOST" "${SVC_PORT:-8080}" /blue
-    log "Live GET /blue -> $HTTP_CODE body: ${HTTP_BODY:-<empty>}"
-    local blue_code="$HTTP_CODE"
-    http_probe "$SVC_HOST" "${SVC_PORT:-8080}" /red
-    log "Live GET /red -> $HTTP_CODE body: ${HTTP_BODY:-<empty>}"
-    if [ "$blue_code" = "200" ] && [ "$HTTP_CODE" = "404" ]; then
-      http_ok=1
-    else
-      # Lean retry for LB propagation before declaring HTTP wrong.
-      if wait_http_pair "$ns" "$svc" 200 404; then http_ok=1; else ROLLBACK_REASONS="$ROLLBACK_REASONS live routes wrong (/blue $blue_code, /red $HTTP_CODE, want 200/404);"; fi
-    fi
+  resolve_service "$ns" "$dep" "$svc"; svc="$SVC_RESOLVED"
+  if svc_info_retry "$ns" "$svc"; then
+    # Two consecutive pair rounds: CORRECT is never declared on one probe.
+    if wait_http_pair "$ns" "$svc" 200 404; then http_ok=1; else ROLLBACK_REASONS="$ROLLBACK_REASONS live routes wrong (want /blue 200, /red 404 over two consecutive rounds);"; fi
   else
     print_stderr_once "get svc prod (verify)"
-    ROLLBACK_REASONS="$ROLLBACK_REASONS prod service/host unreadable;"
+    ROLLBACK_UNVERIFIABLE=1
+    ROLLBACK_REASONS="$ROLLBACK_REASONS prod service/host unreadable after retries;"
   fi
   # Latest build status (diagnostic + in-flight poll).
   local listfile="$WORK_TMP/builds-verify.json" img="${PROD_IMG_NAME:-hello-cloudbuild}"
   if builds_list_json "$listfile"; then
     local agg="" astatus="" aid=""
-    agg="$(aggregate_builds "$listfile" "$img")"
+    agg="$(aggregate_builds "$listfile" "$img" "${V1_PROD_REF:-}")"
     astatus="$(printf '%s' "$agg" | cut -f1)"; aid="$(printf '%s' "$agg" | cut -f2)"
     log "Latest prod builds aggregated: $astatus ${aid:+($aid)}"
     case "$astatus" in
@@ -1898,12 +2362,14 @@ verify_prod_rollback() {
         log "A prod build is still in flight; polling it before judging."
         if poll_build "$aid" 600; then
           log "In-flight build finished SUCCESS; it may have redeployed prod, so recomputing the image/rollout/http gates."
-          img_ok=0; rollout_ok=0; pods_ok=0; http_ok=0; ROLLBACK_REASONS=""
-          if read_deployment "$ns" "$dep" && [ "$(tag_of_image "$DEP_IMAGE")" = "v1.0" ] && { [ -z "$V1_PROD_REF" ] || image_matches "$V1_PROD_REF" "$DEP_IMAGE"; }; then img_ok=1; else ROLLBACK_REASONS="$ROLLBACK_REASONS post-build deployment image '${DEP_IMAGE:-unknown}' is not the original v1;"; fi
-          if rollout_poll "$ns" "$dep" 300; then rollout_ok=1; else ROLLBACK_REASONS="$ROLLBACK_REASONS post-build rollout not fully ready;"; fi
-          pods="$(pod_readiness "$ns")"; log "Pods after in-flight build: $pods"
+          img_ok=0; rollout_ok=0; pods_ok=0; http_ok=0; ROLLBACK_REASONS=""; ROLLBACK_UNVERIFIABLE=0
+          read_deployment_retry "$ns" "$dep"; vrc=$?
+          if [ "$vrc" -ne 0 ]; then ROLLBACK_UNVERIFIABLE=1; fi
+          if [ "$vrc" -eq 0 ] && [ "$(tag_of_image "$DEP_IMAGE")" = "v1.0" ] && { [ -z "$V1_PROD_REF" ] || image_matches "$V1_PROD_REF" "$DEP_IMAGE"; }; then img_ok=1; else ROLLBACK_REASONS="$ROLLBACK_REASONS post-build deployment image '${DEP_IMAGE:-unknown}' is not the original v1;"; fi
+          if rollout_poll "$ns" "$dep" 300 "${V1_PROD_REF:-$DEP_IMAGE}"; then rollout_ok=1; else ROLLBACK_REASONS="$ROLLBACK_REASONS post-build rollout not fully ready;"; fi
+          pods="$(pod_readiness "$ns" "${V1_PROD_REF:-$DEP_IMAGE}")"; log "Pods after in-flight build: $pods"
           case "$pods" in
-            *BAD:*|UNREADABLE|PARSE_ERROR) ROLLBACK_REASONS="$ROLLBACK_REASONS post-build pods not all Running+Ready ($pods);" ;;
+            *BAD:*|*IMG_MISMATCH*|UNREADABLE|PARSE_ERROR) ROLLBACK_REASONS="$ROLLBACK_REASONS post-build pods not all Running+Ready on the v1 image ($pods);" ;;
             *) ready_n="$(printf '%s' "$pods" | cut -d/ -f1)"; total_n="$(printf '%s' "$pods" | cut -d/ -f2 | cut -d' ' -f1)"; if [ -n "$ready_n" ] && [ "$ready_n" = "$total_n" ] && [ "$total_n" != "0" ]; then pods_ok=1; else ROLLBACK_REASONS="$ROLLBACK_REASONS post-build pods $ready_n/$total_n ready;"; fi ;;
           esac
           if wait_http_pair "$ns" "$svc" 200 404; then http_ok=1; else ROLLBACK_REASONS="$ROLLBACK_REASONS post-build live routes wrong (want /blue 200, /red 404);"; fi
@@ -1918,8 +2384,10 @@ verify_prod_rollback() {
   else
     warn "Builds list unavailable during verification (stderr above); deployment/HTTP state decides."
   fi
-  log "Verification gates: image=$img_ok rollout=$rollout_ok pods=$pods_ok http=$http_ok"
-  if [ "$img_ok" = "1" ] && [ "$rollout_ok" = "1" ] && [ "$pods_ok" = "1" ] && [ "$http_ok" = "1" ]; then
+  log "Verification gates: image=$img_ok rollout=$rollout_ok pods=$pods_ok http=$http_ok unverifiable=$ROLLBACK_UNVERIFIABLE"
+  if [ "$ROLLBACK_UNVERIFIABLE" = "1" ]; then
+    ROLLBACK_VERDICT="UNVERIFIABLE"
+  elif [ "$img_ok" = "1" ] && [ "$rollout_ok" = "1" ] && [ "$pods_ok" = "1" ] && [ "$http_ok" = "1" ]; then
     ROLLBACK_VERDICT="CORRECT"; ROLLBACK_REASONS=""
   fi
   log "Rollback verdict: $ROLLBACK_VERDICT ${ROLLBACK_REASONS:+-- reasons:$ROLLBACK_REASONS}"
@@ -1998,10 +2466,17 @@ PYEOF
 }
 
 task6_rollback() {
-  local ns="prod" dep="production-deployment" svc="prod-deployment-service"
+  local ns="prod" dep="" svc="prod-deployment-service"
+  dep="$(depfile_name prod/deployment.yaml)"; [ -n "$dep" ] || dep="production-deployment"
   discover_deployment "$ns" "$dep"; dep="$DEP_NAME"
-  read_deployment "$ns" "$dep" || true
+  read_deployment_retry "$ns" "$dep"; local trc=$?
+  if [ "$trc" -ne 0 ]; then
+    print_stderr_once "get deployment prod (rollback gate)"
+    rollout_diagnostics "$ns" "$dep"
+    die "Prod deployment unreadable after retries (rc $trc). Not rolling back blind and not skipping the Task 5 pause on an unreadable state; rerun (resume-safe) once kubectl reads recover."
+  fi
   local prod_img="${DEP_IMAGE:-}"
+  [ -n "$prod_img" ] || die "Prod deployment read back with no image; refusing to roll back blind. Rerun (resume-safe) once kubectl reads recover."
   log "Prod image before rollback: ${prod_img:-unknown}"
   # Derive the original v1 ref when state is missing (resume without state).
   if [ -z "$V1_PROD_REF" ]; then
@@ -2014,10 +2489,13 @@ task6_rollback() {
       warn "Original v1 reference not recorded; constructed $V1_PROD_REF (digest unknown -- live watch item)."
     fi
   fi
-  if [ "$(tag_of_image "$prod_img")" = "v2.0" ]; then
-    pause_for_check
+  if [ "$(tag_of_image "$prod_img")" = "v1.0" ]; then
+    log "Prod positively reads as v1.0 ($prod_img); rollback already done, skipping the Task 5 pause."
+  elif [ "$(tag_of_image "$prod_img")" = "v2.0" ]; then
+    pause_for_check 5
+    TASK5_DONE=1; save_state
   else
-    log "Prod is not on v2.0 (tag: $(tag_of_image "$prod_img")); skipping the Task 5 pause (resume mid-rollback or already rolled back)."
+    die "Prod image tag is '$(tag_of_image "$prod_img")' ($prod_img), neither v1.0 nor v2.0; refusing to roll back blind. Inspect the deployment, then rerun (resume-safe)."
   fi
   # Route selection: original v1 artifact first, rebuild last.
   if image_matches "$V1_PROD_REF" "$prod_img"; then
@@ -2055,7 +2533,7 @@ task6_rollback() {
       cat "$CAP_OUT" || true
       [ "$CAP_RC" -ne 0 ] && { print_stderr_once "kubectl set image (rollback)"; die "Rollback set image failed."; }
     fi
-    rollout_poll "$ns" "$dep" 300 || warn "Rollback rollout not fully ready yet; verification will judge real state."
+    rollout_poll "$ns" "$dep" 300 "$V1_PROD_REF" || warn "Rollback rollout not fully ready yet; verification will judge real state."
   fi
   # Source state: master back to canonical v1 (committed; manual triggers do
   # not auto-build, so this cannot race the rollback).
@@ -2073,13 +2551,18 @@ task6_rollback() {
     flaky_checker_guidance
     return 0
   fi
+  if [ "$ROLLBACK_VERDICT" = "UNVERIFIABLE" ]; then
+    rollout_diagnostics "$ns" "$dep"
+    http_diagnostics "$ns" "$svc"
+    die "Task 6 state could not be verified (unreadable after retries):$ROLLBACK_REASONS Not rebuilding on an unreadable state; rerun (resume-safe) once kubectl reads recover."
+  fi
   # Exactly one corrective rebuild, only because real state is wrong.
   warn "Real rollback state is WRONG:$ROLLBACK_REASONS"
   warn "Running the single corrective v1.0 rebuild (lab-hint route), then re-verifying once."
   ROLLBACK_ROUTE="$ROLLBACK_ROUTE + one corrective v1.0 rebuild"
   submit_build cloudbuild.yaml "$img" "$IMAGE_REF"
   enforce_deployment_image "$ns" "$dep" "$IMAGE_REF" prod/deployment.yaml
-  rollout_poll "$ns" "$dep" 300 || warn "Corrective rollout not fully ready; final verification will judge."
+  rollout_poll "$ns" "$dep" 300 "$IMAGE_REF" || warn "Corrective rollout not fully ready; final verification will judge."
   verify_prod_rollback
   if [ "$ROLLBACK_VERDICT" = "CORRECT" ]; then
     TASK6_DONE=1; save_state
@@ -2093,7 +2576,8 @@ task6_rollback() {
 
 # final_dev_check -- dev must still serve v2 after the prod rollback.
 final_dev_check() {
-  local ns="dev" dep="development-deployment" svc="dev-deployment-service"
+  local ns="dev" dep="" svc="dev-deployment-service"
+  dep="$(depfile_name dev/deployment.yaml)"; [ -n "$dep" ] || dep="development-deployment"
   discover_deployment "$ns" "$dep"; dep="$DEP_NAME"
   if read_deployment "$ns" "$dep"; then
     log "Dev deployment image: $DEP_IMAGE (tag: $(tag_of_image "$DEP_IMAGE"))"
@@ -2111,18 +2595,57 @@ final_dev_check() {
   fi
 }
 
-# already_complete -- true only on strong evidence (state flag, or prod v1 +
-# dev v2 + a v1 prod build newer than the v2 prod build). Prevents a rerun
-# after Task 6 from regressing prod back to v2.
+# already_complete -- true only on positive evidence: prod positively reads
+# v1.0 (matching the recorded v1 ref when known) and dev positively reads
+# v2.0 -- a state Task 4/5 alone never produce, so it holds with or without
+# the TASK6_DONE flag. Reads retry; persistent read failure with
+# TASK6_DONE=1 sets ALREADY_COMPLETE_STATE=unreadable so main takes the
+# verify-only path instead of regressing prod to v2.
 already_complete() {
-  [ "$TASK6_DONE" = "1" ] || return 1
-  local pimg="" dimg=""
-  discover_deployment prod production-deployment
-  read_deployment prod "$DEP_NAME" && pimg="$DEP_IMAGE"
-  discover_deployment dev development-deployment
-  read_deployment dev "$DEP_NAME" && dimg="$DEP_IMAGE"
-  log "Resume check: TASK6_DONE=1, prod tag=$(tag_of_image "$pimg"), dev tag=$(tag_of_image "$dimg")"
-  [ "$(tag_of_image "$pimg")" = "v1.0" ] && [ "$(tag_of_image "$dimg")" = "v2.0" ]
+  ALREADY_COMPLETE_STATE="not"
+  local pimg="" dimg="" prc=1 drc=1 pdep="" ddep=""
+  pdep="$(depfile_name prod/deployment.yaml)"; [ -n "$pdep" ] || pdep="production-deployment"
+  ddep="$(depfile_name dev/deployment.yaml)"; [ -n "$ddep" ] || ddep="development-deployment"
+  discover_deployment prod "$pdep"
+  read_deployment_retry prod "$DEP_NAME"; prc=$?
+  [ "$prc" -eq 0 ] && pimg="$DEP_IMAGE"
+  discover_deployment dev "$ddep"
+  read_deployment_retry dev "$DEP_NAME"; drc=$?
+  [ "$drc" -eq 0 ] && dimg="$DEP_IMAGE"
+  log "Resume check: TASK6_DONE=$TASK6_DONE, prod read rc=$prc tag=$(tag_of_image "$pimg"), dev read rc=$drc tag=$(tag_of_image "$dimg")"
+  if [ "$prc" -ne 0 ] || [ "$drc" -ne 0 ]; then
+    if [ "$TASK6_DONE" = "1" ]; then
+      ALREADY_COMPLETE_STATE="unreadable"
+      warn "Deployment state unreadable after retries with TASK6_DONE=1; main will verify only, never regress prod to v2."
+    fi
+    return 1
+  fi
+  if [ "$(tag_of_image "$pimg")" = "v1.0" ] && [ "$(tag_of_image "$dimg")" = "v2.0" ]; then
+    if [ -n "$V1_PROD_REF" ] && ! image_matches "$V1_PROD_REF" "$pimg"; then
+      log "Resume check: prod v1.0 tag does not match the recorded v1 reference $V1_PROD_REF; not treating as complete."
+      return 1
+    fi
+    ALREADY_COMPLETE_STATE="complete"
+    return 0
+  fi
+  return 1
+}
+
+# tool_gate TOOL PATTERN ARGS... -- real version-banner gate (a stub shim
+# printing install instructions and exiting 0 must never pass).
+tool_gate() {
+  local tool="$1" pat="$2"; shift 2
+  command -v "$tool" >/dev/null 2>&1 || die "Required tool '$tool' not found in PATH (run in Cloud Shell)."
+  run_capture "$tool" "$@"
+  local out="" first=""
+  out="$(cap_stdout) $(cap_stderr)"
+  printf '%s' "$out" > "$WORK_TMP/toolgate.txt"
+  first="$(printf '%s' "$out" | head -n 1)"
+  if [ "$CAP_RC" -ne 0 ] || ! grep -Eq "$pat" "$WORK_TMP/toolgate.txt"; then
+    print_stderr_once "$tool $*"
+    die "Tool '$tool' failed its version-banner gate (first line: '${first:-<empty>}'; want /$pat/). Fix the tool install, then rerun."
+  fi
+  log "Tool gate ok: $tool -- $first"
 }
 
 main() {
@@ -2132,10 +2655,11 @@ main() {
   log "ALIGN live watch: registry form (Artifact Registry my-repository vs gcr.io) is detected at runtime, never assumed; the detected form is printed at each set_image."
   log "ALIGN live watch: Cloud Build regional vs global mode is detected from 'gcloud builds submit --help' at runtime."
   log "ALIGN live watch: Task 6 checker is known flaky on a correct rollback; this script verifies real state and exits successfully when it is correct."
-  local tool=""
-  for tool in gcloud kubectl git curl python3; do
-    command -v "$tool" >/dev/null 2>&1 || die "Required tool '$tool' not found in PATH (run in Cloud Shell)."
-  done
+  tool_gate gcloud "Google Cloud SDK" --version
+  tool_gate kubectl "Client Version|kubectl" version --client
+  tool_gate git "git version" --version
+  tool_gate curl "^curl " --version
+  tool_gate python3 "Python 3" --version
   detect_project
   detect_region_zone
   detect_git_server
@@ -2160,6 +2684,11 @@ main() {
       log "GSP330 done ($VERSION_MARKER)."
       return 0
     fi
+    if [ "$ROLLBACK_VERDICT" = "UNVERIFIABLE" ]; then
+      rollout_diagnostics prod production-deployment
+      http_diagnostics prod prod-deployment-service
+      die "Recorded Task 6 completion cannot be verified from readable state:$ROLLBACK_REASONS Rerun when kubectl reads recover (resume-safe); prod was not regressed."
+    fi
     warn "Recorded Task 6 completion no longer matches real state:$ROLLBACK_REASONS Re-running the rollback path."
     TASK6_DONE=0; save_state
     task6_rollback
@@ -2167,10 +2696,34 @@ main() {
     log "GSP330 done ($VERSION_MARKER)."
     return 0
   fi
+  if [ "$ALREADY_COMPLETE_STATE" = "unreadable" ]; then
+    warn "TASK6_DONE=1 but deployment state is unreadable after retries; verifying final state only (prod is never regressed to v2 on an unreadable state)."
+    ROLLBACK_ROUTE="already-v1 (previous run; unreadable-state verification)"
+    verify_prod_rollback
+    final_dev_check
+    if [ "$ROLLBACK_VERDICT" = "CORRECT" ]; then
+      flaky_checker_guidance
+      log "GSP330 done ($VERSION_MARKER)."
+      return 0
+    fi
+    rollout_diagnostics prod production-deployment
+    http_diagnostics prod prod-deployment-service
+    die "Recorded Task 6 completion cannot be verified from readable state:$ROLLBACK_REASONS Rerun when kubectl reads recover (resume-safe); prod was NOT regressed to v2."
+  fi
 
   # ----- Task 4: v1.0 dev + prod -----
-  deploy_phase dev cloudbuild-dev.yaml dev/deployment.yaml dev development-deployment dev-deployment-service v1.0 v1
-  deploy_phase master cloudbuild.yaml prod/deployment.yaml prod production-deployment prod-deployment-service v1.0 v1
+  if [ "$TASK4_DONE" = "1" ]; then
+    log "Resume: Task 4 already completed and checked in a previous run; skipping Task 4 phases and its pause (prod is not regressed to v1)."
+  else
+    deploy_phase dev cloudbuild-dev.yaml dev/deployment.yaml dev development-deployment dev-deployment-service v1.0 v1
+    deploy_phase master cloudbuild.yaml prod/deployment.yaml prod production-deployment prod-deployment-service v1.0 v1
+    if [ "$TASK5_DONE" = "1" ] || [ "$TASK6_DONE" = "1" ]; then
+      log "Resume: Task 5+ already completed in a previous run; skipping the Task 4 pause."
+    else
+      pause_for_check 4
+    fi
+    TASK4_DONE=1; save_state
+  fi
 
   # ----- Task 5: v2.0 dev + prod -----
   deploy_phase dev cloudbuild-dev.yaml dev/deployment.yaml dev development-deployment dev-deployment-service v2.0 v2

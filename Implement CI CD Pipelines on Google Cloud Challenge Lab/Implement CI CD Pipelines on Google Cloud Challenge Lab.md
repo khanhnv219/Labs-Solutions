@@ -1,6 +1,6 @@
 # Implement CI/CD Pipelines on Google Cloud: Challenge Lab || [GSP393](https://www.skills.google/focuses/52826?parent=catalog) ||
 
-Version: `fix5-2026-12-18` — aligned with the current lab text (Cloud Build builds `leeroy-web`/`leeroy-app`, no local `skaffold` binary; releases use `--source web/ --images`; Task 6 tags `leeroy-app:v2`). fix4 hardens the deployment gate (full rollout completion + tag-or-digest image match + Ready-pod imageID proof, so a mid-rollout old pod can no longer false-pass and a digest-pinned render no longer false-fails), adds release image read-back, full-completion rerun short-circuit, ANSI-safe help detection, terminal `APPROVAL_REJECTED` handling, and mid-poll correctives/strikes. fix3's enforced read-backs, render gate, and hash-keyed resume are retained.
+Version: `fix6-2026-12-19` — aligned with the current lab text (Cloud Build builds `leeroy-web`/`leeroy-app`, no local `skaffold` binary; releases use `--source web/ --images`; Task 6 tags `leeroy-app:v2`). fix4 hardens the deployment gate (full rollout completion + tag-or-digest image match + Ready-pod imageID proof, so a mid-rollout old pod can no longer false-pass and a digest-pinned render no longer false-fails), adds release image read-back, full-completion rerun short-circuit, ANSI-safe help detection, terminal `APPROVAL_REJECTED` handling, and mid-poll correctives/strikes. fix3's enforced read-backs, render gate, and hash-keyed resume are retained.
 
 ## Panel values (no manual exports needed)
 
@@ -18,8 +18,8 @@ The script auto-detects and prints these; it only prompts if detection fails (EO
 ## Run in Cloud Shell
 
 ```bash
-curl -fsSL "https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/aff7872f/Implement%20CI%20CD%20Pipelines%20on%20Google%20Cloud%20Challenge%20Lab/gsp393.sh?v=fix5-2026-12-18" -o gsp393.sh
-grep -q "fix5-2026-12-18" gsp393.sh && echo "marker OK" || { echo "stale copy - re-download"; }
+curl -fsSL "https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/main/Implement%20CI%20CD%20Pipelines%20on%20Google%20Cloud%20Challenge%20Lab/gsp393.sh?v=fix6-2026-12-19" -o gsp393.sh
+grep -q "fix6-2026-12-19" gsp393.sh && echo "marker OK" || { echo "stale copy - re-download"; }
 chmod +x gsp393.sh
 ./gsp393.sh
 ```

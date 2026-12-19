@@ -1,6 +1,6 @@
 #!/bin/bash
 # GSP330 Implement DevOps Workflows in Google Cloud: Challenge Lab - Part 1 (Tasks 1-3)
-# VERSION: fix5-2026-12-18
+# VERSION: fix6-2026-12-19
 # Aligned with focuses/13287 (Manual Last Updated November 20, 2026): dedicated Gitea
 # git-server VM (no GitHub account), manual Cloud Build triggers created via CLI.
 # fix3 audit patch: JSON verdicts + enforced read-backs, ALREADY_EXISTS resume,
@@ -9,9 +9,20 @@
 # every verdict, parse failures strike/die with tail (never a destructive
 # repair), trigger scope/flag variants fall back (global create, delete-recreate),
 # autoscaling repair carries --node-pool, stdout error tails printed.
+# fix6 (2026-12-19 audit F1-F18): prompted project applied to gcloud config,
+# empty verdict kv is a parse failure, trigger verdict distinguishes unreadable
+# (die, never delete) from wrong attributes and polls after create/update,
+# fetch_json_retry on cluster/AR read-backs, wider placeholder canonicalisation
+# with remaining-token logging, AR confirm-gone before recreate, version gate
+# accepts substitution and part-2 v2.0 forms, sample-app .gsp330-env guard +
+# stale-zone die, cluster attribute polls after repairs, AR description and
+# cluster location mismatches die, node-Ready gate, gcr.io ALIGN reporting
+# (never silently rewritten), tool version-banner probes, non-interactive IAM
+# fallback, trigger verdict compares step names + image refs, REST timeouts +
+# string coercion, IAM/API propagation polls widened to 240s.
 set -uo pipefail
 
-VERSION_MARKER="fix5-2026-12-18"
+VERSION_MARKER="fix6-2026-12-19"
 log()  { echo "[gsp330-1] $*"; }
 warn() { echo "[gsp330-1][WARN] $*" >&2; }
 die()  { echo "[gsp330-1][ERROR] $*" >&2; exit 1; }
@@ -27,6 +38,16 @@ TRIGGER_REGION_USED=""
 GITEA_USER="giteaadmin"; GITEA_PASS="GiteaPassword123"
 APP_VERSION="v1.0"
 TRIGGER_SA_EMAIL=""
+CLUSTER_KV=""
+TRIGGER_ABSENT=0
+REGISTRY_ALIGN_NEEDED=0; REGISTRY_ALIGN_DETAIL=""
+CHECK_WAIT_HINT=""
+# Poll cadences (mock-overridable; defaults are the shipped values).
+FETCH_RETRY_ATTEMPTS=3; FETCH_RETRY_INTERVAL=10
+TRIGGER_POLL_ROUNDS=6; TRIGGER_POLL_INTERVAL=10
+AR_GONE_TIMEOUT=120; AR_GONE_INTERVAL=10
+ATTR_POLL_TIMEOUT=120; ATTR_POLL_INTERVAL=15
+NODE_POLL_TIMEOUT=120; NODE_POLL_INTERVAL=10
 
 # ---------- generic helpers ----------
 
@@ -56,6 +77,14 @@ run_capture() { # cmd...  -> RC_OUT RC_ERR RC_CODE (plain call only)
   local of ef
   of="$(mktemp)"; ef="$(mktemp)"
   "$@" >"$of" 2>"$ef"; RC_CODE=$?
+  RC_OUT="$(cat "$of")"; RC_ERR="$(cat "$ef")"
+  rm -f "$of" "$ef"
+}
+
+run_capture_nostdin() { # cmd... -> RC_OUT RC_ERR RC_CODE; stdin /dev/null so an interactive prompt fails fast instead of hanging
+  local of ef
+  of="$(mktemp)"; ef="$(mktemp)"
+  "$@" >"$of" 2>"$ef" </dev/null; RC_CODE=$?
   RC_OUT="$(cat "$of")"; RC_ERR="$(cat "$ef")"
   rm -f "$of" "$ef"
 }
@@ -90,6 +119,44 @@ has_flag() { # --flag cmd...  (ANSI colour codes stripped before matching: a bol
 
 has_cmd() { # cmd...  (subcommand exists if --help succeeds)
   "$@" --help >/dev/null 2>&1
+}
+
+probe_tool_banner() { # label regex cmd... -> 0 if the tool's real version banner matches (never command -v alone: a stub shim can exit 0)
+  local label="$1" regex="$2"; shift 2
+  run_capture "$@"
+  local out="${RC_OUT:-$RC_ERR}"
+  out="$(printf '%s' "$out" | sed $'s/\x1b\\[[0-9;]*m//g')"
+  if [ "$RC_CODE" -eq 0 ] && grep -qiE "$regex" <<<"$out"; then
+    log "Tool probe ok: $label ($(printf '%s' "$out" | head -n 1))"
+    return 0
+  fi
+  warn "Tool probe FAILED: $label (rc=$RC_CODE). Output head:"
+  printf '%s\n' "$out" | head -n 5 >&2
+  return 1
+}
+
+probe_startup_tools() { # python3+PyYAML, gcloud, git banners; dies with a clear message (settles the PyYAML question up front)
+  probe_tool_banner "python3" 'Python 3\.' python3 --version \
+    || die "python3 --version did not print a Python 3 banner (see above). This script's JSON/YAML verdicts need a real python3; fix it, then rerun."
+  run_capture python3 -c 'import yaml, sys; print("PyYAML", yaml.__version__)'
+  if [ "$RC_CODE" -ne 0 ] || ! grep -q 'PyYAML' <<<"${RC_OUT:-}"; then
+    rc_tail
+    die "python3 cannot import yaml (PyYAML). Install it with: pip install --user pyyaml  — then rerun."
+  fi
+  log "Tool probe ok: PyYAML import ($(printf '%s' "$RC_OUT" | head -n 1))"
+  probe_tool_banner "gcloud" 'Google Cloud SDK' gcloud --version \
+    || die "gcloud --version did not print a Google Cloud SDK banner (see above). Fix gcloud, then rerun."
+  probe_tool_banner "git" 'git version' git --version \
+    || die "git --version did not print a git version banner (see above). Fix git, then rerun."
+}
+
+probe_kubectl() { # after get-credentials; dies unless the real client banner shows
+  probe_tool_banner "kubectl" 'Client Version' kubectl version --client \
+    || die "kubectl version --client did not print a Client Version banner (see above). Fix kubectl, then rerun."
+}
+
+gsutil_version_ok() { # 0 only if gsutil prints its real version banner (not command -v alone)
+  probe_tool_banner "gsutil" 'gsutil version' gsutil version
 }
 
 basename_loc() { printf '%s' "${1##*/}"; } # projects/p/zones/us-central1-a -> us-central1-a
@@ -194,18 +261,42 @@ try:
         out("LOC_OK", "1" if loc == region else "0")
         out("DESC_OK", "1" if desc == "Awesome Lab" else "0")
     elif name == "trigger":
+        import re as _re
         data = first_dict(data)
         sa_email = args[0] if args else ""
         want_steps = args[1] if len(args) > 1 else ""
+        want_names = args[2] if len(args) > 2 else ""
+        want_images = args[3] if len(args) > 3 else ""
+        proj = args[4] if len(args) > 4 else ""
         nm = str(data.get("name", ""))
         sa = str(data.get("serviceAccount", ""))
         build = data.get("build") or {}
         if not isinstance(build, dict): build = {}
         steps = build.get("steps") or []
         if not isinstance(steps, list): steps = []
+        steps = [s for s in steps if isinstance(s, dict)]
+        names = [str(s.get("name", "")) for s in steps]
+        def _strings(obj):
+            if isinstance(obj, str): return [obj]
+            if isinstance(obj, list): return [s for e in obj for s in _strings(e)]
+            if isinstance(obj, dict): return [s for v in obj.values() for s in _strings(v)]
+            return []
+        def _imgs_from(obj):
+            found = []
+            for s in _strings(obj):
+                found += _re.findall(r"(?:gcr\.io|[a-z0-9-]+-docker\.pkg\.dev)/[^\s\"']+", s)
+            return sorted(set(i.rstrip("\\") for i in found if not _re.match(r"gcr\.io/(cloud-builders|cloud-builders-community|google\.com)/", i)))
+        trig_images = _imgs_from(build)
+        want_img_list = sorted(set(want_images.split(","))) if want_images else []
+        want_name_list = want_names.split("|") if want_names else []
         out("NAME", nm); out("SA", sa); out("STEPS", len(steps))
-        out("SA_OK", "1" if (sa_email and sa.endswith(sa_email)) else "0")
-        out("STEPS_OK", "1" if (want_steps == "" or str(len(steps)) == str(want_steps)) else "0")
+        out("STEP_NAMES", "|".join(names))
+        out("IMAGES", ",".join(trig_images))
+        full_sa = "projects/%s/serviceAccounts/%s" % (proj, sa_email) if (proj and sa_email) else ""
+        out("SA_OK", "1" if (sa_email and (sa == sa_email or (full_sa and sa == full_sa))) else "0")
+        out("STEPS_OK", "1" if (want_steps != "" and str(len(steps)) == str(want_steps)) else "0")
+        out("STEP_NAMES_OK", "1" if (want_name_list and names == want_name_list) else "0")
+        out("IMAGES_OK", "1" if trig_images == want_img_list else "0")
         out("HAS_BUILD", "1" if steps else "0")
     elif name == "iam":
         data = first_dict(data)
@@ -266,6 +357,13 @@ kv_get() { # key ; reads k=v lines on stdin
 
 verdict_parse_failed() { # kv -> 0 if the verdict JSON failed to parse (tail printed)
   local kv="$1"
+  # Empty kv = the python verdict died before printing anything (interpreter
+  # missing/crashed). That is a parse failure, never a wrong-attribute verdict:
+  # treating it as "fields empty" would drive delete/recreate branches.
+  if [ -z "$(printf '%s' "$kv" | tr -d '[:space:]')" ]; then
+    warn "JSON verdict produced no output (python3 verdict died?); treating as parse failure"
+    return 0
+  fi
   [ "$(printf '%s\n' "$kv" | kv_get PARSE)" = "error" ] || return 1
   warn "JSON parse failed: $(printf '%s\n' "$kv" | kv_get PARSE_ERR)"
   return 0
@@ -282,6 +380,32 @@ fetch_json() { # cmd... -> FETCH_JSON FETCH_STATE (0 ok, 1 not-found, 2 error)
   return 2
 }
 
+fetch_json_retry() { # cmd... -> FETCH_JSON FETCH_STATE; bounded retries on transient errors only
+  local attempt=0 start=$SECONDS rc=2
+  while [ "$attempt" -lt "$FETCH_RETRY_ATTEMPTS" ]; do
+    attempt=$((attempt + 1))
+    fetch_json "$@"; rc=$?
+    if [ "$rc" -eq 0 ]; then
+      [ "$attempt" -gt 1 ] && log "fetch_json_retry: succeeded on attempt $attempt/$FETCH_RETRY_ATTEMPTS (elapsed $((SECONDS - start))s)"
+      return 0
+    fi
+    [ "$rc" -eq 1 ] && return 1 # not-found is a real answer, not a transient
+    if is_arg_error "$RC_ERR" || is_arg_error "$RC_OUT"; then
+      warn "fetch_json_retry: argument error on attempt $attempt (elapsed $((SECONDS - start))s); not retrying. First stderr lines:"
+      printf '%s\n' "${RC_ERR:-$RC_OUT}" | head -n 5 >&2
+      return 2
+    fi
+    if [ "$attempt" -lt "$FETCH_RETRY_ATTEMPTS" ]; then
+      warn "fetch_json_retry: attempt $attempt/$FETCH_RETRY_ATTEMPTS failed (elapsed $((SECONDS - start))s); first stderr lines:"
+      printf '%s\n' "${RC_ERR:-$RC_OUT}" | head -n 5 >&2
+      log "fetch_json_retry: re-fetching in ${FETCH_RETRY_INTERVAL}s (corrective re-check)..."
+      sleep "$FETCH_RETRY_INTERVAL"
+    fi
+  done
+  warn "fetch_json_retry: still failing after $FETCH_RETRY_ATTEMPTS attempts (elapsed $((SECONDS - start))s)"
+  return 2
+}
+
 # ---------- detection ----------
 
 detect_project() {
@@ -290,6 +414,20 @@ detect_project() {
   [ -n "$PROJECT_ID" ] || prompt_required PROJECT_ID "Project ID not auto-detected. Copy the Project ID from your lab panel: "
   [[ "$PROJECT_ID" =~ ^[a-z][a-z0-9-]*[a-z0-9]$ ]] || die "Invalid Project ID: '$PROJECT_ID'"
   export PROJECT_ID
+  # Apply the project to the CLI config so the prompt path and the auto-detect
+  # path converge: every later gcloud call relies on the active config project
+  # (this script passes no --project flags).
+  run_capture gcloud config set project "$PROJECT_ID"
+  if [ "$RC_CODE" -ne 0 ]; then
+    rc_tail
+    die "Could not set gcloud config project to $PROJECT_ID (stderr above)"
+  fi
+  local active_project=""
+  active_project="$(gcloud config get-value project 2>/dev/null || true)"
+  if [ "$active_project" != "$PROJECT_ID" ]; then
+    die "gcloud config project read-back mismatch: set '$PROJECT_ID' but active project reads '${active_project:-empty}'. Fix 'gcloud config set project $PROJECT_ID', then rerun."
+  fi
+  log "gcloud config project verified: $active_project"
   run_capture gcloud projects describe "$PROJECT_ID" --format='value(projectNumber)'
   PROJECT_NUMBER="$(printf '%s' "$RC_OUT" | tr -d '[:space:]')"
   if [ "$RC_CODE" -ne 0 ] || [ -z "$PROJECT_NUMBER" ]; then
@@ -353,7 +491,7 @@ ensure_api() { # api
     rc_tail
     warn "Continuing to read-back; downstream calls will surface a real error if the API is unusable."
   fi
-  local start=$SECONDS deadline=$((SECONDS + 120))
+  local start=$SECONDS deadline=$((SECONDS + 240))
   while [ $SECONDS -lt $deadline ]; do
     if fetch_json gcloud services list --enabled --format=json; then
       printf '%s' "$FETCH_JSON" >"$tf"
@@ -367,7 +505,8 @@ ensure_api() { # api
     sleep 10
   done
   rm -f "$tf"
-  warn "API $api still not reading back enabled after 120s. Continuing; the first real call will print its own stderr."
+  CHECK_WAIT_HINT="API/IAM propagation was still pending at a 240s read-back timeout; wait ~2 minutes before clicking Check."
+  warn "API $api still not reading back enabled after 240s. Continuing; the first real call will print its own stderr. Wait ~2 minutes before clicking Check."
 }
 
 ensure_service_identity() { # service
@@ -394,8 +533,8 @@ grant_with_condition_fallback() { # label command...
   run_capture "$@" --condition=None
   if [ "$RC_CODE" -eq 0 ]; then log "$label: granted (--condition=None route)."; return 0; fi
   if grep -qiE 'unrecognized arguments|no such option|unknown flag|invalid choice.*--condition|--condition.*(not|invalid)' <<<"$RC_ERR"; then
-    log "$label: installed gcloud rejects --condition; retrying without the flag..."
-    run_capture "$@"
+    log "$label: installed gcloud rejects --condition; retrying without the flag (stdin closed so a condition prompt fails fast instead of hanging)..."
+    run_capture_nostdin "$@"
     if [ "$RC_CODE" -eq 0 ]; then log "$label: granted (fallback route without --condition)."; return 0; fi
   fi
   warn "$label: grant FAILED (rc=$RC_CODE). gcloud stderr:"
@@ -425,7 +564,7 @@ ensure_iam_role() { # member role
   grant_with_condition_fallback "IAM grant $role" gcloud projects add-iam-policy-binding "$PROJECT_ID" \
     --member="serviceAccount:$member" --role="$role" \
     || warn "Grant attempt for $role did not succeed; read-back poll will decide."
-  local start=$SECONDS deadline=$((SECONDS + 120))
+  local start=$SECONDS deadline=$((SECONDS + 240))
   while [ $SECONDS -lt $deadline ]; do
     iam_has_role "$member" "$role"; rc=$?
     if [ "$rc" -eq 0 ]; then
@@ -434,7 +573,8 @@ ensure_iam_role() { # member role
     log "Waiting for IAM propagation ($role for $member, elapsed $((SECONDS - start))s)..."
     sleep 10
   done
-  warn "IAM role $role for $member not visible after 120s. Continuing; builds will surface any real error."
+  CHECK_WAIT_HINT="API/IAM propagation was still pending at a 240s read-back timeout; wait ~2 minutes before clicking Check."
+  warn "IAM role $role for $member not visible after 240s. Continuing; builds will surface any real error. Wait ~2 minutes before clicking Check."
   return 1
 }
 
@@ -554,10 +694,33 @@ PYEOF
 
 # ---------- Artifact Registry ----------
 
+ar_confirm_gone() { # poll describe until not-found after a delete; 0 gone, 1 still present at budget
+  local start=$SECONDS deadline=$((SECONDS + AR_GONE_TIMEOUT)) rc=0
+  while [ $SECONDS -lt $deadline ]; do
+    fetch_json gcloud artifacts repositories describe my-repository --location="$REGION" --format=json; rc=$?
+    if [ "$rc" -eq 1 ]; then
+      log "AR repo my-repository confirmed gone (elapsed $((SECONDS - start))s); safe to recreate."
+      return 0
+    fi
+    if [ "$rc" -eq 0 ]; then
+      log "AR repo my-repository still deleting (describe still succeeds, elapsed $((SECONDS - start))s); re-checking in ${AR_GONE_INTERVAL}s..."
+    else
+      warn "AR confirm-gone describe errored (elapsed $((SECONDS - start))s); stderr above. Re-checking in ${AR_GONE_INTERVAL}s..."
+      if is_arg_error "$RC_ERR" || is_arg_error "$RC_OUT"; then
+        warn "AR confirm-gone hit an argument error; stopping the poll."
+        return 1
+      fi
+    fi
+    sleep "$AR_GONE_INTERVAL"
+  done
+  warn "AR repo my-repository still not confirmed gone after ${AR_GONE_TIMEOUT}s (elapsed $((SECONDS - start))s)."
+  return 1
+}
+
 ensure_ar_repo() {
   local tf kv
   tf="$(mktemp)"
-  if fetch_json gcloud artifacts repositories describe my-repository --location="$REGION" --format=json; then
+  if fetch_json_retry gcloud artifacts repositories describe my-repository --location="$REGION" --format=json; then
     printf '%s' "$FETCH_JSON" >"$tf"
     kv="$(py_verdict ar_repo "$tf" "$REGION")"
     if verdict_parse_failed "$kv"; then
@@ -578,6 +741,7 @@ ensure_ar_repo() {
       log "AR repo empty; deleting and recreating in correct form..."
       run_capture gcloud artifacts repositories delete my-repository --location="$REGION" --quiet
       [ "$RC_CODE" -eq 0 ] || { rc_tail; rm -f "$tf"; die "AR repo delete failed"; }
+      ar_confirm_gone || { rm -f "$tf"; die "AR repo my-repository deletion not confirmed gone; refusing to recreate over a still-deleting repo. Wait a minute, then rerun."; }
       run_create_or_exists "Artifact Registry repo my-repository" \
         gcloud artifacts repositories create my-repository \
         --repository-format=docker --location="$REGION" --description="Awesome Lab"
@@ -600,7 +764,7 @@ ensure_ar_repo() {
     rm -f "$tf"; die "AR repo describe failed for a non-not-found reason (see stderr above)"
   fi
   # Enforced read-back
-  fetch_json gcloud artifacts repositories describe my-repository --location="$REGION" --format=json \
+  fetch_json_retry gcloud artifacts repositories describe my-repository --location="$REGION" --format=json \
     || { rm -f "$tf"; die "AR repo my-repository not readable after create/repair"; }
   printf '%s' "$FETCH_JSON" >"$tf"
   kv="$(py_verdict ar_repo "$tf" "$REGION")"
@@ -611,8 +775,8 @@ ensure_ar_repo() {
   rm -f "$tf"
   [ "$(printf '%s\n' "$kv" | kv_get FORMAT_OK)" = "1" ] || die "AR repo format is not DOCKER after repair"
   [ "$(printf '%s\n' "$kv" | kv_get LOC_OK)" = "1" ] || die "AR repo location is not $REGION after repair"
-  [ "$(printf '%s\n' "$kv" | kv_get DESC_OK)" = "1" ] || warn "AR repo description still differs from 'Awesome Lab' (checker may or may not inspect it)"
-  log "AR repo my-repository verified (docker, $REGION)"
+  [ "$(printf '%s\n' "$kv" | kv_get DESC_OK)" = "1" ] || die "AR repo description is '$(printf '%s\n' "$kv" | kv_get DESCRIPTION)', not 'Awesome Lab', after the update route. Set the description to 'Awesome Lab' in Console > Artifact Registry > my-repository, then rerun."
+  log "AR repo my-repository verified (docker, $REGION, description 'Awesome Lab')"
 }
 
 # ---------- GKE cluster ----------
@@ -620,11 +784,11 @@ ensure_ar_repo() {
 cluster_loc_args() { printf '%s=%s' "$CLUSTER_LOC_FLAG" "$CLUSTER_LOC_VAL"; }
 
 discover_cluster() { # 0 exists (sets loc globals + FETCH_JSON), 1 absent, 2 error
-  if fetch_json gcloud container clusters describe hello-cluster --zone="$ZONE" --format=json; then
+  if fetch_json_retry gcloud container clusters describe hello-cluster --zone="$ZONE" --format=json; then
     CLUSTER_LOC_FLAG="--zone"; CLUSTER_LOC_VAL="$ZONE"; return 0
   fi
   [ "$FETCH_STATE" -eq 1 ] || return 2
-  if fetch_json gcloud container clusters describe hello-cluster --region="$REGION" --format=json; then
+  if fetch_json_retry gcloud container clusters describe hello-cluster --region="$REGION" --format=json; then
     CLUSTER_LOC_FLAG="--region"; CLUSTER_LOC_VAL="$REGION"
     warn "hello-cluster exists as a REGIONAL cluster in $REGION (script creates zonal in $ZONE). Verifying its attributes; location mismatch will be reported."
     return 0
@@ -687,6 +851,70 @@ poll_cluster() { # timeout_s
   return 1
 }
 
+poll_cluster_attr() { # KEY label repair_cmd... -> CLUSTER_KV; polls the attribute verdict after a repair (RUNNING alone does not prove the describe view caught up)
+  local key="$1" label="$2"; shift 2
+  local start=$SECONDS deadline=$((SECONDS + ATTR_POLL_TIMEOUT)) reapplied=0 tf
+  tf="$(mktemp)"
+  CLUSTER_KV=""
+  while [ $SECONDS -lt $deadline ]; do
+    if fetch_json_retry gcloud container clusters describe hello-cluster "$(cluster_loc_args)" --format=json; then
+      printf '%s' "$FETCH_JSON" >"$tf"
+      CLUSTER_KV="$(py_verdict cluster "$tf")"
+      if verdict_parse_failed "$CLUSTER_KV"; then
+        warn "Cluster describe raw head:"; head -c 300 "$tf" >&2; echo >&2; rm -f "$tf"
+        die "Cluster describe JSON parse failed while polling $label (see above)"
+      fi
+      log "Cluster $label poll: $key=$(printf '%s\n' "$CLUSTER_KV" | kv_get "$key") channel=$(printf '%s\n' "$CLUSTER_KV" | kv_get CHANNEL) autoscaling=$(printf '%s\n' "$CLUSTER_KV" | kv_get AUTOSCALING) min=$(printf '%s\n' "$CLUSTER_KV" | kv_get MIN_NODES) max=$(printf '%s\n' "$CLUSTER_KV" | kv_get MAX_NODES) (elapsed $((SECONDS - start))s)"
+      if [ "$(printf '%s\n' "$CLUSTER_KV" | kv_get "$key")" = "1" ]; then
+        rm -f "$tf"
+        log "Cluster $label verified after $((SECONDS - start))s"
+        return 0
+      fi
+    else
+      warn "Cluster $label poll: describe unreadable this round (elapsed $((SECONDS - start))s); re-checking..."
+    fi
+    # Corrective re-check between rounds: midway, re-apply the repair once if
+    # the attribute still reads wrong, then wait for RUNNING again.
+    if [ "$reapplied" -eq 0 ] && [ $((SECONDS - start)) -ge 60 ] && [ "$#" -gt 0 ]; then
+      reapplied=1
+      log "Corrective: $label still wrong at $((SECONDS - start))s; re-applying the repair once..."
+      run_capture "$@"
+      if [ "$RC_CODE" -ne 0 ]; then
+        rc_tail
+        warn "Corrective re-apply of $label repair failed (stderr above); continuing to poll the verdict."
+      else
+        poll_cluster 300 || { rm -f "$tf"; die "Cluster not RUNNING after corrective $label re-apply"; }
+      fi
+    fi
+    sleep "$ATTR_POLL_INTERVAL"
+  done
+  warn "Cluster $label still wrong after ${ATTR_POLL_TIMEOUT}s. Last verdict:"
+  printf '%s\n' "$CLUSTER_KV" >&2
+  rm -f "$tf"
+  die "Cluster $label did not read back correct within ${ATTR_POLL_TIMEOUT}s (last verdict above)"
+}
+
+poll_nodes_ready() { # min_ready timeout interval -> 0 when >=min nodes Ready, 1 at budget (caller dies)
+  local min_ready="${1:-2}" timeout="${2:-$NODE_POLL_TIMEOUT}" interval="${3:-$NODE_POLL_INTERVAL}"
+  local start=$SECONDS deadline=$((SECONDS + timeout)) ready=0 nodes_out=""
+  while [ $SECONDS -lt $deadline ]; do
+    run_capture kubectl get nodes --no-headers
+    if [ "$RC_CODE" -eq 0 ]; then
+      nodes_out="$RC_OUT"
+      ready="$(printf '%s\n' "$nodes_out" | grep -c ' Ready ' || true)"
+      ready="$(printf '%s' "$ready" | tr -d '[:space:]')"; ready="${ready:-0}"
+      log "Node readiness: $ready Ready (need >= $min_ready, elapsed $((SECONDS - start))s)"
+      if [ "$ready" -ge "$min_ready" ] 2>/dev/null; then return 0; fi
+    else
+      warn "kubectl get nodes failed (elapsed $((SECONDS - start))s): $(printf '%s' "${RC_ERR:-$RC_OUT}" | head -n 1)"
+    fi
+    sleep "$interval"
+  done
+  warn "Node readiness gate: only $ready node(s) Ready after ${timeout}s (need >= $min_ready). Last node list:"
+  printf '%s\n' "$nodes_out" >&2
+  return 1
+}
+
 ensure_cluster() {
   local rc tf kv pool
   local pool_args=()
@@ -706,7 +934,7 @@ ensure_cluster() {
   fi
   poll_cluster 900 || { rm -f "$tf"; die "hello-cluster not RUNNING"; }
   # Attribute verdict + repairs
-  fetch_json gcloud container clusters describe hello-cluster "$(cluster_loc_args)" --format=json \
+  fetch_json_retry gcloud container clusters describe hello-cluster "$(cluster_loc_args)" --format=json \
     || { rm -f "$tf"; die "Cluster not readable for attribute verdict"; }
   printf '%s' "$FETCH_JSON" >"$tf"
   kv="$(py_verdict cluster "$tf")"
@@ -716,7 +944,8 @@ ensure_cluster() {
   fi
   log "Cluster verdict: status=$(printf '%s\n' "$kv" | kv_get STATUS) location=$(printf '%s\n' "$kv" | kv_get LOCATION) channel=$(printf '%s\n' "$kv" | kv_get CHANNEL) autoscaling=$(printf '%s\n' "$kv" | kv_get AUTOSCALING) min=$(printf '%s\n' "$kv" | kv_get MIN_NODES) max=$(printf '%s\n' "$kv" | kv_get MAX_NODES) initial=$(printf '%s\n' "$kv" | kv_get INITIAL_NODES) current=$(printf '%s\n' "$kv" | kv_get CURRENT_NODES)"
   if [ "$(printf '%s\n' "$kv" | kv_get LOCATION)" != "$ZONE" ]; then
-    warn "Cluster location is $(printf '%s\n' "$kv" | kv_get LOCATION), lab zone is $ZONE. Continuing (checker may accept regional); align with your lab text if Task 1 fails."
+    rm -f "$tf"
+    die "Cluster location is $(printf '%s\n' "$kv" | kv_get LOCATION), but the lab zone is $ZONE and this script creates a zonal cluster. A pre-existing regional hello-cluster does not match the Task 1 form this script verifies. If your lab text accepts a regional cluster, say so before rerunning; otherwise delete the regional hello-cluster in the Console, then rerun and the script will create the zonal cluster."
   fi
   pool="$(printf '%s\n' "$kv" | kv_get POOL)"
   if [ -n "$pool" ] && has_flag --node-pool gcloud container clusters update; then
@@ -729,8 +958,12 @@ ensure_cluster() {
       --enable-autoscaling --min-nodes=2 --max-nodes=6
     [ "$RC_CODE" -eq 0 ] || { rc_tail; rm -f "$tf"; die "Cluster autoscaling repair failed"; }
     poll_cluster 600 || { rm -f "$tf"; die "Cluster not RUNNING after autoscaling repair"; }
+    poll_cluster_attr AUTO_OK "autoscaling min=2/max=6" \
+      gcloud container clusters update hello-cluster "$(cluster_loc_args)" ${pool_args[@]+"${pool_args[@]}"} \
+      --enable-autoscaling --min-nodes=2 --max-nodes=6
+    kv="$CLUSTER_KV"
   fi
-  fetch_json gcloud container clusters describe hello-cluster "$(cluster_loc_args)" --format=json \
+  fetch_json_retry gcloud container clusters describe hello-cluster "$(cluster_loc_args)" --format=json \
     || { rm -f "$tf"; die "Cluster not readable after repairs"; }
   printf '%s' "$FETCH_JSON" >"$tf"; kv="$(py_verdict cluster "$tf")"
   if verdict_parse_failed "$kv"; then
@@ -742,13 +975,9 @@ ensure_cluster() {
     run_capture gcloud container clusters update hello-cluster "$(cluster_loc_args)" --release-channel=regular
     [ "$RC_CODE" -eq 0 ] || { rc_tail; rm -f "$tf"; die "Cluster release-channel repair failed"; }
     poll_cluster 600 || { rm -f "$tf"; die "Cluster not RUNNING after channel repair"; }
-    fetch_json gcloud container clusters describe hello-cluster "$(cluster_loc_args)" --format=json \
-      || { rm -f "$tf"; die "Cluster not readable after channel repair"; }
-    printf '%s' "$FETCH_JSON" >"$tf"; kv="$(py_verdict cluster "$tf")"
-  if verdict_parse_failed "$kv"; then
-    warn "Cluster describe raw head:"; head -c 300 "$tf" >&2; echo >&2; rm -f "$tf"
-    die "Cluster describe JSON parse failed (see above)"
-  fi
+    poll_cluster_attr CHAN_OK "release channel REGULAR" \
+      gcloud container clusters update hello-cluster "$(cluster_loc_args)" --release-channel=regular
+    kv="$CLUSTER_KV"
   fi
   local initial current
   initial="$(printf '%s\n' "$kv" | kv_get INITIAL_NODES)"; current="$(printf '%s\n' "$kv" | kv_get CURRENT_NODES)"
@@ -757,7 +986,7 @@ ensure_cluster() {
     run_capture gcloud container clusters resize hello-cluster "$(cluster_loc_args)" ${pool_args[@]+"${pool_args[@]}"} --num-nodes=3 --quiet
     [ "$RC_CODE" -eq 0 ] || { rc_tail; warn "Cluster resize failed; continuing (autoscaling bounds are the enforced attributes)."; }
     poll_cluster 600 || { rm -f "$tf"; die "Cluster not RUNNING after resize"; }
-    fetch_json gcloud container clusters describe hello-cluster "$(cluster_loc_args)" --format=json \
+    fetch_json_retry gcloud container clusters describe hello-cluster "$(cluster_loc_args)" --format=json \
       || { rm -f "$tf"; die "Cluster not readable after resize"; }
     printf '%s' "$FETCH_JSON" >"$tf"; kv="$(py_verdict cluster "$tf")"
   if verdict_parse_failed "$kv"; then
@@ -770,7 +999,7 @@ ensure_cluster() {
   [ "$(printf '%s\n' "$kv" | kv_get AUTO_OK)" = "1" ] || { rm -f "$tf"; die "Cluster autoscaling still not min=2/max=6 after repair"; }
   [ "$(printf '%s\n' "$kv" | kv_get CHAN_OK)" = "1" ] || { rm -f "$tf"; die "Cluster release channel still not REGULAR after repair"; }
   rm -f "$tf"
-  log "Cluster hello-cluster verified (RUNNING, regular channel, autoscaling 2-6)"
+  log "Cluster hello-cluster verified (RUNNING, location $ZONE, regular channel, autoscaling 2-6)"
   # Credentials + namespaces
   run_capture gcloud container clusters get-credentials hello-cluster "$(cluster_loc_args)"
   if [ "$RC_CODE" -ne 0 ]; then
@@ -783,6 +1012,7 @@ ensure_cluster() {
       die "get-credentials failed"
     fi
   fi
+  probe_kubectl
   log "kubectl context: $(kubectl config current-context 2>/dev/null || echo unknown)"
   local ns
   for ns in prod dev; do
@@ -806,15 +1036,19 @@ ensure_cluster() {
     [ "$phase" = "ACTIVE" ] || die "Namespace $ns not Active after 120s (phase=${phase:-unknown})"
     log "Namespace $ns Active"
   done
-  log "Nodes: $(kubectl get nodes --no-headers 2>/dev/null | grep -c ' Ready ' || true) Ready"
+  # Node readiness is gated, not just logged: RUNNING + namespaces Active do
+  # not prove the node pool is serving.
+  poll_nodes_ready 2 "$NODE_POLL_TIMEOUT" "$NODE_POLL_INTERVAL" \
+    || die "Cluster nodes not Ready (>=2) after ${NODE_POLL_TIMEOUT}s (node list above). Wait for the node pool to settle, then rerun."
+  log "Nodes: $(kubectl get nodes --no-headers 2>/dev/null | grep -c ' Ready ' || true) Ready (gate passed)"
 }
 
 # ---------- sample code + build configs ----------
 
-yaml_config_check() { # file -> prints k=v lines (STEPS, REGISTRY, IMAGES, HAS_VERSION, PLACEHOLDERS)
-  python3 - "$1" "$APP_VERSION" "$REGION" <<'PYEOF'
+yaml_config_check() { # file -> prints k=v lines (STEPS, STEP_NAMES, REGISTRY, IMAGES, HAS_VERSION, VERSION_FORM, VERSION_OK, STALE_ZONES, PLACEHOLDERS)
+  python3 - "$1" "$APP_VERSION" "$REGION" "$ZONE" <<'PYEOF'
 import re, sys
-path, version, region = sys.argv[1], sys.argv[2], sys.argv[3]
+path, version, region, zone = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
 text = open(path).read()
 ph = re.findall(r"<[^>\n]+>", text)
 bare = re.findall(r"(?<![A-Za-z0-9_${])PROJECT_ID(?![A-Za-z0-9_}])|\bYOUR_[A-Z_]+\b", text)
@@ -826,10 +1060,11 @@ try:
     print("YAML_OK=1")
     steps = (doc or {}).get("steps") or []
     print("STEPS=%d" % len(steps))
+    print("STEP_NAMES=%s" % "|".join(str(s.get("name", "")) for s in steps if isinstance(s, dict)))
 except ImportError:
-    print("YAML_OK=unavailable"); print("STEPS=")
+    print("YAML_OK=unavailable"); print("STEPS="); print("STEP_NAMES=")
 except Exception as e:
-    print("YAML_OK=0"); print("YAML_ERR=%s" % str(e)[:200]); print("STEPS=")
+    print("YAML_OK=0"); print("YAML_ERR=%s" % str(e)[:200]); print("STEPS="); print("STEP_NAMES=")
 imgs = re.findall(r"(?:gcr\.io|[a-z0-9-]+-docker\.pkg\.dev)/[^\s\"']+", text)
 # Cloud Build builder images are not the app image; exclude them from
 # registry detection or every config looks like it targets gcr.io.
@@ -843,6 +1078,21 @@ print("REGISTRY=%s" % reg)
 bad_region = [i for i in imgs if "docker.pkg.dev" in i and not i.startswith(region + "-docker.pkg.dev")]
 print("AR_REGION_OK=%s" % ("0" if bad_region else "1"))
 print("MENTIONS_CLUSTER=%s" % ("1" if "hello-cluster" in text else "0"))
+# Version form: literal v1.0, a Cloud Build substitution reference, the part-2
+# v2.0 state (part-1 rerun after part 2), some other image tag, or none.
+subst = re.search(r"\$\{?_?(VERSION|IMAGE_TAG|APP_VERSION|TAG)(?![A-Za-z0-9_])\}?", text)
+tagged = [i for i in imgs if ":" in i.rsplit("/", 1)[-1]]
+if version in text: vform = "literal"
+elif "v2.0" in text: vform = "v2.0-part2"
+elif subst: vform = "substitution"
+elif tagged: vform = "other-tag"
+else: vform = "none"
+print("VERSION_FORM=%s" % vform)
+print("VERSION_OK=%s" % ("1" if vform in ("literal", "v2.0-part2", "substitution") else "0"))
+print("TAGGED_IMAGES=%s" % ",".join(sorted(set(tagged))))
+# Stale zone literals baked in by a previous run/instance (resume guard).
+zones_found = sorted(set(re.findall(r"\b[a-z]+-[a-z]+[0-9]+-[a-z]\b", text)))
+print("STALE_ZONES=%s" % ",".join(z for z in zones_found if z != zone))
 PYEOF
 }
 
@@ -860,6 +1110,15 @@ subs = [
     (r"<your-project>", proj), (r"<project>", proj),
     (r"<PROJECT_ID>", proj), (r"<your-project_id>", proj),
     (r"<your-repository>", "my-repository"), (r"<repository>", "my-repository"),
+    # Uppercase / YOUR_* family (the placeholder gate catches these spellings,
+    # so canonicalise must replace them too, not just the lowercase forms)
+    (r"<REGION>", region), (r"<ZONE>", zone),
+    (r"<PROJECT-ID>", proj), (r"<PROJECT>", proj),
+    (r"<VERSION>", version), (r"<IMAGE-TAG>", version), (r"<TAG>", version),
+    (r"<REPOSITORY>", "my-repository"),
+    (r"\bYOUR_PROJECT_ID\b", proj), (r"\bYOUR_PROJECT\b", proj),
+    (r"\bYOUR_VERSION\b", version), (r"\bYOUR_IMAGE_TAG\b", version),
+    (r"\bYOUR_TAG\b", version), (r"\bYOUR_REPOSITORY\b", "my-repository"),
 ]
 total = 0
 for pat, val in subs:
@@ -868,6 +1127,37 @@ for pat, val in subs:
 # Bare PROJECT_ID token (not the $PROJECT_ID / ${PROJECT_ID} Cloud Build built-in)
 text, n = re.subn(r"(?<![A-Za-z0-9_${])PROJECT_ID(?![A-Za-z0-9_}])", proj, text)
 if n: print("replaced bare PROJECT_ID x%d" % n); total += n
+# Generic pass: any remaining angle/YOUR_* placeholder whose name mentions a
+# known concept gets the matching value, printed so a wrong guess is visible.
+def _concept_value(name):
+    low = name.lower()
+    if "region" in low: return region
+    if "zone" in low: return zone
+    if "project" in low: return proj
+    if "version" in low or "tag" in low: return version
+    if "repositor" in low or "repo" in low: return "my-repository"
+    return None
+def _generic_angle(m):
+    global total
+    val = _concept_value(m.group(1))
+    if val is None: return m.group(0)
+    total += 1
+    print("generic replaced <%s> -> %s" % (m.group(1), val))
+    return val
+text = re.sub(r"<([^>\n]+)>", _generic_angle, text)
+def _generic_your(m):
+    global total
+    val = _concept_value(m.group(0))
+    if val is None: return m.group(0)
+    total += 1
+    print("generic replaced %s -> %s" % (m.group(0), val))
+    return val
+text = re.sub(r"\bYOUR_[A-Z_]+\b", _generic_your, text)
+# Log every placeholder-looking token that still remains, explicitly, so the
+# gate downstream never has to fail silently on an unrecognised spelling.
+remaining = sorted(set(re.findall(r"<[^>\n]+>", text) + re.findall(r"\bYOUR_[A-Z_]+\b", text)))
+for tok in remaining:
+    print("REMAINING placeholder-looking token (not replaced): %s" % tok)
 # Stale project literal from a previous lab instance baked into the config
 def _stale(m):
     return proj if m.group(0) != proj else m.group(0)
@@ -876,6 +1166,50 @@ if n: print("normalised qwiklabs project literals x%d" % n); total += n
 open(path, "w").write(text)
 print("TOTAL_REPLACED=%d" % total)
 PYEOF
+}
+
+sample_env_write() { # app_dir ; records which project/region/zone/version the tree was canonicalised for
+  local app="$1"
+  printf 'PROJECT_ID=%s\nREGION=%s\nZONE=%s\nAPP_VERSION=%s\n' "$PROJECT_ID" "$REGION" "$ZONE" "$APP_VERSION" >"$app/.gsp330-env" \
+    || die "Could not write $app/.gsp330-env"
+  log "Sample-app guard written: $app/.gsp330-env (project=$PROJECT_ID region=$REGION zone=$ZONE version=$APP_VERSION)"
+}
+
+sample_env_check() { # app_dir -> 0 marker matches detected values, 1 mismatch (printed), 2 no marker
+  local app="$1" marker="$1/.gsp330-env" line k v mp="" mr="" mz="" mv=""
+  [ -f "$marker" ] || return 2
+  while IFS= read -r line; do
+    k="${line%%=*}"; v="${line#*=}"
+    case "$k" in
+      PROJECT_ID) mp="$v" ;; REGION) mr="$v" ;; ZONE) mz="$v" ;; APP_VERSION) mv="$v" ;;
+    esac
+  done <"$marker"
+  if [ "$mp" = "$PROJECT_ID" ] && [ "$mr" = "$REGION" ] && [ "$mz" = "$ZONE" ]; then
+    log "Sample-app guard: .gsp330-env matches (project=$mp region=$mr zone=$mz version=${mv:-unknown})"
+    return 0
+  fi
+  warn "Sample-app guard MISMATCH: .gsp330-env says project=${mp:-empty} region=${mr:-empty} zone=${mz:-empty} version=${mv:-empty}, detected project=$PROJECT_ID region=$REGION zone=$ZONE version=$APP_VERSION. Re-canonicalising the tree for the detected values; stale literals are checked loudly below."
+  return 1
+}
+
+report_registry_align() { # file kv ; prints every image ref; gcr.io refs get an explicit ALIGN line (never silently rewritten)
+  local f="$1" kv="$2" reg imgs img
+  reg="$(printf '%s\n' "$kv" | kv_get REGISTRY)"
+  imgs="$(printf '%s\n' "$kv" | kv_get IMAGES)"
+  log "Image refs found in $f:"
+  if [ -n "$imgs" ]; then
+    printf '%s\n' "$imgs" | tr ',' '\n' | while IFS= read -r img; do [ -n "$img" ] && log "  image ref: $img"; done
+  else
+    log "  (none)"
+  fi
+  case "$reg" in
+    gcr.io|mixed)
+      REGISTRY_ALIGN_NEEDED=1
+      REGISTRY_ALIGN_DETAIL="${REGISTRY_ALIGN_DETAIL:+$REGISTRY_ALIGN_DETAIL; }$f registry=$reg refs=$imgs"
+      warn "ALIGN: $f still points image refs at gcr.io, while this script created Artifact Registry repo my-repository (${REGION}-docker.pkg.dev/${PROJECT_ID}/my-repository). The checker may expect Artifact Registry refs. Do NOT click Check yet: read the Task 1/3 registry wording in your lab text and report it; the script does not silently rewrite registry refs."
+      ;;
+    none) warn "No image reference found in $f; check the config against your lab text." ;;
+  esac
 }
 
 ensure_sample_code() {
@@ -888,14 +1222,21 @@ ensure_sample_code() {
   fi
   if [ "$complete" -eq 1 ]; then
     log "Resume: sample-app code already present ($nfiles files)"
+    local guard_rc=0
+    sample_env_check "$app"; guard_rc=$?
+    if [ "$guard_rc" -eq 1 ]; then
+      log "Resume guard: tree was canonicalised for different values; re-canonicalising below (stale literals die loudly)."
+    elif [ "$guard_rc" -eq 2 ]; then
+      log "Resume guard: no .gsp330-env marker yet (pre-fix6 tree); canonicalising and writing one."
+    fi
   else
     local tmp; tmp="$(mktemp -d)"
     if has_cmd gcloud storage cp; then
       log "Storage route: CLI 'gcloud storage cp'"
       run_capture gcloud storage cp -r "gs://spls/gsp330/sample-app/*" "$tmp/"
       [ "$RC_CODE" -eq 0 ] || { rc_tail; rm -rf "$tmp"; die "Sample code copy failed (gcloud storage)"; }
-    elif command -v gsutil >/dev/null 2>&1; then
-      log "Storage route: gsutil fallback"
+    elif gsutil_version_ok; then
+      log "Storage route: gsutil fallback (version banner verified)"
       run_capture gsutil cp -r "gs://spls/gsp330/sample-app/*" "$tmp/"
       [ "$RC_CODE" -eq 0 ] || { rc_tail; rm -rf "$tmp"; die "Sample code copy failed (gsutil)"; }
     else
@@ -922,8 +1263,16 @@ ensure_sample_code() {
     kv="$(yaml_config_check "$f")"
     local ph; ph="$(printf '%s\n' "$kv" | kv_get PLACEHOLDERS)"
     if [ -n "$ph" ]; then
+      warn "Remaining placeholder-looking tokens in $f: $ph"
       grep -n "<[^>]*>" "$f" >&2 || true
+      grep -n "YOUR_[A-Z_]*" "$f" >&2 || true
       die "Unresolved placeholders remain in $f: $ph (lines above). Align with your lab text, then rerun."
+    fi
+    local stale_zones; stale_zones="$(printf '%s\n' "$kv" | kv_get STALE_ZONES)"
+    if [ -n "$stale_zones" ]; then
+      warn "Stale zone literal(s) in $f (lab zone is $ZONE): $stale_zones"
+      grep -nE "$(printf '%s' "$stale_zones" | tr ',' '|')" "$f" >&2 || true
+      die "Build config $f carries stale zone literal(s) $stale_zones from a previous run/instance (lines above); the trigger would deploy against the wrong zone. Fix the zone to $ZONE in $f (or delete ~/sample-app and rerun for a fresh download), then rerun."
     fi
     local yok; yok="$(printf '%s\n' "$kv" | kv_get YAML_OK)"
     if [ "$yok" = "0" ]; then
@@ -933,20 +1282,26 @@ ensure_sample_code() {
     [ "$yok" = "unavailable" ] && warn "PyYAML unavailable; YAML structure check skipped for $f (trigger create will validate)."
     local steps; steps="$(printf '%s\n' "$kv" | kv_get STEPS)"
     if [ -n "$steps" ] && [ "$steps" = "0" ]; then die "Build config $f has no steps"; fi
-    [ "$(printf '%s\n' "$kv" | kv_get HAS_VERSION)" = "1" ] \
-      || die "Build config $f does not reference $APP_VERSION after canonicalise. Check the version string in your lab text (script assumes $APP_VERSION), then rerun."
+    local vform; vform="$(printf '%s\n' "$kv" | kv_get VERSION_FORM)"
+    case "$vform" in
+      literal) log "$f: version form matched: literal $APP_VERSION" ;;
+      substitution) log "$f: version form matched: Cloud Build substitution reference (value supplied at trigger run time); accepting without a literal $APP_VERSION" ;;
+      v2.0-part2) log "$f: version form matched: v2.0 (part-2 state detected; this is a part-1 rerun after part 2, skipping the $APP_VERSION gate)" ;;
+      other-tag)
+        warn "$f: no $APP_VERSION reference, but image tag(s) exist: $(printf '%s\n' "$kv" | kv_get TAGGED_IMAGES). Continuing; align the version with your lab text if Task 2/3 fails."
+        grep -nE 'gcr\.io|docker\.pkg\.dev' "$f" >&2 || true
+        ;;
+      *) die "Build config $f references no version and no tagged image after canonicalise (version form: ${vform:-unknown}). Check the version string in your lab text (script assumes $APP_VERSION), then rerun." ;;
+    esac
     [ "$(printf '%s\n' "$kv" | kv_get AR_REGION_OK)" = "1" ] \
       || die "Build config $f targets an Artifact Registry region other than $REGION: $(printf '%s\n' "$kv" | kv_get IMAGES)"
     local reg; reg="$(printf '%s\n' "$kv" | kv_get REGISTRY)"
     log "$f: steps=${steps:-unknown} registry=$reg images=$(printf '%s\n' "$kv" | kv_get IMAGES)"
-    case "$reg" in
-      gcr.io) warn "WATCH: $f pushes to gcr.io while Task 1 created Artifact Registry repo my-repository. If the part-2 build fails on the registry, align the image path with your lab text." ;;
-      mixed) warn "WATCH: $f mixes gcr.io and Artifact Registry image paths; align with your lab text if part-2 builds fail." ;;
-      none) warn "No image reference found in $f; check the config against your lab text." ;;
-    esac
+    report_registry_align "$f" "$kv"
     [ "$(printf '%s\n' "$kv" | kv_get MENTIONS_CLUSTER)" = "1" ] \
       || warn "$f does not mention hello-cluster; check its deploy step against your lab text."
   done
+  sample_env_write "$app"
   log "cloudbuild.yaml:"; cat "$app/cloudbuild.yaml"
   log "cloudbuild-dev.yaml:"; cat "$app/cloudbuild-dev.yaml"
 }
@@ -988,6 +1343,10 @@ ensure_git_push() {
   local app="$HOME/sample-app"
   cd "$app" || die "Cannot cd $app"
   if [ -d .git ]; then log "Resume: git repo already initialized"; else git init >/dev/null || die "git init failed"; fi
+  # Keep the local resume guard out of the pushed repo (info/exclude is local-only).
+  if [ -d .git/info ] && ! grep -qx '.gsp330-env' .git/info/exclude 2>/dev/null; then
+    printf '.gsp330-env\n' >>.git/info/exclude || warn "Could not add .gsp330-env to .git/info/exclude; it may be committed (harmless)."
+  fi
   local want_url="http://${GIT_SERVER_IP}:3000/${GITEA_USER}/sample-app.git"
   local cur_url; cur_url="$(git remote get-url origin 2>/dev/null || true)"
   if [ -z "$cur_url" ]; then
@@ -1052,22 +1411,60 @@ trigger_fetch() { # name -> FETCH_JSON + TRIGGER_REGION_USED; 0 ok 1 absent 2 er
   return 2
 }
 
-trigger_verdict_ok() { # name cfg -> 0 ok, 1 bad/absent (prints reasons)
-  local name="$1" cfg="$2" tf kv steps
+trigger_verdict_ok() { # name cfg -> 0 ok, 1 bad attributes/absent (repairable), 2 unreadable (fetch/parse failure; NEVER repair by deleting)
+  local name="$1" cfg="$2" tf kv cfg_kv steps step_names images frc=0
   tf="$(mktemp)"
-  steps="$(yaml_config_check "$cfg" | kv_get STEPS)"
-  if ! trigger_fetch "$name"; then rm -f "$tf"; return 1; fi
+  cfg_kv="$(yaml_config_check "$cfg")"
+  steps="$(printf '%s\n' "$cfg_kv" | kv_get STEPS)"
+  step_names="$(printf '%s\n' "$cfg_kv" | kv_get STEP_NAMES)"
+  images="$(printf '%s\n' "$cfg_kv" | kv_get IMAGES)"
+  TRIGGER_ABSENT=0
+  trigger_fetch "$name"; frc=$?
+  if [ "$frc" -eq 2 ]; then
+    warn "Trigger $name verdict UNREADABLE: describe failed for a non-not-found reason (stderr above). Refusing to treat this as bad attributes."
+    rm -f "$tf"; return 2
+  fi
+  if [ "$frc" -eq 1 ]; then
+    TRIGGER_ABSENT=1
+    warn "Trigger $name verdict: trigger absent on re-fetch (may still be propagating)"
+    rm -f "$tf"; return 1
+  fi
   printf '%s' "$FETCH_JSON" >"$tf"
-  kv="$(py_verdict trigger "$tf" "$TRIGGER_SA_EMAIL" "$steps")"
+  kv="$(py_verdict trigger "$tf" "$TRIGGER_SA_EMAIL" "$steps" "$step_names" "$images" "$PROJECT_ID")"
   if verdict_parse_failed "$kv"; then
-    warn "Trigger describe raw head:"; head -c 300 "$tf" >&2; echo >&2; rm -f "$tf"; return 1
+    warn "Trigger $name verdict UNREADABLE: describe JSON parse failed. Raw head:"; head -c 300 "$tf" >&2; echo >&2; rm -f "$tf"; return 2
   fi
   rm -f "$tf"
-  log "Trigger $name: region=$TRIGGER_REGION_USED sa=$(printf '%s\n' "$kv" | kv_get SA) steps=$(printf '%s\n' "$kv" | kv_get STEPS) (config steps=${steps:-unknown})"
+  log "Trigger $name: region=$TRIGGER_REGION_USED sa=$(printf '%s\n' "$kv" | kv_get SA) steps=$(printf '%s\n' "$kv" | kv_get STEPS) (config steps=${steps:-unknown}) step_names=$(printf '%s\n' "$kv" | kv_get STEP_NAMES) images=$(printf '%s\n' "$kv" | kv_get IMAGES)"
   [ "$(printf '%s\n' "$kv" | kv_get HAS_BUILD)" = "1" ] || { warn "Trigger $name has no inline build steps"; return 1; }
-  [ "$(printf '%s\n' "$kv" | kv_get SA_OK)" = "1" ] || { warn "Trigger $name service account mismatch (want $TRIGGER_SA_EMAIL)"; return 1; }
-  [ "$(printf '%s\n' "$kv" | kv_get STEPS_OK)" = "1" ] || { warn "Trigger $name step count differs from $cfg"; return 1; }
+  [ "$(printf '%s\n' "$kv" | kv_get SA_OK)" = "1" ] || { warn "Trigger $name service account mismatch (want projects/$PROJECT_ID/serviceAccounts/$TRIGGER_SA_EMAIL)"; return 1; }
+  [ "$(printf '%s\n' "$kv" | kv_get STEPS_OK)" = "1" ] || { warn "Trigger $name step count differs from $cfg (trigger=$(printf '%s\n' "$kv" | kv_get STEPS) config=${steps:-unknown})"; return 1; }
+  [ "$(printf '%s\n' "$kv" | kv_get STEP_NAMES_OK)" = "1" ] || { warn "Trigger $name step names differ from $cfg (trigger=$(printf '%s\n' "$kv" | kv_get STEP_NAMES) config=$step_names)"; return 1; }
+  [ "$(printf '%s\n' "$kv" | kv_get IMAGES_OK)" = "1" ] || { warn "Trigger $name image refs differ from $cfg (trigger=$(printf '%s\n' "$kv" | kv_get IMAGES) config=$images)"; return 1; }
   return 0
+}
+
+trigger_verdict_poll() { # name cfg label -> 0 verified; dies after TRIGGER_POLL_ROUNDS rounds (rc2 unreadable dies with diagnostics, never deletes)
+  local name="$1" cfg="$2" label="$3"
+  local round=0 start=$SECONDS vrc=1
+  while [ "$round" -lt "$TRIGGER_POLL_ROUNDS" ]; do
+    round=$((round + 1))
+    trigger_verdict_ok "$name" "$cfg"; vrc=$?
+    if [ "$vrc" -eq 0 ]; then
+      log "Trigger $name verified ($label, round $round/$TRIGGER_POLL_ROUNDS, elapsed $((SECONDS - start))s)"
+      return 0
+    fi
+    if [ "$vrc" -eq 2 ]; then
+      warn "Trigger $name unreadable on round $round/$TRIGGER_POLL_ROUNDS ($label, elapsed $((SECONDS - start))s); re-fetching..."
+    else
+      warn "Trigger $name not verified on round $round/$TRIGGER_POLL_ROUNDS ($label, elapsed $((SECONDS - start))s); re-fetching..."
+    fi
+    [ "$round" -lt "$TRIGGER_POLL_ROUNDS" ] && sleep "$TRIGGER_POLL_INTERVAL"
+  done
+  if [ "$vrc" -eq 2 ]; then
+    die "Trigger $name UNREADABLE after $TRIGGER_POLL_ROUNDS verdict rounds ($label, elapsed $((SECONDS - start))s): describe fetch/parse kept failing (diagnostics above). Refusing to delete or recreate on an unreadable verdict. Check 'gcloud builds triggers describe $name --region=$REGION' manually, then rerun."
+  fi
+  die "Trigger $name not verified after $TRIGGER_POLL_ROUNDS verdict rounds ($label, elapsed $((SECONDS - start))s; last verdict reasons above)"
 }
 
 rest_create_trigger() { # name cfg
@@ -1083,6 +1480,20 @@ except ImportError:
 build = yaml.safe_load(open(cfg))
 if not isinstance(build, dict) or not build.get("steps"):
     sys.exit("build config has no steps")
+# YAML coerces unquoted scalars (e.g. _VERSION: 1.0 -> float); the API expects
+# strings for substitutions, step args and env entries, so coerce scalars.
+def _s(v):
+    if isinstance(v, bool): return "true" if v else "false"
+    if isinstance(v, (int, float)): return str(v)
+    return v
+subs = build.get("substitutions")
+if isinstance(subs, dict):
+    build["substitutions"] = {str(k): _s(v) for k, v in subs.items()}
+for _step in build.get("steps") or []:
+    if isinstance(_step, dict):
+        for _key in ("args", "env"):
+            if isinstance(_step.get(_key), list):
+                _step[_key] = [_s(v) for v in _step[_key]]
 token = subprocess.check_output(["gcloud", "auth", "print-access-token"]).decode().strip()
 proj = os.environ["PROJECT_ID"]; region = os.environ["REGION"]
 sa = os.environ["TRIGGER_SA_EMAIL"]
@@ -1095,7 +1506,7 @@ req = urllib.request.Request(
     data=payload, method="POST",
     headers={"Authorization": "Bearer %s" % token, "Content-Type": "application/json"})
 try:
-    resp = urllib.request.urlopen(req).read().decode()
+    resp = urllib.request.urlopen(req, timeout=30).read().decode()
 except urllib.error.HTTPError as e:
     body = e.read().decode()
     print("HTTP %s: %s" % (e.code, body[:1000]), file=sys.stderr)
@@ -1126,7 +1537,24 @@ ensure_trigger() { # name cfg
   fi
   trigger_fetch "$name"; rc=$?
   if [ "$rc" -eq 0 ]; then
-    if trigger_verdict_ok "$name" "$cfg"; then log "Resume: trigger $name verified"; return 0; fi
+    local vrc=1 vround=0 vstart=$SECONDS
+    trigger_verdict_ok "$name" "$cfg"; vrc=$?
+    # Unreadable verdicts get bounded re-fetches; they never fall into the
+    # repair/delete path below.
+    while [ "$vrc" -eq 2 ] && [ "$vround" -lt "$TRIGGER_POLL_ROUNDS" ]; do
+      vround=$((vround + 1))
+      warn "Trigger $name verdict unreadable (retry $vround/$TRIGGER_POLL_ROUNDS, elapsed $((SECONDS - vstart))s); re-fetching..."
+      sleep "$TRIGGER_POLL_INTERVAL"
+      trigger_verdict_ok "$name" "$cfg"; vrc=$?
+    done
+    if [ "$vrc" -eq 2 ]; then
+      die "Trigger $name exists but its verdict is UNREADABLE (describe fetch/parse failure, diagnostics above). Refusing to delete or recreate it on an unreadable verdict. Check 'gcloud builds triggers describe $name --region=$REGION' manually, then rerun."
+    fi
+    if [ "$vrc" -eq 0 ]; then log "Resume: trigger $name verified"; return 0; fi
+    if [ "$TRIGGER_ABSENT" -eq 1 ]; then
+      warn "Trigger $name vanished between fetches; treating as absent and creating it..."
+      rc=1
+    else
     warn "Trigger $name exists but failed verdict; repairing..."
     local region_args=()
     [ "$TRIGGER_REGION_USED" != "global" ] && region_args=(--region="$TRIGGER_REGION_USED")
@@ -1152,8 +1580,9 @@ ensure_trigger() { # name cfg
       rc=1
     fi
     if [ "$rc" -eq 0 ]; then
-      trigger_verdict_ok "$name" "$cfg" || die "Trigger $name still fails verdict after update"
+      trigger_verdict_poll "$name" "$cfg" "after update"
       log "Trigger $name repaired and verified"; return 0
+    fi
     fi
   elif [ "$rc" -eq 2 ]; then
     die "Trigger describe failed for a non-not-found reason (see stderr above)"
@@ -1190,7 +1619,7 @@ ensure_trigger() { # name cfg
     rest_create_trigger "$name" "$cfg" \
       || die "REST trigger create failed for $name; create it manually in Console > Cloud Build > Triggers (manual, region $REGION, inline config $cfg, SA $TRIGGER_SA_EMAIL), then rerun."
   fi
-  trigger_verdict_ok "$name" "$cfg" || die "Trigger $name not verified after create"
+  trigger_verdict_poll "$name" "$cfg" "after create"
   log "Trigger verified: $name"
 }
 
@@ -1204,6 +1633,7 @@ main() {
   log "  Artifact Registry my-repository: docker, lab region, description 'Awesome Lab'"
   log "  build configs canonicalised to version $APP_VERSION; triggers sample-app-prod-deploy + sample-app-dev-deploy (manual, regional)"
   log "  WATCH: registry targeted by the sample configs is printed after download (AR vs gcr.io is never assumed)"
+  probe_startup_tools
   detect_project
   detect_region_zone
   export TRIGGER_SA_EMAIL
@@ -1246,6 +1676,10 @@ main() {
   log "Remote branches:"
   git ls-remote "http://${GIT_SERVER_IP}:3000/${GITEA_USER}/sample-app.git" 2>/dev/null | head -n 10 || true
 
+  if [ "$REGISTRY_ALIGN_NEEDED" -eq 1 ]; then
+    warn "ALIGN (final): image refs still point at gcr.io ($REGISTRY_ALIGN_DETAIL) while Task 1 created Artifact Registry repo my-repository. The checker may expect Artifact Registry refs — read the Task 1/3 registry wording in your lab text and report it BEFORE clicking Check. The script did not silently rewrite the refs."
+  fi
+  [ -n "$CHECK_WAIT_HINT" ] && warn "$CHECK_WAIT_HINT"
   log "Part 1 done ($VERSION_MARKER). Click 'Check my progress' for Tasks 1-3, then run gsp330-2.sh."
 }
 
