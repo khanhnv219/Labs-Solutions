@@ -1,6 +1,6 @@
 # Implement CI/CD Pipelines on Google Cloud: Challenge Lab || [GSP393](https://www.skills.google/focuses/52826?parent=catalog) ||
 
-Version: `fix6-2026-12-19` — aligned with the current lab text (Cloud Build builds `leeroy-web`/`leeroy-app`, no local `skaffold` binary; releases use `--source web/ --images`; Task 6 tags `leeroy-app:v2`). fix4 hardens the deployment gate (full rollout completion + tag-or-digest image match + Ready-pod imageID proof, so a mid-rollout old pod can no longer false-pass and a digest-pinned render no longer false-fails), adds release image read-back, full-completion rerun short-circuit, ANSI-safe help detection, terminal `APPROVAL_REJECTED` handling, and mid-poll correctives/strikes. fix3's enforced read-backs, render gate, and hash-keyed resume are retained.
+Version: `fix7-2026-12-19` — aligned with the current lab text (Cloud Build builds `leeroy-web`/`leeroy-app`, no local `skaffold` binary; releases use `--source web/ --images`; Task 6 tags `leeroy-app:v2`). fix4 hardens the deployment gate (full rollout completion + tag-or-digest image match + Ready-pod imageID proof, so a mid-rollout old pod can no longer false-pass and a digest-pinned render no longer false-fails), adds release image read-back, full-completion rerun short-circuit, ANSI-safe help detection, terminal `APPROVAL_REJECTED` handling, and mid-poll correctives/strikes. fix3's enforced read-backs, render gate, and hash-keyed resume are retained.
 
 ## Panel values (no manual exports needed)
 
@@ -18,8 +18,8 @@ The script auto-detects and prints these; it only prompts if detection fails (EO
 ## Run in Cloud Shell
 
 ```bash
-curl -fsSL "https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/main/Implement%20CI%20CD%20Pipelines%20on%20Google%20Cloud%20Challenge%20Lab/gsp393.sh?v=fix6-2026-12-19" -o gsp393.sh
-grep -q "fix6-2026-12-19" gsp393.sh && echo "marker OK" || { echo "stale copy - re-download"; }
+curl -fsSL "https://raw.githubusercontent.com/khanhnv219/Labs-Solutions/main/Implement%20CI%20CD%20Pipelines%20on%20Google%20Cloud%20Challenge%20Lab/gsp393.sh?v=fix7-2026-12-19" -o gsp393.sh
+grep -q "fix7-2026-12-19" gsp393.sh && echo "marker OK" || { echo "stale copy - re-download"; }
 chmod +x gsp393.sh
 ./gsp393.sh
 ```
@@ -28,7 +28,7 @@ chmod +x gsp393.sh
 
 | Lab task | Script behaviour |
 |---|---|
-| 1. Prework | Check-first API enable with read-back (warn-continue), Cloud Deploy service identity (beta/alpha/GA), IAM `clouddeploy.jobRunner` + `container.developer` on the compute SA with propagation read-back (fatal if unfixable), `artifactregistry.writer` for compute/Cloud Build SAs, bucket `gs://$PROJECT_ID_cloudbuild` with location read-back, repo `cicd-challenge` (DOCKER + region enforced), clusters `cd-staging`/`cd-production` (list-first, ALREADY_EXISTS-safe) |
+| 1. Prework | Explicit API enable always issued even when listed enabled (GSP330 live lesson: checker does not credit lab-pre-enabled APIs), read-back warn-continue, Cloud Deploy service identity (beta/alpha/GA), IAM `clouddeploy.jobRunner` + `container.developer` on the compute SA with propagation read-back (fatal if unfixable), `artifactregistry.writer` for compute/Cloud Build SAs, bucket `gs://$PROJECT_ID_cloudbuild` with location read-back, repo `cicd-challenge` (DOCKER + region enforced), clusters `cd-staging`/`cd-production` (list-first, ALREADY_EXISTS-safe) |
 | 2. Build images | Sparse clone `cloud-deploy-tutorials` @ `c3cae80` (full-clone fallback), `envsubst` with leftover/empty-substitution gates → `web/skaffold.yaml` (YAML parse test, artifact keys `leeroy-web`/`leeroy-app` enforced), Cloud Build `leeroy-web:v1` + `leeroy-app:v1` (async submit with stderr capture, bounded status poll, post-build registry gate, source-hash resume) |
 | 3. Pipeline + targets | Canonical YAML edits (stage-block removal of `test`, wholesale targetId renames; parse-tested), `gcloud deploy apply --region` (beta fallback printed), pipeline stages read back as exactly `cd-staging,cd-production`, cluster RUNNING poll with elapsed prints, per-cluster contexts from runtime location, `web-app` namespace Active enforced, targets pinned to runtime cluster paths with prod `requireApproval: true` read back |
 | 4. Release 001 | `releases create web-app-001 --source web/ --images leeroy-web=...:v1,leeroy-app=...:v1`, renderState gate (artifact fallback if the field is absent), release image read-back (wrong-image releases deleted + recreated once), rollout driven to SUCCEEDED (FAILED/`APPROVAL_REJECTED` rollouts re-created, approval handled, no-match rollout recreated once mid-poll), staging verified fully rolled out (`updated==available==replicas`) with tag-or-digest `:v1` images and Ready pods serving them |

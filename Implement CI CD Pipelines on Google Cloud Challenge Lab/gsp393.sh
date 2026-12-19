@@ -1,6 +1,6 @@
 #!/bin/bash
 # GSP393 Implement CI/CD Pipelines on Google Cloud: Challenge Lab
-# VERSION: fix6-2026-12-19
+# VERSION: fix7-2026-12-19
 # Aligned with focuses/52826 (crawled 2026-12-14): Cloud Build builds leeroy-web/leeroy-app
 # (no local skaffold binary), Cloud Deploy releases use --source web/ --images, Task 6
 # edits app.go to v2 and tags leeroy-app:v2, Task 7 rolls staging back to web-app-001.
@@ -63,7 +63,7 @@
 # recovery, kubectl --request-timeout, combined-output ALREADY_EXISTS.
 set -uo pipefail
 
-VERSION_MARKER="fix6-2026-12-19"
+VERSION_MARKER="fix7-2026-12-19"
 # Detect globals pre-initialised (preset env values preserved): no code
 # path may expand REGION/ZONE/PROJECT_ID before detect_* assigns them.
 PROJECT_ID="${PROJECT_ID:-}"; REGION="${REGION:-}"; ZONE="${ZONE:-}"
@@ -1050,11 +1050,16 @@ api_enabled() { # exact config.name match (value(name) is a full resource path)
   grep -qx "$1" <<<"$CAP_OUT"
 }
 ensure_api() {
+  # fix7 (live lesson GSP330 2026-12-19): a lab-pre-enabled API passes
+  # `services list --enabled` yet the Task 1 checker still reports
+  # "Please enable required ... APIs" until an explicit
+  # `gcloud services enable` runs. Always issue the explicit enable
+  # (idempotent); warn-continue when the student lacks permission.
   local api="$1" rc=0
   api_enabled "$api" || rc=$?
-  if [ $rc -eq 0 ]; then log "API already enabled: $api"; return 0; fi
+  if [ $rc -eq 0 ]; then log "API listed enabled: $api (explicit enable still issued for the Task 1 checker)"; fi
   if [ $rc -eq 2 ]; then warn "services list failed for $api check. stderr:"; echo "$CAP_ERR" >&2; fi
-  log "Enabling API: $api"
+  log "Enabling API (explicit): $api"
   run_capture gcloud services enable "$api"
   if [ $CAP_RC -ne 0 ]; then
     warn "services enable $api failed (rc=$CAP_RC). stderr:"; echo "$CAP_ERR" >&2
