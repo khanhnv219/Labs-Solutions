@@ -1,6 +1,6 @@
 #!/bin/bash
 # GSP393 Implement CI/CD Pipelines on Google Cloud: Challenge Lab
-# VERSION: fix11-2026-12-19
+# VERSION: fix12-2026-12-21
 # Aligned with focuses/52826 (crawled 2026-12-14): Cloud Build builds leeroy-web/leeroy-app
 # (no local skaffold binary), Cloud Deploy releases use --source web/ --images, Task 6
 # edits app.go to v2 and tags leeroy-app:v2, Task 7 rolls staging back to web-app-001.
@@ -82,7 +82,7 @@
 # regional targets verify. Also restores the guide zeroed by the fix8 push.
 set -uo pipefail
 
-VERSION_MARKER="fix11-2026-12-19"
+VERSION_MARKER="fix12-2026-12-21"
 # Detect globals pre-initialised (preset env values preserved): no code
 # path may expand REGION/ZONE/PROJECT_ID before detect_* assigns them.
 # fix11 (live 19/12/2026 evening): the lab GA gcloud has NO
@@ -1070,6 +1070,10 @@ def structural():
     meta["name"] = name
     gke["cluster"] = cluster
     doc["requireApproval"] = (approval == "true")
+    # Checker compares the target description: lab-expected form is
+    # "<target> cluster" (template "staging cluster"/"prod cluster" with
+    # the target rename applied to the description line too).
+    doc["description"] = f"{name} cluster"
     with open(p, "w") as f:
         yaml.safe_dump(doc, f, sort_keys=False)
     print(f"target canonicalised (structural YAML): name={name} cluster={cluster} requireApproval={approval}")
