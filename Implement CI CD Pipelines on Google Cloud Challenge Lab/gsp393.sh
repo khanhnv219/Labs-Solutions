@@ -1,6 +1,6 @@
 #!/bin/bash
 # GSP393 Implement CI/CD Pipelines on Google Cloud: Challenge Lab
-# VERSION: fix10-2026-12-19
+# VERSION: fix11-2026-12-19
 # Aligned with focuses/52826 (crawled 2026-12-14): Cloud Build builds leeroy-web/leeroy-app
 # (no local skaffold binary), Cloud Deploy releases use --source web/ --images, Task 6
 # edits app.go to v2 and tags leeroy-app:v2, Task 7 rolls staging back to web-app-001.
@@ -82,9 +82,18 @@
 # regional targets verify. Also restores the guide zeroed by the fix8 push.
 set -uo pipefail
 
-VERSION_MARKER="fix10-2026-12-19"
+VERSION_MARKER="fix11-2026-12-19"
 # Detect globals pre-initialised (preset env values preserved): no code
 # path may expand REGION/ZONE/PROJECT_ID before detect_* assigns them.
+# fix11 (live 19/12/2026 evening): the lab GA gcloud has NO
+# `rollouts create` subcommand (Invalid choice), so fresh-rollout creation
+# falls back to the Cloud Deploy REST API (proven live: rescue rollouts
+# created + SUCCEEDED via REST); approve_rollout confirms
+# PENDING_APPROVAL by fresh describe before approving (approving a
+# not-yet-pending rollout terminal-rejects it: APPROVAL_REJECTED live);
+# Task 3 convergence now also polls the pipeline Targets linkage and
+# prints when Task 3 is safe to check; leftover zonal clusters are
+# polled until actually gone before the Task 7 pause.
 PROJECT_ID="${PROJECT_ID:-}"; REGION="${REGION:-}"; ZONE="${ZONE:-}"
 PROJECT_NUMBER=""; REPO_PATH=""
 log()  { echo "[gsp393] $*"; }
@@ -425,6 +434,116 @@ cluster = str(((d.get("gke") or {}).get("cluster")) or "")
 ra = d.get("requireApproval")
 ra_s = "absent" if ra is None else ("true" if ra else "false")
 print(cluster, ra_s)
+PYEOF
+}
+
+# pipeline_target_names: stdin = delivery-pipelines describe --format=json.
+# Prints sorted comma-joined short targetIds from the pipeline Targets
+# linkage array (gcloud wraps describe as {"Delivery Pipeline": {...},
+# "Targets": [{"Target": "projects/.../targets/cd-staging", ...}]}; the
+# plain REST shape {"targets": [...]} is tolerated too).
+pipeline_target_names() {
+  local _data; _data="$(cat)"
+  _DATA="$_data" python3 - <<'PYEOF'
+import json, os, sys
+try:
+    d = json.loads(os.environ.get("_DATA", ""))
+except Exception:
+    sys.exit(0)
+if isinstance(d, list):
+    d = d[0] if d and isinstance(d[0], dict) else {}
+if not isinstance(d, dict):
+    sys.exit(0)
+arr = d.get("Targets")
+if arr is None:
+    arr = d.get("targets")
+ids = []
+for e in arr or []:
+    if not isinstance(e, dict):
+        continue
+    name = str(e.get("Target") or e.get("target") or e.get("name") or e.get("targetId") or "")
+    short = name.rsplit("/", 1)[-1].strip()
+    if short:
+        ids.append(short)
+print(",".join(sorted(set(ids))))
+PYEOF
+}
+
+# rollout_approve_action STATE -> approve|wait|done|fail. Approving a
+# rollout that is not yet PENDING_APPROVAL can terminal-reject it
+# (APPROVAL_REJECTED, live 19/12/2026), so approval waits for the state.
+rollout_approve_action() {
+  case "$(norm_state "${1:-}")" in
+    PENDING_APPROVAL) echo approve ;;
+    SUCCEEDED) echo done ;;
+    FAILED|CANCELLED|CANCELED|HALTED|APPROVAL_REJECTED) echo fail ;;
+    *) echo wait ;;
+  esac
+}
+
+# rest_create_verdict: stdin = Cloud Deploy REST create-rollout response.
+# Prints ok (operation accepted), exists (ALREADY_EXISTS/409), or error.
+rest_create_verdict() {
+  local _data; _data="$(cat)"
+  _DATA="$_data" python3 - <<'PYEOF'
+import json, os, sys
+try:
+    d = json.loads(os.environ.get("_DATA", ""))
+except Exception:
+    print("error"); sys.exit(0)
+if not isinstance(d, dict):
+    print("error"); sys.exit(0)
+err = d.get("error")
+if isinstance(err, dict):
+    status = str(err.get("status", "")).upper()
+    code = err.get("code")
+    msg = str(err.get("message", "")).lower()
+    if status == "ALREADY_EXISTS" or code == 409 or "already exists" in msg:
+        print("exists")
+    else:
+        print("error")
+    sys.exit(0)
+name = str(d.get("name", ""))
+meta = d.get("metadata") if isinstance(d.get("metadata"), dict) else {}
+if "/operations/" in name or str(meta.get("verb", "")).lower() == "create" or "/rollouts/" in name:
+    print("ok")
+else:
+    print("error")
+PYEOF
+}
+
+# rest_rollout_url RELEASE ROLLOUT_ID -> Cloud Deploy v1 create URL.
+rest_rollout_url() {
+  printf 'https://clouddeploy.googleapis.com/v1/projects/%s/locations/%s/deliveryPipelines/web-app/releases/%s/rollouts?rolloutId=%s' \
+    "$PROJECT_ID" "$REGION" "$1" "$2"
+}
+
+# zonal_leftovers ZONE: stdin = clusters list --format=json. Prints sorted
+# comma-joined cd-staging/cd-production names still present in ZONE.
+zonal_leftovers() {
+  local _data; _data="$(cat)"
+  _DATA="$_data" python3 - "$1" <<'PYEOF'
+import json, os, sys
+zone = sys.argv[1]
+try:
+    items = json.loads(os.environ.get("_DATA", ""))
+except Exception:
+    sys.exit(0)
+if isinstance(items, dict):
+    items = items.get("clusters", []) or []
+if isinstance(items, list) and len(items) == 1 and isinstance(items[0], dict) and "clusters" in items[0]:
+    items = items[0].get("clusters", []) or []
+if not isinstance(items, list):
+    sys.exit(0)
+names = []
+for it in items:
+    if not isinstance(it, dict):
+        continue
+    name = str(it.get("name", "")).rsplit("/", 1)[-1]
+    loc = str(it.get("location", "") or it.get("zone", ""))
+    if name in ("cd-staging", "cd-production") and loc == zone:
+        names.append(name)
+print(",".join(sorted(set(names))))
 PYEOF
 }
 
@@ -1456,6 +1575,31 @@ poll_rollout() {
 }
 approve_rollout() { # rollout_name release
   local name="$1" rel="$2"
+  # Confirm PENDING_APPROVAL by fresh describe first: approving a rollout
+  # that has not reached the approval state yet terminal-rejects it
+  # (APPROVAL_REJECTED, live 19/12/2026). A failed describe is not proof
+  # of state either, so it only retries the read.
+  local _astart=$SECONDS _astate="" _aaction=""
+  while [ $((SECONDS - _astart)) -lt 90 ]; do
+    deploy_capture rollouts describe "$name" --delivery-pipeline=web-app --release="$rel" --format='value(state)'
+    if [ $CAP_RC -eq 0 ]; then
+      _astate="$(printf '%s' "$CAP_OUT" | tr -d '[:space:]')"
+      _aaction="$(rollout_approve_action "$_astate")"
+      case "$_aaction" in
+        approve) break ;;
+        done) log "Rollout $name already SUCCEEDED; no approval needed"; return 0 ;;
+        fail) warn "Rollout $name is in terminal state $_astate; cannot approve"; return 1 ;;
+        *) log "Rollout $name state=$(norm_state "$_astate"); waiting for PENDING_APPROVAL before approving elapsed=$((SECONDS-_astart))s" ;;
+      esac
+    else
+      warn "rollouts describe failed while confirming approval state for $name (retrying the read). stderr:"; echo "$CAP_ERR" >&2
+    fi
+    sleep 10
+  done
+  if [ "$_aaction" != "approve" ]; then
+    warn "Rollout $name did not reach PENDING_APPROVAL in 90s (last state=${_astate:-unknown}); not approving blind, an early approve can terminal-reject the rollout"
+    return 1
+  fi
   log "Approving rollout $name (release $rel)"
   deploy_capture rollouts approve "$name" --delivery-pipeline=web-app --release="$rel" --quiet
   if [ $CAP_RC -eq 0 ]; then log "Rollout $name approved"; return 0; fi
@@ -1509,9 +1653,42 @@ create_new_rollout() { # release target [first|retry]
       [ $CAP_RC -eq 0 ] && return 0
       warn "rollouts create retry failed. stderr:"; echo "$CAP_ERR" >&2
     fi
-    log "Falling back to releases promote for $rel -> $target"
+    log "Falling back to Cloud Deploy REST rollout create for $rel -> $target"
   fi
+  if rest_create_rollout "$rel" "$target"; then return 0; fi
+  log "REST rollout create did not succeed; falling back to releases promote for $rel -> $target"
   promote_rollout "$rel" "$target"
+}
+# Create a rollout via the Cloud Deploy REST API. The lab GA gcloud has no
+# `rollouts create` subcommand (Invalid choice, live 19/12/2026); the REST
+# route is proven live (rescue rollouts created and SUCCEEDED). The caller
+# polls the rollout afterwards, and approve_rollout confirms
+# PENDING_APPROVAL before approving, so no early-approve race here.
+rest_create_rollout() { # release target
+  local rel="$1" target="$2" rid token body url verdict attempt
+  run_capture gcloud auth print-access-token
+  if [ $CAP_RC -ne 0 ]; then
+    warn "REST rollout create: could not get an access token. stderr:"; echo "$CAP_ERR" >&2
+    return 1
+  fi
+  token="$(printf '%s' "$CAP_OUT" | tr -d '[:space:]')"
+  [ -n "$token" ] || { warn "REST rollout create: empty access token"; return 1; }
+  body="$(python3 -c 'import json,sys; print(json.dumps({"targetId": sys.argv[1]}))' "$target")"
+  for attempt in 1 2; do
+    rid="retry-$(date +%s)"
+    [ $attempt -eq 2 ] && rid="${rid}-b"
+    url="$(rest_rollout_url "$rel" "$rid")"
+    log "Creating rollout $rid via REST: $rel -> $target"
+    run_capture curl -sS -X POST -H "Authorization: Bearer $token" -H "Content-Type: application/json" -d "$body" "$url"
+    verdict="$(printf '%s' "$CAP_OUT" | rest_create_verdict)"
+    case "$verdict" in
+      ok) log "REST rollout $rid accepted for $rel -> $target"; return 0 ;;
+      exists) log "REST rollout id $rid already exists; retrying with a fresh id" ;;
+      *) warn "REST rollout create failed for $rel -> $target (verdict=$verdict). Response:"; printf '%s\n' "$CAP_OUT" | head -c 600 >&2; [ -n "$CAP_ERR" ] && { warn "curl stderr:"; echo "$CAP_ERR" >&2; }; return 1 ;;
+    esac
+  done
+  warn "REST rollout create: rollout id collision persisted for $rel -> $target"
+  return 1
 }
 # Target-repoint refresh (fix9): when this run repoints a target from a
 # zonal to the regional cluster, rollouts that SUCCEEDED against the old
@@ -2384,6 +2561,30 @@ main() {
     warn "clusters list failed during zonal cleanup (continuing). stderr:"; echo "$CAP_ERR" >&2
   fi
 
+  # Task 3 convergence: the pipeline Targets linkage updates
+  # asynchronously after target apply. Poll it (bounded, non-fatal) so the
+  # run prints the moment Task 3 state is fully converged, instead of the
+  # user discovering a linkage lag at check time.
+  local PIPELINE_TARGETS="" link_attempt=0 link_start=$SECONDS
+  while :; do
+    link_attempt=$((link_attempt+1))
+    deploy_capture delivery-pipelines describe web-app --format=json
+    if [ $CAP_RC -eq 0 ]; then
+      PIPELINE_TARGETS="$(printf '%s' "$CAP_OUT" | pipeline_target_names)"
+    else
+      warn "Pipeline describe failed during linkage poll (attempt $link_attempt). stderr:"; echo "$CAP_ERR" >&2
+    fi
+    [ "$PIPELINE_TARGETS" = "cd-production,cd-staging" ] && break
+    log "Pipeline target linkage attempt $link_attempt/12: linked=${PIPELINE_TARGETS:-none} elapsed=$((SECONDS-link_start))s"
+    [ $link_attempt -ge 12 ] && break
+    sleep 15
+  done
+  if [ "$PIPELINE_TARGETS" = "cd-production,cd-staging" ]; then
+    log "Task 3 converged: regional targets verified and pipeline linkage shows both targets. Safe to Check Task 3 now; the script continues to Task 4."
+  else
+    warn "Pipeline linkage still shows '${PIPELINE_TARGETS:-none}' after $((SECONDS-link_start))s (non-fatal; linkage is eventually consistent and the targets themselves are verified regional). If a Task 3 check still fails at the pause, report the pipeline describe Targets array."
+  fi
+
   # ----- Task 4: release web-app-001 to staging -----
   create_release web-app-001 v1
 
@@ -2435,6 +2636,29 @@ main() {
     create_release web-app-002 v2
     ensure_rollout web-app-002 cd-staging
     verify_deployment "$CTX_STAGING" v2 "cd-staging after web-app-002" web-app-002 || die "Staging deployment verification failed for web-app-002"
+  fi
+
+  # Leftover zonal clusters were deleted async after target verify;
+  # confirm they are actually gone before the pause so the state the
+  # checker sees at Check Tasks 1-6 is exactly two regional clusters
+  # (a same-name zonal twin can win name-based lookups). Bounded and
+  # non-fatal: targets already point at the regional clusters.
+  local z_start=$SECONDS z_left=""
+  while [ $((SECONDS - z_start)) -lt 240 ]; do
+    run_capture gcloud container clusters list --format=json
+    if [ $CAP_RC -ne 0 ]; then
+      warn "clusters list failed during zonal-absence poll (continuing). stderr:"; echo "$CAP_ERR" >&2
+      break
+    fi
+    z_left="$(printf '%s' "$CAP_OUT" | zonal_leftovers "$ZONE")"
+    [ -z "$z_left" ] && break
+    log "Zonal cluster(s) still deleting: $z_left elapsed=$((SECONDS-z_start))s"
+    sleep 15
+  done
+  if [ -z "$z_left" ]; then
+    log "Cluster state clean: no zonal cd-* clusters remain in $ZONE"
+  else
+    warn "Zonal cluster(s) $z_left still present after $((SECONDS-z_start))s (non-fatal; targets point regional). If Task 3 still fails at the pause, delete them, wait for the list to show only the two regional clusters, and recheck."
   fi
 
   # ----- Task 7: rollback staging to web-app-001 -----
